@@ -10,6 +10,8 @@ import javacard.framework.Util;
 import javacard.security.AESKey;
 import javacard.security.KeyBuilder;
 import javacard.security.KeyPair;
+import javacard.security.MessageDigest;
+import javacard.security.RandomData;
 import javacard.security.RSAPrivateKey;
 import javacard.security.RSAPublicKey;
 import javacard.security.Signature;
@@ -68,6 +70,7 @@ public class SmartCampusApplet extends Applet {
     private static final byte PIN_TRY_LIMIT = (byte) 3;
     private static final byte MAX_PIN_SIZE = (byte) 8;
     private static final byte PUK_SIZE = (byte) 8;
+    private static final short PIN_SALT_SIZE = (short) 16;
 
     // EEPROM allocation sizes
     private static final short MAX_INFO_SIZE = (short) 256; // Multiple of 16 bytes for AES-128 block size
@@ -88,6 +91,8 @@ public class SmartCampusApplet extends Applet {
     private boolean adminLocked;
 
     // On-card cryptographic objects (AES-128 & RSA-1024)
+    private final byte[] pinSalt;
+    private final MessageDigest pinDigest;
     private final AESKey aesKey;
     private final Cipher aesCipher;
     private KeyPair rsaKeyPair;
@@ -119,6 +124,8 @@ public class SmartCampusApplet extends Applet {
 
     // ================== TRANSIENT MEMORY (RAM) ==================
     private final byte[] transientBuffer;
+    private final byte[] pinDigestBuffer;
+    private final byte[] profileCiphertextScratch;
 
     /**
      * Initializes the Applet and pre-allocates all EEPROM and transient RAM buffers
@@ -132,15 +139,15 @@ public class SmartCampusApplet extends Applet {
         pin = new OwnerPIN(PIN_TRY_LIMIT, MAX_PIN_SIZE);
         pin.update(defaultPin, (short) 0, (byte) defaultPin.length);
 
-        // 2. Initialize internal AES-128 key and CBC cipher
+        // 2. Allocate crypto scratch space and initialize the per-instance AES key.
+        transientBuffer = JCSystem.makeTransientByteArray(MAX_INFO_SIZE, JCSystem.CLEAR_ON_DESELECT);
+        pinDigestBuffer = JCSystem.makeTransientByteArray(MessageDigest.LENGTH_SHA_256, JCSystem.CLEAR_ON_DESELECT);
+        profileCiphertextScratch = JCSystem.makeTransientByteArray(MAX_INFO_SIZE, JCSystem.CLEAR_ON_DESELECT);
+        pinSalt = new byte[PIN_SALT_SIZE];
+        RandomData.getInstance(RandomData.ALG_SECURE_RANDOM).generateData(pinSalt, (short) 0, PIN_SALT_SIZE);
+        pinDigest = MessageDigest.getInstance(MessageDigest.ALG_SHA_256, false);
         aesKey = (AESKey) KeyBuilder.buildKey(KeyBuilder.TYPE_AES, KeyBuilder.LENGTH_AES_128, false);
-        byte[] initialAesSecret = new byte[]{
-                (byte) 0x53, (byte) 0x4D, (byte) 0x41, (byte) 0x52,
-                (byte) 0x54, (byte) 0x5F, (byte) 0x53, (byte) 0x54,
-                (byte) 0x55, (byte) 0x44, (byte) 0x45, (byte) 0x4E,
-                (byte) 0x54, (byte) 0x5F, (byte) 0x49, (byte) 0x44
-        };
-        aesKey.setKey(initialAesSecret, (short) 0);
+        deriveAesKeyFromPin(defaultPin, (short) 0, (byte) defaultPin.length);
         aesCipher = Cipher.getInstance(Cipher.ALG_AES_BLOCK_128_CBC_NOPAD, false);
 
         // 3. Initialize RSA-1024 key pair and SHA-1 with RSA PKCS#1 signature engine
@@ -170,9 +177,6 @@ public class SmartCampusApplet extends Applet {
         activityLogBuffer = new byte[(short) (MAX_LOG_ENTRIES * LOG_ENTRY_SIZE)];
         logHeadIndex = (byte) 0;
         logCount = (byte) 0;
-
-        // 7. Allocate transient RAM working buffer (cleared on applet deselection)
-        transientBuffer = JCSystem.makeTransientByteArray((short) 256, JCSystem.CLEAR_ON_DESELECT);
 
         register();
     }
@@ -265,69 +269,131 @@ public class SmartCampusApplet extends Applet {
 
     private void handleVerifyPin(APDU apdu) {
         byte[] buffer = apdu.getBuffer();
-        byte len = (byte) apdu.setIncomingAndReceive();
-
-        if (adminLocked || pin.getTriesRemaining() == 0) {
-            ISOException.throwIt(ISO7816.SW_FILE_INVALID); // 0x6983: Card is locked
-        }
-
-        if (!pin.check(buffer, ISO7816.OFFSET_CDATA, len)) {
-            byte triesLeft = pin.getTriesRemaining();
-            if (triesLeft == 0) {
-                ISOException.throwIt((short) 0x6983);
+        try {
+            short len = apdu.setIncomingAndReceive();
+            if (adminLocked || pin.getTriesRemaining() == 0) {
+                ISOException.throwIt(ISO7816.SW_FILE_INVALID); // 0x6983: Card is locked
             }
-            ISOException.throwIt((short) (SW_PIN_TRIES_PREFIX | triesLeft));
+
+            if (len > (short) 127 || len != apdu.getIncomingLength()) {
+                ISOException.throwIt(ISO7816.SW_WRONG_LENGTH);
+            }
+            if (!pin.check(buffer, ISO7816.OFFSET_CDATA, (byte) len)) {
+                byte triesLeft = pin.getTriesRemaining();
+                if (triesLeft == 0) {
+                    ISOException.throwIt((short) 0x6983);
+                }
+                ISOException.throwIt((short) (SW_PIN_TRIES_PREFIX | triesLeft));
+            }
+        } finally {
+            clearCredentialData(buffer);
         }
     }
 
     private void handleChangePin(APDU apdu) {
         requirePinValidated();
         byte[] buffer = apdu.getBuffer();
-        apdu.setIncomingAndReceive();
+        try {
+            short length = apdu.setIncomingAndReceive();
+            short offset = ISO7816.OFFSET_CDATA;
+            short end = (short) (offset + length);
+            if (length < 2 || length != apdu.getIncomingLength()) {
+                ISOException.throwIt(ISO7816.SW_WRONG_LENGTH);
+            }
 
-        short offset = ISO7816.OFFSET_CDATA;
-        byte oldPinLen = buffer[offset++];
-        if (!pin.check(buffer, offset, oldPinLen)) {
-            byte triesLeft = pin.getTriesRemaining();
-            ISOException.throwIt((short) (SW_PIN_TRIES_PREFIX | triesLeft));
+            byte oldPinLen = buffer[offset++];
+            if (oldPinLen < 0 || (short) (offset + oldPinLen) >= end) {
+                ISOException.throwIt(ISO7816.SW_WRONG_LENGTH);
+            }
+            if (!pin.check(buffer, offset, oldPinLen)) {
+                byte triesLeft = pin.getTriesRemaining();
+                ISOException.throwIt((short) (SW_PIN_TRIES_PREFIX | triesLeft));
+            }
+            offset += oldPinLen;
+
+            byte newPinLen = buffer[offset++];
+            if (newPinLen < 4 || newPinLen > MAX_PIN_SIZE || (short) (offset + newPinLen) != end) {
+                ISOException.throwIt(ISO7816.SW_WRONG_LENGTH);
+            }
+
+            replacePinAndReencryptProfile(buffer, offset, newPinLen, false);
+            pin.check(buffer, offset, newPinLen);
+        } finally {
+            clearCredentialData(buffer);
         }
-        offset += oldPinLen;
-
-        byte newPinLen = buffer[offset++];
-        if (newPinLen < 4 || newPinLen > MAX_PIN_SIZE) {
-            ISOException.throwIt(ISO7816.SW_WRONG_LENGTH);
-        }
-
-        JCSystem.beginTransaction();
-        pin.update(buffer, offset, newPinLen);
-        JCSystem.commitTransaction();
-
-        pin.check(buffer, offset, newPinLen);
     }
 
     private void handleUnblockByPuk(APDU apdu) {
         byte[] buffer = apdu.getBuffer();
         byte p1 = buffer[ISO7816.OFFSET_P1];
-        short len = apdu.setIncomingAndReceive();
-        if (len != PUK_SIZE) {
-            ISOException.throwIt((short) 0x6300);
-        }
+        try {
+            short len = apdu.setIncomingAndReceive();
+            if (len != PUK_SIZE || len != apdu.getIncomingLength()
+                    || Util.arrayCompare(buffer, ISO7816.OFFSET_CDATA, adminPuk, (short) 0, PUK_SIZE) != 0) {
+                ISOException.throwIt((short) 0x6300);
+            }
 
-        if (Util.arrayCompare(buffer, ISO7816.OFFSET_CDATA, adminPuk, (short) 0, PUK_SIZE) != 0) {
-            ISOException.throwIt((short) 0x6300);
+            if (p1 == (byte) 0x01) {
+                adminLocked = true;
+            } else {
+                replacePinAndReencryptProfile(defaultPin, (short) 0, (byte) defaultPin.length, true);
+            }
+        } finally {
+            clearCredentialData(buffer);
         }
+    }
 
-        JCSystem.beginTransaction();
-        if (p1 == (byte) 0x01) {
-            // Admin PUK lock: reject every PIN-based operation until a P1=00 unblock
-            adminLocked = true;
-        } else {
-            // Admin PUK unblock: clear the admin lock and restore the default PIN
-            adminLocked = false;
-            pin.resetAndUnblock();
-            pin.update(defaultPin, (short) 0, (byte) defaultPin.length);
+    private void clearCredentialData(byte[] buffer) {
+        short offset = ISO7816.OFFSET_CDATA;
+        Util.arrayFillNonAtomic(buffer, offset, (short) (buffer.length - offset), (byte) 0);
+    }
+
+    private void deriveAesKeyFromPin(byte[] source, short offset, byte length) {
+        try {
+            pinDigest.reset();
+            pinDigest.update(pinSalt, (short) 0, PIN_SALT_SIZE);
+            pinDigest.doFinal(source, offset, (short) length, pinDigestBuffer, (short) 0);
+            // AESKey is 128 bits, so setKey copies the first 16 bytes.
+            aesKey.setKey(pinDigestBuffer, (short) 0);
+        } finally {
+            Util.arrayFillNonAtomic(pinDigestBuffer, (short) 0, (short) pinDigestBuffer.length, (byte) 0);
+            pinDigest.reset();
         }
-        JCSystem.commitTransaction();
+    }
+
+    private void replacePinAndReencryptProfile(byte[] source, short offset, byte length, boolean unblock) {
+        short storedLength = encryptedInfoLength;
+        try {
+            if (storedLength != 0) {
+                aesCipher.init(aesKey, Cipher.MODE_DECRYPT);
+                aesCipher.doFinal(encryptedStudentInfo, (short) 0, storedLength, transientBuffer, (short) 0);
+            }
+
+            JCSystem.beginTransaction();
+            try {
+                deriveAesKeyFromPin(source, offset, length);
+                if (storedLength != 0) {
+                    aesCipher.init(aesKey, Cipher.MODE_ENCRYPT);
+                    aesCipher.doFinal(transientBuffer, (short) 0, storedLength,
+                            profileCiphertextScratch, (short) 0);
+                    Util.arrayCopy(profileCiphertextScratch, (short) 0,
+                            encryptedStudentInfo, (short) 0, storedLength);
+                }
+                // OwnerPIN.update also restores the retry limit and clears validation.
+                pin.update(source, offset, length);
+                if (unblock) {
+                    adminLocked = false;
+                }
+                JCSystem.commitTransaction();
+            } finally {
+                if (JCSystem.getTransactionDepth() != 0) {
+                    JCSystem.abortTransaction();
+                }
+            }
+        } finally {
+            Util.arrayFillNonAtomic(transientBuffer, (short) 0, storedLength, (byte) 0);
+            Util.arrayFillNonAtomic(profileCiphertextScratch, (short) 0, storedLength, (byte) 0);
+        }
     }
 
     // =========================================================================
@@ -372,24 +438,37 @@ public class SmartCampusApplet extends Applet {
     private void handleSetStudentInfo(APDU apdu) {
         requirePinValidated();
         byte[] buffer = apdu.getBuffer();
-        short len = apdu.setIncomingAndReceive();
-        if (len <= 0 || len > (short) (MAX_INFO_SIZE - 16)) {
-            ISOException.throwIt(ISO7816.SW_WRONG_LENGTH);
+        short paddedLen = 0;
+        try {
+            short len = apdu.setIncomingAndReceive();
+            if (len <= 0 || len > (short) (MAX_INFO_SIZE - 16) || len != apdu.getIncomingLength()) {
+                ISOException.throwIt(ISO7816.SW_WRONG_LENGTH);
+            }
+            // Apply PKCS#7 padding to align with 16-byte AES blocks.
+            paddedLen = (short) (((short) (len + 16) / 16) * 16);
+            byte padValue = (byte) (paddedLen - len);
+            Util.arrayCopyNonAtomic(buffer, ISO7816.OFFSET_CDATA, transientBuffer, (short) 0, len);
+            Util.arrayFillNonAtomic(transientBuffer, len, padValue, padValue);
+            aesCipher.init(aesKey, Cipher.MODE_ENCRYPT);
+            aesCipher.doFinal(transientBuffer, (short) 0, paddedLen, profileCiphertextScratch, (short) 0);
+
+            JCSystem.beginTransaction();
+            try {
+                Util.arrayCopy(profileCiphertextScratch, (short) 0,
+                        encryptedStudentInfo, (short) 0, paddedLen);
+                encryptedInfoLength = paddedLen;
+                plainInfoLength = len;
+                JCSystem.commitTransaction();
+            } finally {
+                if (JCSystem.getTransactionDepth() != 0) {
+                    JCSystem.abortTransaction();
+                }
+            }
+        } finally {
+            Util.arrayFillNonAtomic(transientBuffer, (short) 0, paddedLen, (byte) 0);
+            Util.arrayFillNonAtomic(profileCiphertextScratch, (short) 0, paddedLen, (byte) 0);
+            clearCredentialData(buffer);
         }
-
-        // Apply PKCS#7 padding to align with 16-byte AES blocks
-        short paddedLen = (short) (((short) (len + 16) / 16) * 16);
-        byte padValue = (byte) (paddedLen - len);
-
-        Util.arrayCopyNonAtomic(buffer, ISO7816.OFFSET_CDATA, transientBuffer, (short) 0, len);
-        Util.arrayFillNonAtomic(transientBuffer, len, padValue, padValue);
-
-        aesCipher.init(aesKey, Cipher.MODE_ENCRYPT);
-        JCSystem.beginTransaction();
-        aesCipher.doFinal(transientBuffer, (short) 0, paddedLen, encryptedStudentInfo, (short) 0);
-        encryptedInfoLength = paddedLen;
-        plainInfoLength = len;
-        JCSystem.commitTransaction();
     }
 
     private void handleGetStudentInfo(APDU apdu) {
@@ -408,9 +487,15 @@ public class SmartCampusApplet extends Applet {
         }
 
         requirePinValidated();
-        aesCipher.init(aesKey, Cipher.MODE_DECRYPT);
-        aesCipher.doFinal(encryptedStudentInfo, (short) 0, encryptedInfoLength, buffer, (short) 0);
-        apdu.setOutgoingAndSend((short) 0, plainInfoLength);
+        try {
+            aesCipher.init(aesKey, Cipher.MODE_DECRYPT);
+            aesCipher.doFinal(encryptedStudentInfo, (short) 0, encryptedInfoLength, transientBuffer, (short) 0);
+            apdu.setOutgoing();
+            apdu.setOutgoingLength(plainInfoLength);
+            apdu.sendBytesLong(transientBuffer, (short) 0, plainInfoLength);
+        } finally {
+            Util.arrayFillNonAtomic(transientBuffer, (short) 0, encryptedInfoLength, (byte) 0);
+        }
     }
 
     // =========================================================================
