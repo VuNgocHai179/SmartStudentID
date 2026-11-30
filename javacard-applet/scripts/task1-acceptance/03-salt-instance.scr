@@ -1,0 +1,19 @@
+// Fresh installation. Run once per independent instance A and B.
+
+// 03 00 9000.
+00 A4 04 00 0A A0 00 00 00 62 03 01 0C 06 01 00;
+
+// 9000. Default PIN on both instances.
+80 10 00 00 06 31 32 33 34 35 36;
+
+// 9000. Same plaintext on both instances.
+80 20 00 00 03 61 62 63;
+
+// 61 62 63 9000.
+80 21 00 00 03;
+
+// 16 bytes then 9000. Save ciphertext and compare between A and B.
+80 21 01 00 00;
+
+// 16 bytes identical to the prior response on this instance.
+80 21 01 00 00;
