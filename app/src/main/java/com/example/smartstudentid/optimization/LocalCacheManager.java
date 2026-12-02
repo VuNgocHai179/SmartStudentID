@@ -53,9 +53,8 @@ public class LocalCacheManager {
         long startNs = System.nanoTime();
         int apduCount = 0;
 
-        // 1. SELECT APPLET (00 A4 04 00)
-        apduClient.sendApdu(ApduCommands.CLA_ISO, ApduCommands.INS_SELECT,
-                (byte) 0x04, (byte) 0x00, ApduCommands.APPLET_AID);
+        // 1. SELECT SmartCampusApplet (00 A4 04 00)
+        apduClient.selectCampusApplet();
         apduCount++;
 
         // 2. VERIFY PIN (80 10 00 00)
@@ -104,17 +103,41 @@ public class LocalCacheManager {
             record.setAttendanceCount(attCount);
             record.setLabAccessGranted(labOk);
         }
-        if (acadData.length >= 6) {
-            int borrowedCount = acadData[5] & 0xFF;
-            int walletOffset = 6 + borrowedCount * 2;
-            if (acadData.length >= walletOffset + 4) {
-                int balance = ((acadData[walletOffset] & 0xFF) << 24)
-                        | ((acadData[walletOffset + 1] & 0xFF) << 16)
-                        | ((acadData[walletOffset + 2] & 0xFF) << 8)
-                        | (acadData[walletOffset + 3] & 0xFF);
-                record.setWalletBalance(balance);
+
+        // 6. Query e-wallet balance from independent BankWalletApplet (AID ...07 01), then restore Campus applet
+        String walletPinCandidate = apduClient.getTransientWalletPin();
+        if (walletPinCandidate == null && !apduClient.isAutoWalletPinSyncBlocked()) {
+            walletPinCandidate = safePin;
+        }
+        if (walletPinCandidate != null && !walletPinCandidate.isEmpty()) {
+            apduClient.selectWalletApplet();
+            apduCount++;
+            CardResponse walletPinResp = apduClient.sendApdu(ApduCommands.CLA_SMART_STUDENT,
+                    ApduCommands.INS_VERIFY_PIN, (byte) 0x00, (byte) 0x00,
+                    walletPinCandidate.getBytes(StandardCharsets.UTF_8));
+            apduCount++;
+            if (walletPinResp.isSuccess()) {
+                apduClient.setTransientWalletPin(walletPinCandidate);
+                CardResponse balResp = apduClient.sendApdu(ApduCommands.CLA_SMART_STUDENT,
+                        ApduCommands.INS_WALLET_GET_BALANCE, (byte) 0x00, (byte) 0x00, null);
+                apduCount++;
+                byte[] balData = balResp.getData();
+                if (balResp.isSuccess() && balData.length >= 4) {
+                    int balance = ((balData[0] & 0xFF) << 24)
+                            | ((balData[1] & 0xFF) << 16)
+                            | ((balData[2] & 0xFF) << 8)
+                            | (balData[3] & 0xFF);
+                    record.setWalletBalance(balance);
+                }
+            } else {
+                apduClient.setAutoWalletPinSyncBlocked(true);
             }
         }
+        apduClient.selectCampusApplet();
+        apduCount++;
+        apduClient.sendApdu(ApduCommands.CLA_SMART_STUDENT, ApduCommands.INS_VERIFY_PIN,
+                (byte) 0x00, (byte) 0x00, safePin.getBytes(StandardCharsets.UTF_8));
+        apduCount++;
 
         // Save into EncryptedSharedPreferences for subsequent fast loads
         encryptedCache.saveStudentProfile(record);

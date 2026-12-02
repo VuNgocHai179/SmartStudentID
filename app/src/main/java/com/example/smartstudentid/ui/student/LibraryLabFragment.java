@@ -117,8 +117,10 @@ public class LibraryLabFragment extends Fragment {
         boolean isReturning = book.isBorrowed();
         byte ins = isReturning ? ApduCommands.INS_RETURN_OR_LAB_ACCESS : ApduCommands.INS_BORROW_OR_ATTENDANCE;
         byte p1 = isReturning ? ApduCommands.P1_ACTION_RETURN_BOOK : ApduCommands.P1_ACTION_BORROW_BOOK;
+        String sessionPin = new com.example.smartstudentid.security.PinSessionManager(requireContext()).getTransientVerifiedPin();
 
         ApduThreadPool.getInstance().execute(() -> {
+            ApduClient.getInstance().ensureCampusAppletSelected(sessionPin);
             long ts = System.currentTimeMillis() / 1000L;
             int code = book.getBookCode();
             byte[] payload = new byte[]{
@@ -168,7 +170,9 @@ public class LibraryLabFragment extends Fragment {
      * Sends INS 0x32 (P1=0x02) to verify Lab Room access permission and sign door entry with RSA-1024.
      */
     private void handleLabDoorSwipe() {
+        String sessionPin = new com.example.smartstudentid.security.PinSessionManager(requireContext()).getTransientVerifiedPin();
         ApduThreadPool.getInstance().execute(() -> {
+            ApduClient.getInstance().ensureCampusAppletSelected(sessionPin);
             long ts = System.currentTimeMillis() / 1000L;
             byte[] payload = new byte[]{
                     0x04, 0x01,
@@ -204,7 +208,9 @@ public class LibraryLabFragment extends Fragment {
      * Queries INS 0x33 to read the 10-entry circular activity buffer stored inside the smart card EEPROM.
      */
     private void readCircularLogsFromChip() {
+        String sessionPin = new com.example.smartstudentid.security.PinSessionManager(requireContext()).getTransientVerifiedPin();
         ApduThreadPool.getInstance().execute(() -> {
+            ApduClient.getInstance().ensureCampusAppletSelected(sessionPin);
             CardResponse resp = ApduClient.getInstance().sendApdu(
                     ApduCommands.CLA_SMART_STUDENT,
                     ApduCommands.INS_GET_ACTIVITY_LOG,

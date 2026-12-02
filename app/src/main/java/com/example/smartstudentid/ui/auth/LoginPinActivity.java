@@ -300,14 +300,16 @@ public class LoginPinActivity extends BaseSecureActivity {
             long unlockMs = Math.max(1, (System.nanoTime() - startNs) / 1_000_000);
 
             if (unlocked) {
-                ApduThreadPool.getInstance().executeAsyncOnPool(() ->
-                        ApduClient.getInstance().sendApdu(
-                                ApduCommands.CLA_SMART_STUDENT,
-                                ApduCommands.INS_VERIFY_PIN,
-                                (byte) 0x00,
-                                (byte) 0x00,
-                                pin.getBytes(StandardCharsets.UTF_8)
-                        ), null);
+                ApduThreadPool.getInstance().executeAsyncOnPool(() -> {
+                    ApduClient.getInstance().selectCampusApplet();
+                    return ApduClient.getInstance().sendApdu(
+                            ApduCommands.CLA_SMART_STUDENT,
+                            ApduCommands.INS_VERIFY_PIN,
+                            (byte) 0x00,
+                            (byte) 0x00,
+                            pin.getBytes(StandardCharsets.UTF_8)
+                    );
+                }, null);
 
                 dialog.dismiss();
                 openStudentMainScreen(unlockMs, true);

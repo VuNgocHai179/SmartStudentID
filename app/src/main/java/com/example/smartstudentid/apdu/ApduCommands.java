@@ -18,6 +18,12 @@ public final class ApduCommands {
     };
     public static final String APPLET_AID_HEX = "A00000006203010C0601";
 
+    // BankWalletApplet AID on JCIDE (10 bytes - independent co-branded e-wallet package)
+    public static final byte[] WALLET_APPLET_AID = new byte[]{
+            (byte) 0xA0, 0x00, 0x00, 0x00, 0x62, 0x03, 0x01, 0x0C, 0x07, 0x01
+    };
+    public static final String WALLET_APPLET_AID_HEX = "A00000006203010C0701";
+
     // Standard CLA bytes
     public static final byte CLA_ISO = (byte) 0x00;
     public static final byte CLA_SMART_STUDENT = (byte) 0x80;

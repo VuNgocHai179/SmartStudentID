@@ -54,6 +54,9 @@ public class ApduClient {
     };
 
     private volatile String serverBaseUrl = "http://127.0.0.1:8080";
+    private volatile String activeSelectedAidHex = "";
+    private volatile String transientWalletPin = null;
+    private volatile boolean autoWalletPinSyncBlocked = false;
     private final Gson gson = new Gson();
 
     // Reusable buffer for chunked avatar transfers to prevent memory churn (OPT-05)
@@ -105,12 +108,67 @@ public class ApduClient {
         return transmitRawFrame(frame);
     }
 
+    public String getTransientWalletPin() {
+        return transientWalletPin;
+    }
+
+    public void setTransientWalletPin(String walletPin) {
+        this.transientWalletPin = walletPin;
+        if (walletPin != null) {
+            this.autoWalletPinSyncBlocked = false;
+        }
+    }
+
+    public boolean isAutoWalletPinSyncBlocked() {
+        return autoWalletPinSyncBlocked;
+    }
+
+    public void setAutoWalletPinSyncBlocked(boolean blocked) {
+        this.autoWalletPinSyncBlocked = blocked;
+    }
+
+    public synchronized CardResponse selectCampusApplet() {
+        CardResponse resp = sendApdu(ApduCommands.CLA_ISO, ApduCommands.INS_SELECT,
+                (byte) 0x04, (byte) 0x00, ApduCommands.APPLET_AID);
+        if (resp.isSuccess()) {
+            activeSelectedAidHex = ApduCommands.APPLET_AID_HEX;
+        }
+        return resp;
+    }
+
+    public synchronized CardResponse selectWalletApplet() {
+        CardResponse resp = sendApdu(ApduCommands.CLA_ISO, ApduCommands.INS_SELECT,
+                (byte) 0x04, (byte) 0x00, ApduCommands.WALLET_APPLET_AID);
+        if (resp.isSuccess()) {
+            activeSelectedAidHex = ApduCommands.WALLET_APPLET_AID_HEX;
+        }
+        return resp;
+    }
+
+    public synchronized void ensureCampusAppletSelected(String sessionPin) {
+        if (!ApduCommands.APPLET_AID_HEX.equalsIgnoreCase(activeSelectedAidHex)) {
+            selectCampusApplet();
+            if (sessionPin != null && !sessionPin.isEmpty()) {
+                sendApdu(ApduCommands.CLA_SMART_STUDENT, ApduCommands.INS_VERIFY_PIN,
+                        (byte) 0x00, (byte) 0x00, sessionPin.getBytes(StandardCharsets.UTF_8));
+            }
+        }
+    }
+
     /**
      * Transmits a raw APDU byte frame over HTTP to the Bridge Server, or falls back to the local card engine.
      */
     public synchronized CardResponse transmitRawFrame(byte[] frame) {
         long startNs = System.nanoTime();
         String cmdHex = ApduCommands.bytesToHex(frame);
+
+        if (frame != null && frame.length >= 5
+                && frame[0] == ApduCommands.CLA_ISO && frame[1] == ApduCommands.INS_SELECT) {
+            int lc = frame[4] & 0xFF;
+            if (frame.length >= 5 + lc && lc > 0) {
+                activeSelectedAidHex = ApduCommands.bytesToHexCompact(Arrays.copyOfRange(frame, 5, 5 + lc));
+            }
+        }
 
         CardResponse remoteResp = tryTransmitApdu(serverBaseUrl, cmdHex, frame, startNs);
         if (remoteResp != null) {
@@ -231,6 +289,9 @@ public class ApduClient {
      * Switches the active virtual card on both the PC Bridge Server and local fallback engine.
      */
     public void activateVirtualCard(String studentId, String pipeDelimitedInfo, String pin) {
+        activeSelectedAidHex = "";
+        transientWalletPin = null;
+        autoWalletPinSyncBlocked = false;
         localFallback.loadSnapshot(studentId, pipeDelimitedInfo, pin);
         String json = String.format("{\"studentId\":\"%s\",\"studentInfo\":\"%s\",\"pin\":\"%s\"}",
                 escapeJsonString(studentId), escapeJsonString(pipeDelimitedInfo), escapeJsonString(pin));
@@ -685,6 +746,8 @@ public class ApduClient {
     }
 
     private static class LocalFallbackCardEngine {
+        boolean walletAppletSelected = false;
+
         String activeInfoUtf8 = "CT070315|Vũ Ngọc Hải|15/08/2003|CT7C|An toàn Thông tin";
         String activeCardId = "CT070315";
         String currentPin = "123456";
@@ -704,8 +767,6 @@ public class ApduClient {
         byte labAccess = 1;
         final short[] borrowedBooks = new short[]{0x0102, 0x0205, 0, 0, 0};
         byte borrowedCount = 2;
-        int walletBalance = 500000;
-        private final java.util.Map<String, Integer> perCardBalances = new java.util.HashMap<>();
 
         final byte[] activityLogs = new byte[70];
         byte logHead = 0;
@@ -714,11 +775,24 @@ public class ApduClient {
         KeyPair rsaKeyPair;
         final SecretKeySpec aesKey = new SecretKeySpec("SMART_STUDENT_ID".getBytes(StandardCharsets.UTF_8), "AES");
 
+        // Independent BankWalletApplet fallback state
+        String walletPin = "123456";
+        int walletPinTries = 3;
+        boolean walletPinValidated = false;
+        boolean walletAdminLocked = false;
+        int walletBalance = 500000;
+        private final java.util.Map<String, Integer> perCardBalances = new java.util.HashMap<>();
+        final byte[] walletLogs = new byte[70];
+        byte walletLogHead = 0;
+        byte walletLogCount = 0;
+        KeyPair walletRsaKeyPair;
+
         LocalFallbackCardEngine() {
             try {
                 KeyPairGenerator kpg = KeyPairGenerator.getInstance("RSA");
                 kpg.initialize(1024);
                 rsaKeyPair = kpg.generateKeyPair();
+                walletRsaKeyPair = kpg.generateKeyPair();
                 loadSnapshot("CT070315", "CT070315|Vũ Ngọc Hải|15/08/2003|CT7C|An toàn Thông tin", "123456");
             } catch (Exception ignored) {
             }
@@ -752,6 +826,10 @@ public class ApduClient {
             this.pinTriesRemaining = 3;
             this.pinValidated = true;
             this.adminLocked = false;
+            this.walletPin = (pin != null && !pin.isEmpty()) ? pin : "123456";
+            this.walletPinTries = 3;
+            this.walletPinValidated = false;
+            this.walletAdminLocked = false;
             encryptAndStoreInfo(infoUtf8.getBytes(StandardCharsets.UTF_8));
         }
 
@@ -782,11 +860,28 @@ public class ApduClient {
                     : new byte[0];
 
             if (cla == 0x00 && ins == 0xA4) {
-                return withSw(new byte[]{(byte) pinTriesRemaining, (byte) (plainInfoLen > 0 ? 1 : 0)}, 0x9000);
+                String aidHex = ApduCommands.bytesToHexCompact(cdata);
+                pinValidated = false;
+                walletPinValidated = false;
+                if (ApduCommands.WALLET_APPLET_AID_HEX.equalsIgnoreCase(aidHex)) {
+                    walletAppletSelected = true;
+                    return withSw(new byte[]{
+                            (byte) (walletAdminLocked ? 0 : walletPinTries),
+                            (byte) (walletAdminLocked ? 0 : 1)
+                    }, 0x9000);
+                }
+                walletAppletSelected = false;
+                return withSw(new byte[]{
+                        (byte) (adminLocked ? 0 : pinTriesRemaining),
+                        (byte) (plainInfoLen > 0 ? 1 : 0)
+                }, 0x9000);
             }
             if (cla != 0x80) return swOnly(0x6E00);
 
             try {
+                if (walletAppletSelected) {
+                    return processWalletAppletApdu(ins, p1, cdata);
+                }
                 switch (ins) {
                     case 0x10: {
                         if (adminLocked || pinTriesRemaining == 0) return swOnly(0x6983);
@@ -899,10 +994,6 @@ public class ApduClient {
                             bos.write((borrowedBooks[i] >> 8) & 0xFF);
                             bos.write(borrowedBooks[i] & 0xFF);
                         }
-                        bos.write((walletBalance >> 24) & 0xFF);
-                        bos.write((walletBalance >> 16) & 0xFF);
-                        bos.write((walletBalance >> 8) & 0xFF);
-                        bos.write(walletBalance & 0xFF);
                         return withSw(bos.toByteArray(), 0x9000);
                     }
                     case 0x31:
@@ -928,6 +1019,7 @@ public class ApduClient {
                         return withSw(sig.sign(), 0x9000);
                     }
                     case 0x33: {
+                        if (!pinValidated) return swOnly(0x6982);
                         ByteArrayOutputStream bos = new ByteArrayOutputStream();
                         bos.write(logCount);
                         for (int i = 0; i < logCount; i++) {
@@ -935,19 +1027,6 @@ public class ApduClient {
                             bos.write(activityLogs, idx * 7, 7);
                         }
                         return withSw(bos.toByteArray(), 0x9000);
-                    }
-                    case 0x40:
-                        return handleWalletMutation(true, cdata);
-                    case 0x41:
-                        return handleWalletMutation(false, cdata);
-                    case 0x42: {
-                        if (!pinValidated) return swOnly(0x6982);
-                        return withSw(new byte[]{
-                                (byte) ((walletBalance >> 24) & 0xFF),
-                                (byte) ((walletBalance >> 16) & 0xFF),
-                                (byte) ((walletBalance >> 8) & 0xFF),
-                                (byte) (walletBalance & 0xFF)
-                        }, 0x9000);
                     }
                     default:
                         return swOnly(0x6D00);
@@ -957,10 +1036,96 @@ public class ApduClient {
             }
         }
 
+        private byte[] processWalletAppletApdu(int ins, int p1, byte[] cdata) throws Exception {
+            switch (ins) {
+                case 0x10: {
+                    if (walletAdminLocked || walletPinTries == 0) return swOnly(0x6983);
+                    String inputPin = new String(cdata, StandardCharsets.UTF_8);
+                    if (walletPin.equals(inputPin)) {
+                        walletPinTries = 3;
+                        walletPinValidated = true;
+                        return swOnly(0x9000);
+                    } else {
+                        walletPinTries--;
+                        walletPinValidated = false;
+                        return swOnly(walletPinTries == 0 ? 0x6983 : (0x63C0 | walletPinTries));
+                    }
+                }
+                case 0x11: {
+                    if (!walletPinValidated || walletAdminLocked) return swOnly(0x6982);
+                    int oldLen = cdata[0] & 0xFF;
+                    String oldPin = new String(cdata, 1, oldLen, StandardCharsets.UTF_8);
+                    if (!walletPin.equals(oldPin)) {
+                        walletPinTries = Math.max(0, walletPinTries - 1);
+                        return swOnly(walletPinTries == 0 ? 0x6983 : (0x63C0 | walletPinTries));
+                    }
+                    int newLen = cdata[1 + oldLen] & 0xFF;
+                    walletPin = new String(cdata, 2 + oldLen, newLen, StandardCharsets.UTF_8);
+                    return swOnly(0x9000);
+                }
+                case 0x12: {
+                    String puk = new String(cdata, StandardCharsets.UTF_8);
+                    if (!adminPuk.equals(puk)) return swOnly(0x6300);
+                    if (p1 == 0x01) {
+                        walletAdminLocked = true;
+                        walletPinTries = 0;
+                        walletPinValidated = false;
+                    } else {
+                        walletAdminLocked = false;
+                        walletPinTries = 3;
+                        walletPin = "123456";
+                        walletPinValidated = false;
+                    }
+                    return swOnly(0x9000);
+                }
+                case 0x13: {
+                    if (p1 == 0x00) {
+                        KeyPairGenerator kpg = KeyPairGenerator.getInstance("RSA");
+                        kpg.initialize(1024);
+                        walletRsaKeyPair = kpg.generateKeyPair();
+                    }
+                    RSAPublicKey pub = (RSAPublicKey) walletRsaKeyPair.getPublic();
+                    if (p1 == 0x02) {
+                        return withSw(pub.getPublicExponent().toByteArray(), 0x9000);
+                    }
+                    byte[] mod = pub.getModulus().toByteArray();
+                    if (mod.length == 129 && mod[0] == 0) {
+                        mod = Arrays.copyOfRange(mod, 1, 129);
+                    }
+                    return withSw(mod, 0x9000);
+                }
+                case 0x33: {
+                    if (!walletPinValidated || walletAdminLocked) return swOnly(0x6982);
+                    ByteArrayOutputStream bos = new ByteArrayOutputStream();
+                    bos.write(walletLogCount);
+                    for (int i = 0; i < walletLogCount; i++) {
+                        int idx = (walletLogHead - 1 - i + 10) % 10;
+                        bos.write(walletLogs, idx * 7, 7);
+                    }
+                    return withSw(bos.toByteArray(), 0x9000);
+                }
+                case 0x40:
+                    return handleWalletMutation(true, cdata);
+                case 0x41:
+                    return handleWalletMutation(false, cdata);
+                case 0x42: {
+                    if (!walletPinValidated || walletAdminLocked) return swOnly(0x6982);
+                    return withSw(new byte[]{
+                            (byte) ((walletBalance >> 24) & 0xFF),
+                            (byte) ((walletBalance >> 16) & 0xFF),
+                            (byte) ((walletBalance >> 8) & 0xFF),
+                            (byte) (walletBalance & 0xFF)
+                    }, 0x9000);
+                }
+                default:
+                    return swOnly(0x6D00);
+            }
+        }
+
         private static final int MAX_WALLET_BALANCE = 50_000_000;
 
         private byte[] handleWalletMutation(boolean isCredit, byte[] cdata) throws Exception {
-            if (!pinValidated) return swOnly(0x6982);
+            if (!walletPinValidated || walletAdminLocked) return swOnly(0x6982);
             if (cdata.length < 8) return swOnly(0x6700);
             int amount = ((cdata[0] & 0xFF) << 24)
                     | ((cdata[1] & 0xFF) << 16)
@@ -987,13 +1152,22 @@ public class ApduClient {
 
             byte logType = (byte) (isCredit ? 5 : 6);
             byte logCode = (byte) (isCredit ? ApduCommands.INS_WALLET_CREDIT : ApduCommands.INS_WALLET_DEBIT);
-            addLog(logType, new byte[]{0x00, logCode, cdata[4], cdata[5], cdata[6], cdata[7]});
+            addWalletLog(logType, new byte[]{0x00, logCode, cdata[4], cdata[5], cdata[6], cdata[7]});
 
             byte[] canonicalPayload = ApduCommands.buildCanonicalWalletReceipt(logCode, amount, walletBalance, tsInt);
             Signature sig = Signature.getInstance("SHA1withRSA");
-            sig.initSign(rsaKeyPair.getPrivate());
+            sig.initSign(walletRsaKeyPair.getPrivate());
             sig.update(canonicalPayload);
             return withSw(sig.sign(), 0x9000);
+        }
+
+        private void addWalletLog(byte type, byte[] cdata) {
+            int pos = walletLogHead * 7;
+            walletLogs[pos] = type;
+            int copyLen = Math.min(6, cdata.length);
+            System.arraycopy(cdata, 0, walletLogs, pos + 1, copyLen);
+            walletLogHead = (byte) ((walletLogHead + 1) % 10);
+            if (walletLogCount < 10) walletLogCount++;
         }
 
         private void addLog(byte type, byte[] cdata) {
