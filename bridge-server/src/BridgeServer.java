@@ -15,6 +15,7 @@ import java.security.KeyPair;
 import java.security.KeyPairGenerator;
 import java.security.MessageDigest;
 import java.security.PublicKey;
+import java.security.SecureRandom;
 import java.security.Signature;
 import java.security.interfaces.RSAPublicKey;
 import java.security.spec.RSAPublicKeySpec;
@@ -25,6 +26,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
 import javax.crypto.Cipher;
 import javax.crypto.Mac;
 import javax.crypto.spec.SecretKeySpec;
@@ -63,8 +65,44 @@ public class BridgeServer {
 
     // Increments whenever a card file (.scr) is loaded or tapped from PC / JCIDE
     private static volatile long tapEventId = 0L;
+    private static volatile long libraryEventId = 0L;
     private static volatile String lastObservedJcideInfo = "";
     private static volatile boolean dbInitialized = false;
+
+    private static final long ADMIN_SESSION_TTL_MS = 8L * 3600L * 1000L;
+    private static final ConcurrentHashMap<String, AdminSession> activeAdminSessions = new ConcurrentHashMap<>();
+    private static final ConcurrentHashMap<String, Long> consumedIdentityQrNonces = new ConcurrentHashMap<>();
+    private static final ConcurrentHashMap<String, Long> consumedPinChangeProofs = new ConcurrentHashMap<>();
+    private static final ConcurrentHashMap<String, AuthChallenge> pendingAuthChallenges = new ConcurrentHashMap<>();
+    private static final SecureRandom SECURE_RANDOM = new SecureRandom();
+
+    static class AuthChallenge {
+        final String studentId;
+        final byte[] challengeBytes;
+        final long expiresAtMs;
+
+        AuthChallenge(String studentId, byte[] challengeBytes, long expiresAtMs) {
+            this.studentId = studentId;
+            this.challengeBytes = challengeBytes;
+            this.expiresAtMs = expiresAtMs;
+        }
+    }
+
+    static class AdminSession {
+        final String token;
+        final String username;
+        final String fullName;
+        final String role;
+        volatile long expiresAtMs;
+
+        AdminSession(String token, String username, String fullName, String role, long expiresAtMs) {
+            this.token = token;
+            this.username = username;
+            this.fullName = fullName;
+            this.role = role;
+            this.expiresAtMs = expiresAtMs;
+        }
+    }
 
     public static void main(String[] args) throws Exception {
         // Initialize SQLite Relational Database (smartcard.db)
@@ -72,6 +110,7 @@ public class BridgeServer {
         dbInitialized = true;
         virtualCard.reloadAvatarFromDatabase();
         virtualCard.reloadWalletBalanceFromDatabase();
+        virtualCard.reloadBorrowedBooksFromDatabase();
         syncVirtualCardPublicKeyToDb(false);
         syncVirtualWalletPublicKeyToDb(false);
 
@@ -96,21 +135,26 @@ public class BridgeServer {
 
         // 1. Endpoint for checking Bridge & Card Reader connection status + tapEventId for phone auto-popup
         server.createContext("/api/status", exchange -> {
+            if (handleCorsAndPreflight(exchange)) return;
             String json = String.format(
-                    "{\"status\":\"ONLINE\",\"apiVersion\":4,\"applets\":[\"SmartCampusApplet\",\"BankWalletApplet\"],"
+                    "{\"status\":\"ONLINE\",\"apiVersion\":5,\"applets\":[\"SmartCampusApplet\",\"BankWalletApplet\"],"
                             + "\"dbEngine\":\"SQLite (smartcard.db)\",\"reader\":\"%s\","
-                            + "\"activeStudentId\":\"%s\",\"activeStudentInfo\":\"%s\",\"pinTries\":%d,\"tapEventId\":%d}",
+                            + "\"activeStudentId\":\"%s\",\"activeStudentInfo\":\"%s\",\"pinTries\":%d,\"tapEventId\":%d,\"libraryEventId\":%d}",
                     escapeJson(activeReaderName),
                     escapeJson(virtualCard.activeCardId),
                     escapeJson(virtualCard.activeInfoUtf8),
                     virtualCard.pinTriesRemaining,
-                    tapEventId
+                    tapEventId,
+                    libraryEventId
             );
             sendJson(exchange, 200, json);
         });
 
         // 2. Endpoint for executing a .scr APDU script file (by file name or raw script content)
         server.createContext("/api/load-scr", exchange -> {
+            if (handleCorsAndPreflight(exchange)) return;
+            AdminSession staff = requireRoles(exchange, "SUPER_ADMIN", "CARD_ADMIN", "LECTURER", "LIBRARIAN");
+            if (staff == null) return;
             if (!"POST".equalsIgnoreCase(exchange.getRequestMethod())) {
                 sendJson(exchange, 405, "{\"error\":\"Method Not Allowed\"}");
                 return;
@@ -127,9 +171,16 @@ public class BridgeServer {
             }
 
             List<String> logs = executeScrScript(scriptContent);
+            virtualCard.ephemeralIssuance = false;
             virtualCard.applyLockState(DatabaseManager.isCardLocked(virtualCard.activeCardId));
             syncActiveCardInfoToDatabase();
+            virtualCard.reloadAvatarFromDatabase();
+            virtualCard.reloadWalletBalanceFromDatabase();
+            virtualCard.reloadBorrowedBooksFromDatabase();
+            virtualCard.reloadAcademicStatusFromDatabase();
             tapEventId = System.currentTimeMillis();
+            DatabaseManager.insertAdminAuditLog(staff.username, staff.role, "LOAD_SCR", virtualCard.activeCardId,
+                    "Nạp kịch bản thẻ lên đầu đọc: " + virtualCard.activeCardId);
             System.out.println("[SCR LOADER] Loaded card script -> Active Student: " + virtualCard.activeInfoUtf8 + " (tapEventId=" + tapEventId + ")");
 
             StringBuilder logJson = new StringBuilder("[");
@@ -151,6 +202,7 @@ public class BridgeServer {
 
         // 3. Endpoint for transmitting raw APDU commands (Hex request -> Hex response)
         server.createContext("/api/apdu", exchange -> {
+            if (handleCorsAndPreflight(exchange)) return;
             if (!"POST".equalsIgnoreCase(exchange.getRequestMethod())) {
                 sendJson(exchange, 405, "{\"error\":\"Method Not Allowed\"}");
                 return;
@@ -181,6 +233,7 @@ public class BridgeServer {
 
         // 4. Endpoint for retrieving or upserting Student Cards in SQLite (`cards` table)
         server.createContext("/api/cards", exchange -> {
+            if (handleCorsAndPreflight(exchange)) return;
             // Java HttpServer matches contexts by prefix: do not let unknown /api/cards/* paths
             // fall through into the POST upsert handler (which could overwrite card fields).
             if (!"/api/cards".equals(exchange.getRequestURI().getPath())) {
@@ -188,8 +241,12 @@ public class BridgeServer {
                 return;
             }
             if ("GET".equalsIgnoreCase(exchange.getRequestMethod())) {
+                AdminSession staff = requireRoles(exchange, "SUPER_ADMIN", "CARD_ADMIN", "LECTURER", "LIBRARIAN");
+                if (staff == null) return;
                 sendJson(exchange, 200, DatabaseManager.getAllCardsJson());
             } else if ("POST".equalsIgnoreCase(exchange.getRequestMethod())) {
+                AdminSession staff = requireRoles(exchange, "SUPER_ADMIN", "CARD_ADMIN");
+                if (staff == null) return;
                 String body = readBody(exchange);
                 String studentId = extractJsonString(body, "studentId");
                 String fullName = extractJsonString(body, "fullName");
@@ -198,35 +255,65 @@ public class BridgeServer {
                 String department = extractJsonString(body, "department");
                 String defaultPin = extractJsonString(body, "defaultPin");
                 boolean cardLocked = extractJsonBoolean(body, "cardLocked", false);
+                boolean createOnly = extractJsonBoolean(body, "createOnly", false);
+                boolean labAccessGranted = extractJsonBoolean(body, "labAccessGranted", true);
                 int trainingScore = extractJsonInt(body, "trainingScore", 85);
                 int attendanceCount = extractJsonInt(body, "attendanceCount", 0);
+                long initialBalanceLong = extractJsonLong(body, "initialBalance", 0L);
                 String modHex = extractJsonString(body, "publicKeyModulusHex");
                 String expHex = extractJsonString(body, "publicKeyExponentHex");
                 String walletModHex = extractJsonString(body, "walletPublicKeyModulusHex");
                 String walletExpHex = extractJsonString(body, "walletPublicKeyExponentHex");
                 String cipherHex = extractJsonString(body, "rawAesCiphertextHex");
 
-                boolean ok = DatabaseManager.upsertCard(studentId, fullName, dob, className,
+                if (studentId.trim().isEmpty()) {
+                    sendJson(exchange, 400, "{\"saved\":false,\"errorCode\":\"MISSING_STUDENT_ID\",\"message\":\"Thiếu mã sinh viên.\"}");
+                    return;
+                }
+                if (createOnly && (initialBalanceLong < 0L || initialBalanceLong > 50_000_000L)) {
+                    sendJson(exchange, 400, "{\"saved\":false,\"errorCode\":\"INVALID_INITIAL_BALANCE\",\"message\":\"Số dư ban đầu phải từ 0 đến 50.000.000 đ.\"}");
+                    return;
+                }
+                int initialBalance = (int) initialBalanceLong;
+                int res = DatabaseManager.upsertCardAtomic(studentId, fullName, dob, className,
                         department, defaultPin, cardLocked, trainingScore, attendanceCount,
-                        modHex, expHex, cipherHex);
-                if (ok && !walletModHex.isEmpty() && !walletExpHex.isEmpty()) {
+                        labAccessGranted, modHex, expHex, cipherHex, createOnly, createOnly ? initialBalance : 0);
+                if (res == 0) {
+                    sendJson(exchange, 409, "{\"saved\":false,\"errorCode\":\"CARD_ALREADY_EXISTS\",\"message\":\"Mã sinh viên " + escapeJson(studentId) + " đã tồn tại trong hệ thống.\"}");
+                    return;
+                }
+                if (res == -1) {
+                    sendJson(exchange, 403, "{\"saved\":false,\"errorCode\":\"CARD_REVOKED\",\"message\":\"Thẻ đã bị thu hồi vĩnh viễn. Vui lòng dùng chức năng Cấp lại thẻ mới.\"}");
+                    return;
+                }
+                if (res != 1) {
+                    sendJson(exchange, 500, "{\"saved\":false,\"errorCode\":\"DB_ERROR\",\"message\":\"Lỗi lưu dữ liệu thẻ.\"}");
+                    return;
+                }
+                if (!walletModHex.isEmpty() && !walletExpHex.isEmpty()) {
                     DatabaseManager.updateWalletPublicKey(studentId, walletModHex, walletExpHex);
                 }
-                sendJson(exchange, 200, "{\"saved\":" + ok + ",\"db\":\"smartcard.db\"}");
-            } else if ("DELETE".equalsIgnoreCase(exchange.getRequestMethod())) {
-                String query = exchange.getRequestURI().getQuery();
-                String sid = "";
-                if (query != null && query.contains("studentId=")) {
-                    for (String part : query.split("&")) {
-                        if (part.startsWith("studentId=")) {
-                            sid = part.substring("studentId=".length());
-                            break;
-                        }
-                    }
+                if (studentId.equalsIgnoreCase(virtualCard.activeCardId)) {
+                    virtualCard.ephemeralIssuance = false;
+                    virtualCard.persistAvatarIfNeeded();
+                    virtualCard.reloadWalletBalanceFromDatabase();
+                    virtualCard.reloadAcademicStatusFromDatabase();
                 }
-                boolean deleted = DatabaseManager.deleteCard(sid);
-                System.out.println("[SQLITE DB] Deleted card: " + sid + " -> " + deleted);
-                sendJson(exchange, 200, "{\"deleted\":" + deleted + ",\"studentId\":\"" + escapeJson(sid) + "\"}");
+                DatabaseManager.insertAdminAuditLog(staff.username, staff.role,
+                        createOnly ? "ISSUE_CARD" : "UPDATE_CARD", studentId,
+                        (createOnly ? "Phát hành thẻ mới: " : "Cập nhật hồ sơ thẻ: ") + studentId + " (" + fullName + ")");
+                sendJson(exchange, 200, "{\"saved\":true,\"db\":\"smartcard.db\"}");
+            } else if ("DELETE".equalsIgnoreCase(exchange.getRequestMethod())) {
+                AdminSession staff = requireRoles(exchange, "SUPER_ADMIN", "CARD_ADMIN");
+                if (staff == null) return;
+                String sid = getQueryParam(exchange.getRequestURI().getQuery(), "studentId");
+                boolean revoked = DatabaseManager.revokeCard(sid, "Thu hồi thẻ qua quản trị", staff.username, staff.role);
+                if (revoked && sid.equalsIgnoreCase(virtualCard.activeCardId)) {
+                    virtualCard.applyLockState(true);
+                    virtualCard.walletAdminLocked = true;
+                }
+                System.out.println("[SQLITE DB] Soft-revoked card via DELETE: " + sid + " -> " + revoked);
+                sendJson(exchange, 200, "{\"deleted\":" + revoked + ",\"revoked\":" + revoked + ",\"studentId\":\"" + escapeJson(sid) + "\"}");
             } else {
                 sendJson(exchange, 405, "{\"error\":\"Method Not Allowed\"}");
             }
@@ -234,6 +321,9 @@ public class BridgeServer {
 
         // 5. Endpoint for unblocking PIN-locked cards in SQLite (`cards` table)
         server.createContext("/api/cards/unblock", exchange -> {
+            if (handleCorsAndPreflight(exchange)) return;
+            AdminSession staff = requireRoles(exchange, "SUPER_ADMIN", "CARD_ADMIN");
+            if (staff == null) return;
             if (!"POST".equalsIgnoreCase(exchange.getRequestMethod())) {
                 sendJson(exchange, 405, "{\"error\":\"Method Not Allowed\"}");
                 return;
@@ -243,15 +333,386 @@ public class BridgeServer {
             if (studentId.isEmpty()) {
                 studentId = virtualCard.activeCardId;
             }
+            String curStatus = DatabaseManager.getCardStatus(studentId);
+            if ("REVOKED".equals(curStatus)) {
+                sendJson(exchange, 409, "{\"unblocked\":false,\"errorCode\":\"CARD_REVOKED\",\"message\":\"Thẻ đã bị thu hồi vĩnh viễn. Vui lòng dùng chức năng Cấp lại thẻ mới.\"}");
+                return;
+            }
             boolean ok = DatabaseManager.unblockCardByPuk(studentId);
+            if (ok) {
+                virtualCard.syncCardLockStateFromServer(studentId, false, true);
+                DatabaseManager.insertAdminAuditLog(staff.username, staff.role, "UNBLOCK_BY_PUK", studentId,
+                        "Mở khóa thẻ bằng PUK: " + studentId);
+            }
             sendJson(exchange, 200, "{\"unblocked\":" + ok + ",\"studentId\":\"" + escapeJson(studentId) + "\",\"db\":\"smartcard.db\"}");
         });
 
-        // 5b. NOTE: lock state is persisted through POST /api/cards (full card record) and by the
-        // INS 0x12 handler itself. No separate /api/cards/lock route is exposed.
+        // 5b. Endpoint: Soft-revoke a student card (preserves all academic & financial history)
+        server.createContext("/api/cards/revoke", exchange -> {
+            if (handleCorsAndPreflight(exchange)) return;
+            AdminSession staff = requireRoles(exchange, "SUPER_ADMIN", "CARD_ADMIN");
+            if (staff == null) return;
+            if (!"POST".equalsIgnoreCase(exchange.getRequestMethod())) {
+                sendJson(exchange, 405, "{\"error\":\"Method Not Allowed\"}");
+                return;
+            }
+            String body = readBody(exchange);
+            String studentId = extractJsonString(body, "studentId");
+            String reason = extractJsonString(body, "reason");
+            if (studentId.trim().isEmpty()) {
+                sendJson(exchange, 400, "{\"revoked\":false,\"message\":\"Thiếu mã sinh viên.\"}");
+                return;
+            }
+            boolean ok = DatabaseManager.revokeCard(studentId, reason, staff.username, staff.role);
+            if (!ok) {
+                sendJson(exchange, 404, "{\"revoked\":false,\"message\":\"Không tìm thấy thẻ sinh viên " + escapeJson(studentId) + ".\"}");
+                return;
+            }
+            if (studentId != null && !studentId.trim().isEmpty()) {
+                virtualCard.syncCardLockStateFromServer(studentId, true, true);
+            }
+            sendJson(exchange, 200, "{\"revoked\":true,\"studentId\":\"" + escapeJson(studentId) + "\"}");
+        });
+
+        // 5c. Endpoint: Re-issue a new physical/virtual card for an existing student
+        server.createContext("/api/cards/reissue", exchange -> {
+            if (handleCorsAndPreflight(exchange)) return;
+            AdminSession staff = requireRoles(exchange, "SUPER_ADMIN", "CARD_ADMIN");
+            if (staff == null) return;
+            if (!"POST".equalsIgnoreCase(exchange.getRequestMethod())) {
+                sendJson(exchange, 405, "{\"error\":\"Method Not Allowed\"}");
+                return;
+            }
+            String body = readBody(exchange);
+            String studentId = extractJsonString(body, "studentId");
+            String modHex = extractJsonString(body, "publicKeyModulusHex");
+            String expHex = extractJsonString(body, "publicKeyExponentHex");
+            String walletModHex = extractJsonString(body, "walletPublicKeyModulusHex");
+            String walletExpHex = extractJsonString(body, "walletPublicKeyExponentHex");
+            if (studentId.trim().isEmpty()) {
+                sendJson(exchange, 400, "{\"reissued\":false,\"message\":\"Thiếu mã sinh viên.\"}");
+                return;
+            }
+            String newSerial = DatabaseManager.generateCardSerial(studentId);
+            String savedSerial = DatabaseManager.reissueCard(
+                    studentId, newSerial, modHex, expHex, walletModHex, walletExpHex,
+                    staff.username, staff.role);
+            if (savedSerial == null) {
+                sendJson(exchange, 404, "{\"reissued\":false,\"message\":\"Không tìm thấy hồ sơ sinh viên " + escapeJson(studentId) + ".\"}");
+                return;
+            }
+            virtualCard.resetCardRuntimeStateForReissue(studentId);
+            sendJson(exchange, 200, "{\"reissued\":true,\"studentId\":\"" + escapeJson(studentId)
+                    + "\",\"cardSerial\":\"" + escapeJson(savedSerial) + "\"}");
+        });
+
+        // 5d. Endpoint: Explicit PUK lock/unlock state sync + audit log (works for both PC/SC & virtual cards)
+        server.createContext("/api/cards/lock-state", exchange -> {
+            if (handleCorsAndPreflight(exchange)) return;
+            AdminSession staff = requireRoles(exchange, "SUPER_ADMIN", "CARD_ADMIN");
+            if (staff == null) return;
+            if (!"POST".equalsIgnoreCase(exchange.getRequestMethod())) {
+                sendJson(exchange, 405, "{\"error\":\"Method Not Allowed\"}");
+                return;
+            }
+            String body = readBody(exchange);
+            String studentId = extractJsonString(body, "studentId");
+            boolean locked = extractJsonBoolean(body, "locked", false);
+            if (studentId.trim().isEmpty()) {
+                sendJson(exchange, 400, "{\"updated\":false,\"message\":\"Thiếu mã sinh viên.\"}");
+                return;
+            }
+            String curStatus = DatabaseManager.getCardStatus(studentId);
+            if (curStatus == null) {
+                sendJson(exchange, 404, "{\"updated\":false,\"message\":\"Không tìm thấy thẻ sinh viên.\"}");
+                return;
+            }
+            if ("REVOKED".equals(curStatus)) {
+                sendJson(exchange, 409, "{\"updated\":false,\"errorCode\":\"CARD_REVOKED\",\"message\":\"Thẻ đã bị thu hồi vĩnh viễn. Vui lòng Cấp lại thẻ mới.\"}");
+                return;
+            }
+            boolean ok;
+            if (locked) {
+                ok = DatabaseManager.lockCardByPuk(studentId, staff.username, staff.role);
+            } else {
+                ok = DatabaseManager.unblockCardByPuk(studentId);
+                if (ok) {
+                    DatabaseManager.insertAdminAuditLog(staff.username, staff.role, "UNBLOCK_BY_PUK", studentId,
+                            "Mở khóa thẻ bằng PUK: " + studentId);
+                }
+            }
+            if (ok) {
+                virtualCard.syncCardLockStateFromServer(studentId, locked, false);
+            }
+            sendJson(exchange, 200, "{\"updated\":" + ok + ",\"locked\":" + locked
+                    + ",\"studentId\":\"" + escapeJson(studentId) + "\"}");
+        });
+
+        // 5e. Endpoint: Authoritative Admin Counter Cash-In Top-Up
+        server.createContext("/api/cards/topup", exchange -> {
+            if (handleCorsAndPreflight(exchange)) return;
+            AdminSession staff = requireRoles(exchange, "SUPER_ADMIN", "CARD_ADMIN");
+            if (staff == null) return;
+            if (!"POST".equalsIgnoreCase(exchange.getRequestMethod())) {
+                sendJson(exchange, 405, "{\"error\":\"Method Not Allowed\"}");
+                return;
+            }
+            String body = readBody(exchange);
+            String studentId = extractJsonString(body, "studentId");
+            int amount = extractJsonInt(body, "amount", 0);
+            String note = extractJsonString(body, "note");
+
+            DatabaseManager.TopUpResult r = DatabaseManager.topUpCardWallet(
+                    studentId, amount, note, staff.username, staff.role);
+            if (!r.ok) {
+                sendJson(exchange, r.httpStatus, String.format(
+                        "{\"ok\":false,\"errorCode\":\"%s\",\"message\":\"%s\"}",
+                        escapeJson(r.errorCode), escapeJson(r.message)));
+                return;
+            }
+            if (r.studentId.equalsIgnoreCase(virtualCard.activeCardId)) {
+                virtualCard.walletBalance = r.balanceAfter;
+            }
+            sendJson(exchange, 200, String.format(
+                    "{\"ok\":true,\"studentId\":\"%s\",\"balanceBefore\":%d,\"balanceAfter\":%d,\"txRef\":\"%s\",\"message\":\"%s\"}",
+                    escapeJson(r.studentId), r.balanceBefore, r.balanceAfter,
+                    escapeJson(r.txRef), escapeJson(r.message)));
+        });
+
+        // 5f. Endpoint: Full card detail (card profile + wallet txns + loans + attendance + audit)
+        server.createContext("/api/cards/detail", exchange -> {
+            if (handleCorsAndPreflight(exchange)) return;
+            if (!"/api/cards/detail".equals(exchange.getRequestURI().getPath())) {
+                sendJson(exchange, 404, "{\"error\":\"Endpoint not found\"}");
+                return;
+            }
+            AdminSession staff = requireRoles(exchange, "SUPER_ADMIN", "CARD_ADMIN");
+            if (staff == null) return;
+            if (!"GET".equalsIgnoreCase(exchange.getRequestMethod())) {
+                sendJson(exchange, 405, "{\"error\":\"Method Not Allowed\"}");
+                return;
+            }
+            String studentId = getQueryParam(exchange.getRequestURI().getQuery(), "studentId");
+            if (studentId.trim().isEmpty()) {
+                sendJson(exchange, 400, "{\"error\":\"MISSING_STUDENT_ID\",\"message\":\"Thiếu mã sinh viên.\"}");
+                return;
+            }
+            String detailJson = DatabaseManager.getCardDetailJson(studentId);
+            if (detailJson == null) {
+                sendJson(exchange, 404, "{\"error\":\"CARD_NOT_FOUND\",\"message\":\"Không tìm thấy thẻ sinh viên.\"}");
+                return;
+            }
+            sendJson(exchange, 200, detailJson);
+        });
+
+        // 5g. Endpoint: Verify RSA-1024 signed Student Identity QR (`SSID2|studentId|ts|nonce|sigBase64Url`)
+        server.createContext("/api/identity/verify-qr", exchange -> {
+            if (handleCorsAndPreflight(exchange)) return;
+            if (!"/api/identity/verify-qr".equals(exchange.getRequestURI().getPath())) {
+                sendJson(exchange, 404, "{\"error\":\"Endpoint not found\"}");
+                return;
+            }
+            AdminSession staff = requireRoles(exchange, "SUPER_ADMIN", "CARD_ADMIN", "LECTURER", "LIBRARIAN");
+            if (staff == null) return;
+            if (!"POST".equalsIgnoreCase(exchange.getRequestMethod())) {
+                sendJson(exchange, 405, "{\"error\":\"Method Not Allowed\"}");
+                return;
+            }
+            String body = readBody(exchange);
+            String qrPayload = extractJsonString(body, "qrPayload").trim();
+            if (qrPayload.isEmpty()) {
+                sendJson(exchange, 400, "{\"valid\":false,\"status\":\"BAD_REQUEST\",\"message\":\"Thiếu dữ liệu mã QR.\"}");
+                return;
+            }
+            String[] parts = qrPayload.split("\\|", -1);
+            if (parts.length != 5 || !"SSID2".equals(parts[0]) || parts[1].trim().isEmpty()
+                    || parts[3].trim().isEmpty() || parts[4].trim().isEmpty()) {
+                sendJson(exchange, 200, "{\"valid\":false,\"status\":\"INVALID_FORMAT\",\"message\":\"Định dạng QR định danh không hợp lệ (yêu cầu SSID2).\"}");
+                return;
+            }
+            String studentId = parts[1].trim();
+            String nonce = parts[3].trim();
+            long tsSec;
+            try {
+                tsSec = Long.parseLong(parts[2].trim());
+            } catch (NumberFormatException e) {
+                sendJson(exchange, 200, "{\"valid\":false,\"status\":\"INVALID_FORMAT\",\"message\":\"Dấu thời gian QR không hợp lệ.\"}");
+                return;
+            }
+            byte[] sigBytes;
+            try {
+                sigBytes = Base64.getUrlDecoder().decode(parts[4].trim());
+            } catch (IllegalArgumentException e) {
+                sendJson(exchange, 200, "{\"valid\":false,\"status\":\"INVALID_SIGNATURE\",\"message\":\"Chữ ký Base64URL trong mã QR bị lỗi.\"}");
+                return;
+            }
+            if (sigBytes.length != 128) {
+                sendJson(exchange, 200, "{\"valid\":false,\"status\":\"INVALID_SIGNATURE\",\"message\":\"Độ dài chữ ký RSA-1024 không hợp lệ (" + sigBytes.length + "B).\"}");
+                return;
+            }
+
+            long nowSec = System.currentTimeMillis() / 1000L;
+            if (tsSec > nowSec + 15L || (nowSec - tsSec) > 120L) {
+                DatabaseManager.insertAdminAuditLog(staff.username, staff.role, "VERIFY_IDENTITY_QR", studentId,
+                        "QR định danh hết hiệu lực hoặc sai lệch đồng hồ (" + (nowSec - tsSec) + "s)");
+                sendJson(exchange, 200, "{\"valid\":false,\"status\":\"QR_EXPIRED\",\"studentId\":\""
+                        + escapeJson(studentId) + "\",\"message\":\"Mã QR định danh đã hết hiệu lực quá 120 giây.\"}");
+                return;
+            }
+
+            DatabaseManager.CardVerifyMeta meta = DatabaseManager.getCardVerifyMeta(studentId);
+            if (meta == null) {
+                DatabaseManager.insertAdminAuditLog(staff.username, staff.role, "VERIFY_IDENTITY_QR", studentId,
+                        "QR định danh không tồn tại trên hệ thống");
+                sendJson(exchange, 200, "{\"valid\":false,\"status\":\"NOT_FOUND\",\"studentId\":\""
+                        + escapeJson(studentId) + "\",\"message\":\"Không tìm thấy thẻ sinh viên " + escapeJson(studentId) + ".\"}");
+                return;
+            }
+            if ("DB_ERROR".equals(meta.effectiveStatus)) {
+                sendJson(exchange, 500, "{\"valid\":false,\"status\":\"DB_ERROR\",\"message\":\"Lỗi truy vấn CSDL khi xác thực thẻ.\"}");
+                return;
+            }
+
+            if (!"ACTIVE".equals(meta.effectiveStatus)) {
+                String msg = "REVOKED".equals(meta.effectiveStatus)
+                        ? ("Thẻ đã bị thu hồi" + (meta.revokeReason.isEmpty() ? "" : ": " + meta.revokeReason))
+                        : ("EXPIRED".equals(meta.effectiveStatus) ? "Thẻ đã hết hạn sử dụng" : "Thẻ đang bị khóa PIN");
+                DatabaseManager.insertAdminAuditLog(staff.username, staff.role, "VERIFY_IDENTITY_QR", meta.studentId,
+                        "Từ chối QR định danh (" + meta.effectiveStatus + ")");
+                sendJson(exchange, 200, String.format(
+                        "{\"valid\":false,\"status\":\"%s\",\"studentId\":\"%s\",\"fullName\":\"%s\","
+                                + "\"className\":\"%s\",\"department\":\"%s\",\"cardSerial\":\"%s\","
+                                + "\"cardStatus\":\"%s\",\"message\":\"%s\"}",
+                        escapeJson(meta.effectiveStatus), escapeJson(meta.studentId), escapeJson(meta.fullName),
+                        escapeJson(meta.className), escapeJson(meta.department), escapeJson(meta.cardSerial),
+                        escapeJson(meta.effectiveStatus), escapeJson(msg)));
+                return;
+            }
+
+            String unsigned = parts[0] + "|" + parts[1] + "|" + parts[2] + "|" + parts[3];
+            boolean sigValid = verifyIdentityQrSignature(
+                    meta.studentId, unsigned.getBytes(StandardCharsets.UTF_8), sigBytes);
+            if (!sigValid) {
+                DatabaseManager.insertAdminAuditLog(staff.username, staff.role, "VERIFY_IDENTITY_QR", meta.studentId,
+                        "Cảnh báo chữ ký RSA-1024 QR định danh KHÔNG HỢP LỆ");
+                sendJson(exchange, 200, String.format(
+                        "{\"valid\":false,\"status\":\"INVALID_SIGNATURE\",\"studentId\":\"%s\",\"fullName\":\"%s\","
+                                + "\"cardSerial\":\"%s\",\"cardStatus\":\"%s\","
+                                + "\"message\":\"CẢNH BÁO: Chữ ký RSA-1024 không khớp với khóa công khai của thẻ!\"}",
+                        escapeJson(meta.studentId), escapeJson(meta.fullName),
+                        escapeJson(meta.cardSerial), escapeJson(meta.effectiveStatus)));
+                return;
+            }
+
+            consumedIdentityQrNonces.entrySet().removeIf(e -> e.getValue() < nowSec);
+            String nonceKey = meta.studentId.toUpperCase(Locale.ROOT) + "|" + nonce;
+            if (consumedIdentityQrNonces.putIfAbsent(nonceKey, tsSec + 120L) != null) {
+                DatabaseManager.insertAdminAuditLog(staff.username, staff.role, "VERIFY_IDENTITY_QR", meta.studentId,
+                        "Từ chối QR định danh bị dùng lại (anti-replay nonce=" + nonce + ")");
+                sendJson(exchange, 200, String.format(
+                        "{\"valid\":false,\"status\":\"QR_REPLAYED\",\"studentId\":\"%s\",\"fullName\":\"%s\","
+                                + "\"cardSerial\":\"%s\",\"cardStatus\":\"%s\","
+                                + "\"message\":\"Mã QR định danh này đã được quét trước đó. Vui lòng đợi mã QR mới sau 30 giây.\"}",
+                        escapeJson(meta.studentId), escapeJson(meta.fullName),
+                        escapeJson(meta.cardSerial), escapeJson(meta.effectiveStatus)));
+                return;
+            }
+
+            DatabaseManager.insertAdminAuditLog(staff.username, staff.role, "VERIFY_IDENTITY_QR", meta.studentId,
+                    "Xác thực thẻ định danh RSA-1024 hợp lệ (" + meta.cardSerial + ")");
+            sendJson(exchange, 200, String.format(
+                    "{\"valid\":true,\"status\":\"VALID\",\"studentId\":\"%s\",\"fullName\":\"%s\","
+                            + "\"className\":\"%s\",\"department\":\"%s\",\"cardSerial\":\"%s\","
+                            + "\"cardStatus\":\"%s\",\"labAccessGranted\":%s,"
+                            + "\"message\":\"Thẻ sinh viên hợp lệ (đã xác thực chữ ký RSA-1024).\"}",
+                    escapeJson(meta.studentId), escapeJson(meta.fullName), escapeJson(meta.className),
+                    escapeJson(meta.department), escapeJson(meta.cardSerial), escapeJson(meta.effectiveStatus),
+                    meta.labAccessGranted));
+        });
+
+        // 5h. Endpoint: Student PIN change completion & forced PIN change status
+        server.createContext("/api/cards/pin-status", exchange -> {
+            if (handleCorsAndPreflight(exchange)) return;
+            if (!"/api/cards/pin-status".equals(exchange.getRequestURI().getPath())) {
+                sendJson(exchange, 404, "{\"error\":\"Endpoint not found\"}");
+                return;
+            }
+            if (!"GET".equalsIgnoreCase(exchange.getRequestMethod())) {
+                sendJson(exchange, 405, "{\"error\":\"Method Not Allowed\"}");
+                return;
+            }
+            String studentId = getQueryParam(exchange.getRequestURI().getQuery(), "studentId");
+            if (studentId.trim().isEmpty()) {
+                sendJson(exchange, 400, "{\"error\":\"MISSING_STUDENT_ID\"}");
+                return;
+            }
+            boolean isAdmin = hasValidAdminSession(exchange);
+            boolean isActiveReaderCard = virtualCard != null && virtualCard.activeCardId != null
+                    && studentId.trim().equalsIgnoreCase(virtualCard.activeCardId);
+            if (!isAdmin && !isActiveReaderCard) {
+                sendJson(exchange, 403, "{\"error\":\"FORBIDDEN\",\"message\":\"Chỉ có thể kiểm tra trạng thái PIN cho thẻ đang gắn trên đầu đọc hoặc với phiên quản trị.\"}");
+                return;
+            }
+            String json = DatabaseManager.getCardPinStatusJson(studentId);
+            if (json == null) {
+                sendJson(exchange, 404, "{\"error\":\"CARD_NOT_FOUND\"}");
+                return;
+            }
+            sendJson(exchange, 200, json);
+        });
+
+        server.createContext("/api/cards/pin-changed", exchange -> {
+            if (handleCorsAndPreflight(exchange)) return;
+            if (!"/api/cards/pin-changed".equals(exchange.getRequestURI().getPath())) {
+                sendJson(exchange, 404, "{\"error\":\"Endpoint not found\"}");
+                return;
+            }
+            if (!"POST".equalsIgnoreCase(exchange.getRequestMethod())) {
+                sendJson(exchange, 405, "{\"error\":\"Method Not Allowed\"}");
+                return;
+            }
+            String body = readBody(exchange);
+            String studentId = extractJsonString(body, "studentId").trim();
+            long tsSec = extractJsonLong(body, "timestampSeconds", 0L);
+            String sigHex = extractJsonString(body, "rsaSignatureHex").replaceAll("[^0-9A-Fa-f]", "");
+            if (studentId.isEmpty() || tsSec <= 0L || sigHex.length() != 256) {
+                sendJson(exchange, 400, "{\"updated\":false,\"errorCode\":\"MISSING_CARD_PROOF\",\"message\":\"Yêu cầu chữ ký RSA-1024 và timestamp hợp lệ từ thẻ chip.\"}");
+                return;
+            }
+            long nowSec = System.currentTimeMillis() / 1000L;
+            if (tsSec > nowSec + 15L || (nowSec - tsSec) > 120L) {
+                sendJson(exchange, 400, "{\"updated\":false,\"errorCode\":\"TIMESTAMP_EXPIRED\",\"message\":\"Chứng từ đổi PIN từ thẻ đã hết hiệu lực.\"}");
+                return;
+            }
+            String st = DatabaseManager.getCardStatus(studentId);
+            if ("REVOKED".equals(st) || "EXPIRED".equals(st) || "PIN_LOCKED".equals(st)) {
+                sendJson(exchange, 403, "{\"updated\":false,\"errorCode\":\"CARD_" + st + "\",\"message\":\"Thẻ không ở trạng thái hoạt động (" + st + ").\"}");
+                return;
+            }
+            byte[] sigBytes = hexToBytes(sigHex);
+            byte[] proofPayload = ("PIN_CHANGED|" + studentId + "|" + tsSec).getBytes(StandardCharsets.UTF_8);
+            if (!verifyIdentityQrSignature(studentId, proofPayload, sigBytes)) {
+                sendJson(exchange, 403, "{\"updated\":false,\"errorCode\":\"INVALID_RSA_SIGNATURE\",\"message\":\"Chữ ký RSA-1024 xác nhận đổi PIN không hợp lệ.\"}");
+                return;
+            }
+            consumedPinChangeProofs.entrySet().removeIf(e -> e.getValue() < nowSec);
+            String proofKey = studentId.toUpperCase(Locale.ROOT) + "|" + sigHex;
+            if (consumedPinChangeProofs.putIfAbsent(proofKey, tsSec + 120L) != null) {
+                sendJson(exchange, 409, "{\"updated\":false,\"errorCode\":\"PIN_PROOF_REPLAYED\",\"message\":\"Chứng từ xác nhận đổi PIN này đã được sử dụng.\"}");
+                return;
+            }
+            boolean updated = DatabaseManager.markPinChanged(studentId, sigHex);
+            if (!updated) {
+                sendJson(exchange, 404, "{\"updated\":false,\"message\":\"Không tìm thấy thẻ sinh viên.\"}");
+                return;
+            }
+            sendJson(exchange, 200, "{\"updated\":true,\"mustChangePin\":false,\"studentId\":\""
+                    + escapeJson(studentId) + "\"}");
+        });
 
         // 6. Endpoint for Attendance History in SQLite (`attendance_logs` table)
         server.createContext("/api/attendance", exchange -> {
+            if (handleCorsAndPreflight(exchange)) return;
             if (!"/api/attendance".equals(exchange.getRequestURI().getPath())) {
                 sendJson(exchange, 404, "{\"error\":\"Endpoint not found\"}");
                 return;
@@ -268,6 +729,7 @@ public class BridgeServer {
 
         // 6a. Endpoint: List semester courses (`courses` table)
         server.createContext("/api/courses", exchange -> {
+            if (handleCorsAndPreflight(exchange)) return;
             if (!"/api/courses".equals(exchange.getRequestURI().getPath())) {
                 sendJson(exchange, 404, "{\"error\":\"Endpoint not found\"}");
                 return;
@@ -281,10 +743,13 @@ public class BridgeServer {
 
         // 6b. Endpoint: Open or list Lecturer Attendance Sessions
         server.createContext("/api/attendance/sessions", exchange -> {
+            if (handleCorsAndPreflight(exchange)) return;
             if (!"/api/attendance/sessions".equals(exchange.getRequestURI().getPath())) {
                 sendJson(exchange, 404, "{\"error\":\"Endpoint not found\"}");
                 return;
             }
+            AdminSession staff = requireRoles(exchange, "SUPER_ADMIN", "CARD_ADMIN", "LECTURER");
+            if (staff == null) return;
             long nowSec = System.currentTimeMillis() / 1000L;
             if ("GET".equalsIgnoreCase(exchange.getRequestMethod())) {
                 List<DatabaseManager.AttendanceSession> sessions = DatabaseManager.getAllAttendanceSessions();
@@ -312,6 +777,8 @@ public class BridgeServer {
                     return;
                 }
                 nowSec = System.currentTimeMillis() / 1000L;
+                DatabaseManager.insertAdminAuditLog(staff.username, staff.role, "OPEN_ATT_SESSION", "",
+                        "Mở phiên điểm danh #" + created.id + " môn " + created.courseCode);
                 System.out.println("[ATTENDANCE] Opened session #" + created.id + " for " + created.courseCode
                         + " (" + durationMinutes + "m, QR every " + rotationSeconds + "s)");
                 sendJson(exchange, 200, "{\"opened\":true,\"serverNowSec\":" + nowSec
@@ -323,10 +790,13 @@ public class BridgeServer {
 
         // 6c. Endpoint: Close an Attendance Session
         server.createContext("/api/attendance/sessions/close", exchange -> {
+            if (handleCorsAndPreflight(exchange)) return;
             if (!"/api/attendance/sessions/close".equals(exchange.getRequestURI().getPath())) {
                 sendJson(exchange, 404, "{\"error\":\"Endpoint not found\"}");
                 return;
             }
+            AdminSession staff = requireRoles(exchange, "SUPER_ADMIN", "CARD_ADMIN", "LECTURER");
+            if (staff == null) return;
             if (!"POST".equalsIgnoreCase(exchange.getRequestMethod())) {
                 sendJson(exchange, 405, "{\"error\":\"Method Not Allowed\"}");
                 return;
@@ -334,16 +804,23 @@ public class BridgeServer {
             String body = readBody(exchange);
             int sessionId = extractJsonInt(body, "sessionId", 0);
             boolean closed = DatabaseManager.closeAttendanceSession(sessionId);
+            if (closed) {
+                DatabaseManager.insertAdminAuditLog(staff.username, staff.role, "CLOSE_ATT_SESSION", "",
+                        "Đóng phiên điểm danh #" + sessionId);
+            }
             System.out.println("[ATTENDANCE] Closed session #" + sessionId + " -> " + closed);
             sendJson(exchange, 200, "{\"closed\":" + closed + ",\"sessionId\":" + sessionId + "}");
         });
 
         // 6d. Endpoint: Live Session Roster for Lecturer Dashboard
         server.createContext("/api/attendance/sessions/roster", exchange -> {
+            if (handleCorsAndPreflight(exchange)) return;
             if (!"/api/attendance/sessions/roster".equals(exchange.getRequestURI().getPath())) {
                 sendJson(exchange, 404, "{\"error\":\"Endpoint not found\"}");
                 return;
             }
+            AdminSession staff = requireRoles(exchange, "SUPER_ADMIN", "CARD_ADMIN", "LECTURER");
+            if (staff == null) return;
             if (!"GET".equalsIgnoreCase(exchange.getRequestMethod())) {
                 sendJson(exchange, 405, "{\"error\":\"Method Not Allowed\"}");
                 return;
@@ -353,12 +830,15 @@ public class BridgeServer {
             sendJson(exchange, 200, DatabaseManager.getSessionRosterJson(sessionId));
         });
 
-        // 6e. Endpoint: Render rotating HMAC-SHA256 QR as crisp inline SVG (offline, zero CDN)
+        // 6e. Endpoint: Render rotating HMAC-SHA256 QR as crisp inline SVG (offline, zero CDN, staff-authenticated)
         server.createContext("/api/attendance/session-qr", exchange -> {
+            if (handleCorsAndPreflight(exchange)) return;
             if (!"/api/attendance/session-qr".equals(exchange.getRequestURI().getPath())) {
                 sendJson(exchange, 404, "{\"error\":\"Endpoint not found\"}");
                 return;
             }
+            AdminSession staff = requireRoles(exchange, "SUPER_ADMIN", "CARD_ADMIN", "LECTURER");
+            if (staff == null) return;
             if (!"GET".equalsIgnoreCase(exchange.getRequestMethod())) {
                 sendJson(exchange, 405, "{\"error\":\"Method Not Allowed\"}");
                 return;
@@ -387,6 +867,7 @@ public class BridgeServer {
 
         // 6f. Endpoint: Student active open sessions filtered by `enrollments`
         server.createContext("/api/attendance/active-sessions", exchange -> {
+            if (handleCorsAndPreflight(exchange)) return;
             if (!"/api/attendance/active-sessions".equals(exchange.getRequestURI().getPath())) {
                 sendJson(exchange, 404, "{\"error\":\"Endpoint not found\"}");
                 return;
@@ -436,6 +917,7 @@ public class BridgeServer {
 
         // 6g. Endpoint: 4-Layer Pre-check before sending INS 0x31 APDU to smart card
         server.createContext("/api/attendance/precheck", exchange -> {
+            if (handleCorsAndPreflight(exchange)) return;
             if (!"/api/attendance/precheck".equals(exchange.getRequestURI().getPath())) {
                 sendJson(exchange, 404, "{\"error\":\"Endpoint not found\"}");
                 return;
@@ -474,6 +956,7 @@ public class BridgeServer {
 
         // 6h. Endpoint: 5-Layer Verified Attendance Check-In (Session + Enrollment + Anti-Replay + Unique + RSA-1024)
         server.createContext("/api/attendance/checkin", exchange -> {
+            if (handleCorsAndPreflight(exchange)) return;
             if (!"/api/attendance/checkin".equals(exchange.getRequestURI().getPath())) {
                 sendJson(exchange, 404, "{\"error\":\"Endpoint not found\"}");
                 return;
@@ -559,6 +1042,7 @@ public class BridgeServer {
 
         // 7. Endpoint for Library Book Loans in SQLite (`book_loans` table)
         server.createContext("/api/books", exchange -> {
+            if (handleCorsAndPreflight(exchange)) return;
             if ("GET".equalsIgnoreCase(exchange.getRequestMethod())) {
                 sendJson(exchange, 200, DatabaseManager.getAllBooksJson());
             } else if ("POST".equalsIgnoreCase(exchange.getRequestMethod())) {
@@ -571,18 +1055,253 @@ public class BridgeServer {
                 long ts = extractJsonLong(body, "timestampSeconds", System.currentTimeMillis() / 1000L);
                 String sigHex = extractJsonString(body, "rsaSignatureHex");
 
+                String targetSid = studentId.isEmpty() ? virtualCard.activeCardId : studentId;
+                String cardStatus = DatabaseManager.getCardStatus(targetSid);
+                if ("REVOKED".equals(cardStatus) || "EXPIRED".equals(cardStatus)) {
+                    sendJson(exchange, 403, "{\"saved\":false,\"errorCode\":\"CARD_" + cardStatus
+                            + "\",\"message\":\"Thẻ sinh viên đã bị thu hồi hoặc hết hạn, không thể giao dịch thư viện.\"}");
+                    return;
+                }
+
                 boolean ok = DatabaseManager.updateBookLoan(
                         bookCode,
-                        studentId.isEmpty() ? virtualCard.activeCardId : studentId,
+                        targetSid,
                         bookTitle, author, borrowed, ts, sigHex);
+                if (ok) {
+                    libraryEventId = System.currentTimeMillis();
+                }
                 sendJson(exchange, 200, "{\"saved\":" + ok + ",\"db\":\"smartcard.db\"}");
             } else {
                 sendJson(exchange, 405, "{\"error\":\"Method Not Allowed\"}");
             }
         });
 
+        // 7a. Library Kiosk Card Reader status & real APDU transaction endpoint (Cách 1)
+        server.createContext("/api/library/status", exchange -> {
+            if (handleCorsAndPreflight(exchange)) return;
+            AdminSession staff = requireRoles(exchange, "SUPER_ADMIN", "CARD_ADMIN", "LIBRARIAN");
+            if (staff == null) return;
+            if (!"GET".equalsIgnoreCase(exchange.getRequestMethod())) {
+                sendJson(exchange, 405, "{\"error\":\"Method Not Allowed\"}");
+                return;
+            }
+            String activeId = virtualCard.activeCardId != null ? virtualCard.activeCardId : "";
+            boolean locked = DatabaseManager.isCardLocked(activeId) || virtualCard.adminLocked;
+            String json = "{"
+                    + "\"reader\":\"" + escapeJson(activeReaderName) + "\","
+                    + "\"activeStudentId\":\"" + escapeJson(activeId) + "\","
+                    + "\"activeStudentInfo\":\"" + escapeJson(virtualCard.activeInfoUtf8) + "\","
+                    + "\"cardLocked\":" + locked + ","
+                    + "\"libraryEventId\":" + libraryEventId + ","
+                    + "\"books\":" + DatabaseManager.getAllBooksJson()
+                    + "}";
+            sendJson(exchange, 200, json);
+        });
+
+        server.createContext("/api/library/kiosk-transact", exchange -> {
+            if (handleCorsAndPreflight(exchange)) return;
+            AdminSession staff = requireRoles(exchange, "SUPER_ADMIN", "CARD_ADMIN", "LIBRARIAN");
+            if (staff == null) return;
+            if (!"POST".equalsIgnoreCase(exchange.getRequestMethod())) {
+                sendJson(exchange, 405, "{\"error\":\"Method Not Allowed\"}");
+                return;
+            }
+            String body = readBody(exchange);
+            String action = extractJsonString(body, "action").trim().toUpperCase(java.util.Locale.US);
+            int bookCode = extractJsonInt(body, "bookCode", 0);
+            String pinInput = extractJsonString(body, "pin").trim();
+
+            if (!"BORROW".equals(action) && !"RETURN".equals(action)) {
+                sendJson(exchange, 400, "{\"success\":false,\"message\":\"Hành động không hợp lệ (chỉ hỗ trợ BORROW hoặc RETURN).\"}");
+                return;
+            }
+            boolean isBorrow = "BORROW".equals(action);
+
+            String activeStudentId = virtualCard.activeCardId != null ? virtualCard.activeCardId.trim() : "";
+            if (activeStudentId.isEmpty()) {
+                sendJson(exchange, 200, "{\"success\":false,\"message\":\"Chưa có thẻ sinh viên nào gắn trên đầu đọc.\"}");
+                return;
+            }
+            String cardStatus = DatabaseManager.getCardStatus(activeStudentId);
+            if ("REVOKED".equals(cardStatus) || "EXPIRED".equals(cardStatus)) {
+                sendJson(exchange, 200, "{\"success\":false,\"message\":\"Thẻ (" + escapeJson(activeStudentId) + ") đã " + ("REVOKED".equals(cardStatus) ? "bị thu hồi" : "hết hạn") + ", không thể mượn/trả sách.\"}");
+                return;
+            }
+
+            DatabaseManager.BookRecord book = DatabaseManager.getBookByCode(bookCode);
+            if (book == null) {
+                sendJson(exchange, 200, "{\"success\":false,\"message\":\"Không tìm thấy sách mã 0x" + String.format("%04X", bookCode) + " trong thư viện.\"}");
+                return;
+            }
+            if (isBorrow && book.borrowed) {
+                if (activeStudentId.equalsIgnoreCase(book.studentId)) {
+                    sendJson(exchange, 200, "{\"success\":false,\"message\":\"Thẻ hiện tại (" + escapeJson(activeStudentId) + ") đang mượn cuốn sách này rồi.\"}");
+                } else {
+                    sendJson(exchange, 200, "{\"success\":false,\"message\":\"Sách đang được sinh viên " + escapeJson(book.studentId) + " mượn.\"}");
+                }
+                return;
+            }
+            if (!isBorrow && (!book.borrowed || !activeStudentId.equalsIgnoreCase(book.studentId))) {
+                sendJson(exchange, 200, "{\"success\":false,\"message\":\"Thẻ hiện tại (" + escapeJson(activeStudentId) + ") không đứng tên mượn cuốn sách này.\"}");
+                return;
+            }
+
+            String pinToUse = pinInput;
+            if (pinToUse.isEmpty()) {
+                String dbPin = DatabaseManager.getCardDefaultPin(activeStudentId);
+                pinToUse = (dbPin != null && !dbPin.isEmpty()) ? dbPin : virtualCard.currentPin;
+            }
+
+            List<String> apduTrace = new ArrayList<>();
+            long ts = System.currentTimeMillis() / 1000L;
+            byte[] payload = new byte[]{
+                    (byte) ((bookCode >> 8) & 0xFF),
+                    (byte) (bookCode & 0xFF),
+                    (byte) ((ts >> 24) & 0xFF),
+                    (byte) ((ts >> 16) & 0xFF),
+                    (byte) ((ts >> 8) & 0xFF),
+                    (byte) (ts & 0xFF)
+            };
+            byte[] sigBytes;
+            int chipBorrowedCount = 0;
+            StringBuilder chipCodesJson = new StringBuilder("[");
+
+            synchronized (BridgeServer.class) {
+                // 1. SELECT SmartCampusApplet (AID ...06 01)
+                byte[] selectCmd = hexToBytes("00A404000AA00000006203010C060100");
+                byte[] selectResp = transmitApdu(selectCmd);
+                int selectSw = extractSw(selectResp);
+                apduTrace.add(formatApduTraceLine("SELECT SmartCampusApplet", selectCmd, selectResp));
+                if (selectSw != 0x9000) {
+                    String swHex = String.format("%04X", selectSw);
+                    sendJson(exchange, 200, buildKioskErrorJson(action, book, activeStudentId, swHex,
+                            "Đầu đọc không chọn được SmartCampusApplet (SW=" + swHex + ").", apduTrace));
+                    return;
+                }
+
+                // 2. VERIFY PIN (INS 0x10)
+                byte[] pinBytes = pinToUse.getBytes(StandardCharsets.UTF_8);
+                byte[] verifyCmd = new byte[5 + pinBytes.length];
+                verifyCmd[0] = (byte) 0x80;
+                verifyCmd[1] = (byte) 0x10;
+                verifyCmd[2] = 0x00;
+                verifyCmd[3] = 0x00;
+                verifyCmd[4] = (byte) pinBytes.length;
+                System.arraycopy(pinBytes, 0, verifyCmd, 5, pinBytes.length);
+                byte[] verifyResp = transmitApdu(verifyCmd);
+                int verifySw = extractSw(verifyResp);
+                apduTrace.add(formatApduTraceLine("VERIFY PIN (INS 0x10)", verifyCmd, verifyResp));
+                if (verifySw == 0x6983 || verifySw == 0x6982) {
+                    String swHex = String.format("%04X", verifySw);
+                    sendJson(exchange, 200, buildKioskErrorJson(action, book, activeStudentId, swHex,
+                            "CHIP TỪ CHỐI (SW=" + swHex + "): Thẻ đang bị khóa PIN/PUK.", apduTrace));
+                    return;
+                }
+                if ((verifySw & 0xFFF0) == 0x63C0) {
+                    String swHex = String.format("%04X", verifySw);
+                    int triesLeft = verifySw & 0x0F;
+                    sendJson(exchange, 200, buildKioskErrorJson(action, book, activeStudentId, swHex,
+                            "CHIP TỪ CHỐI (SW=" + swHex + "): Sai mã PIN, còn " + triesLeft + " lần thử.", apduTrace));
+                    return;
+                }
+                if (verifySw != 0x9000) {
+                    String swHex = String.format("%04X", verifySw);
+                    sendJson(exchange, 200, buildKioskErrorJson(action, book, activeStudentId, swHex,
+                            "CHIP TỪ CHỐI (SW=" + swHex + "): Xác thực PIN thất bại.", apduTrace));
+                    return;
+                }
+
+                // 3. BORROW (INS 0x31, P1=0x02) or RETURN (INS 0x32, P1=0x01)
+                byte[] txCmd = new byte[12];
+                txCmd[0] = (byte) 0x80;
+                txCmd[1] = (byte) (isBorrow ? 0x31 : 0x32);
+                txCmd[2] = (byte) (isBorrow ? 0x02 : 0x01);
+                txCmd[3] = 0x00;
+                txCmd[4] = 0x06;
+                System.arraycopy(payload, 0, txCmd, 5, 6);
+                txCmd[11] = 0x00;
+                byte[] txResp = transmitApdu(txCmd);
+                int txSw = extractSw(txResp);
+                apduTrace.add(formatApduTraceLine(isBorrow ? "BORROW BOOK (INS 0x31 P1=02)" : "RETURN BOOK (INS 0x32 P1=01)", txCmd, txResp));
+                if (txSw == 0x6A84) {
+                    sendJson(exchange, 200, buildKioskErrorJson(action, book, activeStudentId, "6A84",
+                            "CHIP TỪ CHỐI (SW=6A84): Thẻ đã đạt hạn mức tối đa 5/5 cuốn trong EEPROM!", apduTrace));
+                    return;
+                }
+                if (txSw != 0x9000) {
+                    String swHex = String.format("%04X", txSw);
+                    sendJson(exchange, 200, buildKioskErrorJson(action, book, activeStudentId, swHex,
+                            "CHIP TỪ CHỐI (SW=" + swHex + "): Không thể thực hiện giao dịch trên thẻ.", apduTrace));
+                    return;
+                }
+
+                sigBytes = txResp.length >= 2 ? Arrays.copyOf(txResp, txResp.length - 2) : new byte[0];
+
+                // 5. Read EEPROM status (INS 0x30) to confirm updated on-chip book list
+                byte[] statusCmd = new byte[]{(byte) 0x80, 0x30, 0x00, 0x00, 0x00};
+                byte[] statusResp = transmitApdu(statusCmd);
+                int statusSw = extractSw(statusResp);
+                apduTrace.add(formatApduTraceLine("READ EEPROM STATUS (INS 0x30)", statusCmd, statusResp));
+                if (statusSw == 0x9000 && statusResp.length >= 8) {
+                    byte[] statusData = Arrays.copyOf(statusResp, statusResp.length - 2);
+                    chipBorrowedCount = statusData[5] & 0xFF;
+                    int offset = 6;
+                    boolean firstCode = true;
+                    for (int i = 0; i < chipBorrowedCount && offset + 1 < statusData.length; i++) {
+                        int code = ((statusData[offset] & 0xFF) << 8) | (statusData[offset + 1] & 0xFF);
+                        if (!firstCode) chipCodesJson.append(",");
+                        firstCode = false;
+                        chipCodesJson.append("\"").append(String.format("0x%04X", code)).append("\"");
+                        offset += 2;
+                    }
+                }
+                chipCodesJson.append("]");
+            }
+
+            String sigHex = bytesToHex(sigBytes);
+            // 4. Verify RSA-1024 signature on server
+            boolean rsaVerified = verifyAttendanceSignatureOnServer(activeStudentId, payload, sigHex);
+
+            // 6. Persist to SQLite & notify polling clients
+            long dueTs = isBorrow ? (ts + 14L * 86400L) : 0L;
+            DatabaseManager.updateBookLoan(
+                    bookCode, activeStudentId, book.bookTitle, book.author,
+                    isBorrow, ts, dueTs, sigHex, rsaVerified);
+            libraryEventId = System.currentTimeMillis();
+
+            String msg = (isBorrow ? "Mượn sách thành công qua đầu đọc: " : "Trả sách thành công qua đầu đọc: ")
+                    + book.bookTitle + " (" + (rsaVerified ? "RSA-1024 hợp lệ" : "Đã ký trên chip") + ")";
+            StringBuilder traceJson = new StringBuilder("[");
+            for (int i = 0; i < apduTrace.size(); i++) {
+                if (i > 0) traceJson.append(",");
+                traceJson.append("\"").append(escapeJson(apduTrace.get(i))).append("\"");
+            }
+            traceJson.append("]");
+
+            String okJson = "{"
+                    + "\"success\":true,"
+                    + "\"action\":\"" + action + "\","
+                    + "\"bookCode\":" + bookCode + ","
+                    + "\"bookTitle\":\"" + escapeJson(book.bookTitle) + "\","
+                    + "\"studentId\":\"" + escapeJson(activeStudentId) + "\","
+                    + "\"reader\":\"" + escapeJson(activeReaderName) + "\","
+                    + "\"swHex\":\"9000\","
+                    + "\"rsaVerified\":" + rsaVerified + ","
+                    + "\"rsaSignatureHex\":\"" + escapeJson(sigHex) + "\","
+                    + "\"timestampSeconds\":" + ts + ","
+                    + "\"dueTimestampSeconds\":" + dueTs + ","
+                    + "\"chipBorrowedCount\":" + chipBorrowedCount + ","
+                    + "\"chipBorrowedCodes\":" + chipCodesJson + ","
+                    + "\"libraryEventId\":" + libraryEventId + ","
+                    + "\"apduTrace\":" + traceJson + ","
+                    + "\"message\":\"" + escapeJson(msg) + "\""
+                    + "}";
+            sendJson(exchange, 200, okJson);
+        });
+
         // 7b. Endpoint for E-Wallet Transactions in SQLite (`wallet_transactions` & `cards.wallet_balance`)
         server.createContext("/api/wallet", exchange -> {
+            if (handleCorsAndPreflight(exchange)) return;
             if ("GET".equalsIgnoreCase(exchange.getRequestMethod())) {
                 String query = exchange.getRequestURI().getQuery();
                 String studentIdFilter = null;
@@ -604,14 +1323,36 @@ public class BridgeServer {
                 String sigHex = extractJsonString(body, "rsaSignatureHex");
 
                 String resolvedStudentId = studentId.isEmpty() ? virtualCard.activeCardId : studentId;
+                String cardStatus = DatabaseManager.getCardStatus(resolvedStudentId);
+                if (cardStatus == null) {
+                    sendJson(exchange, 404, "{\"saved\":false,\"errorCode\":\"CARD_NOT_FOUND\",\"message\":\"Không tìm thấy thẻ sinh viên.\"}");
+                    return;
+                }
+                if ("REVOKED".equals(cardStatus) || "EXPIRED".equals(cardStatus)) {
+                    sendJson(exchange, 403, "{\"saved\":false,\"errorCode\":\"CARD_REVOKED\",\"message\":\"Thẻ đã bị thu hồi hoặc hết hạn, giao dịch ví bị từ chối.\"}");
+                    return;
+                }
+                String lowerParty = counterparty != null ? counterparty.toLowerCase(Locale.ROOT) : "";
+                if (lowerParty.contains("quầy") || lowerParty.contains("tài vụ")) {
+                    sendJson(exchange, 403, "{\"saved\":false,\"errorCode\":\"COUNTER_ADMIN_ONLY\",\"message\":\"Nạp tiền tại quầy chỉ được thực hiện bởi Quản trị viên qua /api/cards/topup.\"}");
+                    return;
+                }
                 boolean isCredit = !"DEBIT".equalsIgnoreCase(txType);
                 boolean rsaVerified = verifyWalletReceiptOnServer(resolvedStudentId, isCredit, amount, balanceAfter, ts, sigHex);
+                if (!rsaVerified) {
+                    sendJson(exchange, 403, "{\"saved\":false,\"verifiedByServer\":false,\"errorCode\":\"INVALID_RSA_SIGNATURE\",\"message\":\"Chữ ký giao dịch RSA-1024 không hợp lệ hoặc không xác thực được từ chip.\"}");
+                    return;
+                }
 
                 boolean ok = DatabaseManager.recordWalletTransaction(
                         resolvedStudentId,
-                        txType, amount, balanceAfter, description, ts, sigHex, rsaVerified,
+                        txType, amount, balanceAfter, description, ts, sigHex, true,
                         txRef, balanceBefore, counterparty);
-                sendJson(exchange, 200, "{\"saved\":" + ok + ",\"verifiedByServer\":" + rsaVerified + ",\"db\":\"smartcard.db\"}");
+                if (!ok) {
+                    sendJson(exchange, 400, "{\"saved\":false,\"errorCode\":\"INVALID_TX\",\"message\":\"Tham số giao dịch ví không hợp lệ.\"}");
+                    return;
+                }
+                sendJson(exchange, 200, "{\"saved\":true,\"verifiedByServer\":true,\"db\":\"smartcard.db\"}");
             } else {
                 sendJson(exchange, 405, "{\"error\":\"Method Not Allowed\"}");
             }
@@ -619,7 +1360,10 @@ public class BridgeServer {
 
         // 8. Endpoint for full SQLite Database Summary (`cards`, `attendance_logs`, `book_loans`, `card_audit_logs`)
         server.createContext("/api/db-summary", exchange -> {
-            String dbJson = DatabaseManager.getDatabaseSummaryJson();
+            if (handleCorsAndPreflight(exchange)) return;
+            AdminSession staff = requireRoles(exchange, "SUPER_ADMIN", "CARD_ADMIN", "LECTURER", "LIBRARIAN");
+            if (staff == null) return;
+            String dbJson = DatabaseManager.getDatabaseSummaryJson("SUPER_ADMIN".equalsIgnoreCase(staff.role));
             String augmentedJson = "{\"activeStudentId\":\"" + escapeJson(virtualCard.activeCardId)
                     + "\",\"activeStudentInfo\":\"" + escapeJson(virtualCard.activeInfoUtf8) + "\","
                     + dbJson.substring(1);
@@ -628,15 +1372,51 @@ public class BridgeServer {
 
         // 9. Endpoint for switching the active virtual card in the reader (SC-07)
         server.createContext("/api/activate-card", exchange -> {
+            if (handleCorsAndPreflight(exchange)) return;
+            AdminSession staff = requireRoles(exchange, "SUPER_ADMIN", "CARD_ADMIN", "LECTURER", "LIBRARIAN");
+            if (staff == null) return;
+            if (!"POST".equalsIgnoreCase(exchange.getRequestMethod())) {
+                sendJson(exchange, 405, "{\"error\":\"Method Not Allowed\"}");
+                return;
+            }
             String body = readBody(exchange);
             String studentId = extractJsonString(body, "studentId");
             String infoPlain = extractJsonString(body, "studentInfo");
             String pin = extractJsonString(body, "pin");
+            boolean prepareNewCard = extractJsonBoolean(body, "prepareNewCard", false);
+            boolean freshBlankCard = extractJsonBoolean(body, "freshBlankCard", false);
 
-            virtualCard.loadSnapshot(studentId, infoPlain, pin.isEmpty() ? "123456" : pin);
-            virtualCard.applyLockState(DatabaseManager.isCardLocked(studentId));
+            if (prepareNewCard) {
+                if (DatabaseManager.cardExists(studentId)) {
+                    sendJson(exchange, 409, "{\"activated\":false,\"errorCode\":\"CARD_ALREADY_EXISTS\",\"message\":\"Mã sinh viên " + escapeJson(studentId) + " đã tồn tại trong hệ thống.\"}");
+                    return;
+                }
+                virtualCard.loadBlankForIssuance(studentId, infoPlain, pin.isEmpty() ? "123456" : pin, false);
+                tapEventId = System.currentTimeMillis();
+                sendJson(exchange, 200, String.format("{\"activated\":true,\"ephemeral\":true,\"studentId\":\"%s\",\"tapEventId\":%d}",
+                        escapeJson(studentId), tapEventId));
+                return;
+            }
+            if (freshBlankCard) {
+                if (!DatabaseManager.cardExists(studentId)) {
+                    sendJson(exchange, 404, "{\"activated\":false,\"errorCode\":\"CARD_NOT_FOUND\",\"message\":\"Không tìm thấy hồ sơ sinh viên " + escapeJson(studentId) + ".\"}");
+                    return;
+                }
+                virtualCard.loadBlankForIssuance(studentId, infoPlain, pin.isEmpty() ? "123456" : pin, true);
+                tapEventId = System.currentTimeMillis();
+                sendJson(exchange, 200, String.format("{\"activated\":true,\"ephemeral\":true,\"studentId\":\"%s\",\"tapEventId\":%d}",
+                        escapeJson(studentId), tapEventId));
+                return;
+            }
+
+            virtualCard.ephemeralIssuance = false;
+            virtualCard.loadSnapshot(studentId, infoPlain, pin);
+            virtualCard.applyLockState(DatabaseManager.isCardLocked(studentId)
+                    || "EXPIRED".equalsIgnoreCase(DatabaseManager.getCardStatus(studentId)));
             syncActiveCardInfoToDatabase();
             tapEventId = System.currentTimeMillis();
+            DatabaseManager.insertAdminAuditLog(staff.username, staff.role, "ACTIVATE_CARD", studentId,
+                    "Gắn thẻ ảo lên đầu đọc: " + studentId);
             System.out.println("[CARD SWITCHER] Activated virtual card for Student: " + infoPlain);
             sendJson(exchange, 200, String.format("{\"activated\":true,\"studentId\":\"%s\",\"tapEventId\":%d}",
                     escapeJson(studentId), tapEventId));
@@ -644,6 +1424,7 @@ public class BridgeServer {
 
         // 10. Endpoint: Admin Login Authentication against SQLite DB
         server.createContext("/api/auth/admin-login", exchange -> {
+            if (handleCorsAndPreflight(exchange)) return;
             if (!"POST".equalsIgnoreCase(exchange.getRequestMethod())) {
                 sendJson(exchange, 405, "{\"status\":\"error\",\"message\":\"Method Not Allowed\"}");
                 return;
@@ -661,11 +1442,13 @@ public class BridgeServer {
                 DatabaseManager.AdminUser admin = DatabaseManager.authenticateAdmin(username.trim(), password);
                 if (admin != null) {
                     String token = java.util.UUID.randomUUID().toString();
-                    System.out.println("[ADMIN AUTH] Login SUCCESS: " + admin.username + " (" + admin.fullName + ")");
+                    long expiresAt = System.currentTimeMillis() + ADMIN_SESSION_TTL_MS;
+                    activeAdminSessions.put(token, new AdminSession(token, admin.username, admin.fullName, admin.role, expiresAt));
+                    System.out.println("[ADMIN AUTH] Login SUCCESS: " + admin.username + " (" + admin.role + ")");
                     String resp = String.format(
                             "{\"status\":\"success\",\"message\":\"Đăng nhập quản trị viên thành công\","
-                                    + "\"token\":\"%s\",\"admin\":{\"id\":%d,\"username\":\"%s\",\"fullName\":\"%s\",\"role\":\"%s\",\"lastLogin\":\"%s\"}}",
-                            token, admin.id, escapeJson(admin.username), escapeJson(admin.fullName), escapeJson(admin.role), escapeJson(admin.lastLogin)
+                                    + "\"token\":\"%s\",\"expiresAt\":%d,\"admin\":{\"id\":%d,\"username\":\"%s\",\"fullName\":\"%s\",\"role\":\"%s\",\"lastLogin\":\"%s\"}}",
+                            token, expiresAt, admin.id, escapeJson(admin.username), escapeJson(admin.fullName), escapeJson(admin.role), escapeJson(admin.lastLogin)
                     );
                     sendJson(exchange, 200, resp);
                 } else {
@@ -677,12 +1460,319 @@ public class BridgeServer {
             }
         });
 
-        // 11. Endpoint: List registered Admin accounts from SQLite DB
+        // 10b. Endpoint: Admin Logout (invalidate Bearer token)
+        server.createContext("/api/auth/admin-logout", exchange -> {
+            if (handleCorsAndPreflight(exchange)) return;
+            if (!"POST".equalsIgnoreCase(exchange.getRequestMethod())) {
+                sendJson(exchange, 405, "{\"status\":\"error\",\"message\":\"Method Not Allowed\"}");
+                return;
+            }
+            String token = extractBearerToken(exchange);
+            if (token != null && !token.isEmpty()) {
+                AdminSession removed = activeAdminSessions.remove(token);
+                if (removed != null) {
+                    DatabaseManager.insertAdminAuditLog(removed.username, removed.role, "ADMIN_LOGOUT", "",
+                            "Đăng xuất phiên quản trị: " + removed.username);
+                }
+            }
+            sendJson(exchange, 200, "{\"status\":\"success\",\"loggedOut\":true}");
+        });
+
+        // 10c. Endpoint: Validate current session token & return staff profile
+        server.createContext("/api/auth/me", exchange -> {
+            if (handleCorsAndPreflight(exchange)) return;
+            if (!"GET".equalsIgnoreCase(exchange.getRequestMethod())) {
+                sendJson(exchange, 405, "{\"error\":\"Method Not Allowed\"}");
+                return;
+            }
+            AdminSession staff = requireRoles(exchange);
+            if (staff == null) return;
+            String resp = String.format(
+                    "{\"authenticated\":true,\"username\":\"%s\",\"fullName\":\"%s\",\"role\":\"%s\",\"expiresAt\":%d}",
+                    escapeJson(staff.username), escapeJson(staff.fullName), escapeJson(staff.role), staff.expiresAtMs
+            );
+            sendJson(exchange, 200, resp);
+        });
+
+        // 11. Endpoint: List or Create Staff/Admin accounts in SQLite DB (SUPER_ADMIN only)
         server.createContext("/api/admin/accounts", exchange -> {
+            if (handleCorsAndPreflight(exchange)) return;
+            if (!"/api/admin/accounts".equals(exchange.getRequestURI().getPath())) {
+                sendJson(exchange, 404, "{\"error\":\"Endpoint not found\"}");
+                return;
+            }
+            AdminSession staff = requireRoles(exchange, "SUPER_ADMIN");
+            if (staff == null) return;
             if ("GET".equalsIgnoreCase(exchange.getRequestMethod())) {
                 sendJson(exchange, 200, DatabaseManager.getAllAdminAccountsJson());
+            } else if ("POST".equalsIgnoreCase(exchange.getRequestMethod())) {
+                String body = readBody(exchange);
+                String username = extractJsonString(body, "username");
+                String password = extractJsonString(body, "password");
+                String fullName = extractJsonString(body, "fullName");
+                String role = extractJsonString(body, "role");
+                String resultJson = DatabaseManager.createAdminAccount(
+                        username, password, fullName, role, staff.username, staff.role);
+                int status = resultJson.contains("\"created\":true") ? 200 : 400;
+                sendJson(exchange, status, resultJson);
             } else {
                 sendJson(exchange, 405, "{\"error\":\"Method Not Allowed\"}");
+            }
+        });
+
+        // 11b. Endpoint: Change authenticated staff member's own password
+        server.createContext("/api/admin/change-password", exchange -> {
+            if (handleCorsAndPreflight(exchange)) return;
+            AdminSession staff = requireRoles(exchange);
+            if (staff == null) return;
+            if (!"POST".equalsIgnoreCase(exchange.getRequestMethod())) {
+                sendJson(exchange, 405, "{\"error\":\"Method Not Allowed\"}");
+                return;
+            }
+            String body = readBody(exchange);
+            String oldPassword = extractJsonString(body, "oldPassword");
+            String newPassword = extractJsonString(body, "newPassword");
+            String resultJson = DatabaseManager.changeAdminPassword(staff.username, oldPassword, newPassword);
+            int status = resultJson.contains("\"changed\":true") ? 200 : 400;
+            sendJson(exchange, status, resultJson);
+        });
+
+        // 12. Endpoint: Unified Card & Admin Audit Logs
+        server.createContext("/api/audit-logs", exchange -> {
+            if (handleCorsAndPreflight(exchange)) return;
+            if (!"/api/audit-logs".equals(exchange.getRequestURI().getPath())) {
+                sendJson(exchange, 404, "{\"error\":\"Endpoint not found\"}");
+                return;
+            }
+            AdminSession staff = requireRoles(exchange, "SUPER_ADMIN", "CARD_ADMIN");
+            if (staff == null) return;
+            if (!"GET".equalsIgnoreCase(exchange.getRequestMethod())) {
+                sendJson(exchange, 405, "{\"error\":\"Method Not Allowed\"}");
+                return;
+            }
+            String query = exchange.getRequestURI().getQuery();
+            String studentId = getQueryParam(query, "studentId");
+            int limit = parseIntSafe(getQueryParam(query, "limit"), 50);
+            sendJson(exchange, 200, DatabaseManager.getAuditLogsJson(studentId, limit));
+        });
+
+        // 13. Flow 2: Authentication Server + ID Database RSA-1024 Challenge-Response
+        server.createContext("/api/auth/challenge", exchange -> {
+            if (handleCorsAndPreflight(exchange)) return;
+            if (!"/api/auth/challenge".equals(exchange.getRequestURI().getPath())) {
+                sendJson(exchange, 404, "{\"error\":\"Endpoint not found\"}");
+                return;
+            }
+            if (!"POST".equalsIgnoreCase(exchange.getRequestMethod())) {
+                sendJson(exchange, 405, "{\"error\":\"Method Not Allowed\"}");
+                return;
+            }
+            String body = readBody(exchange);
+            String studentId = extractJsonString(body, "studentId").trim();
+            if (studentId.isEmpty() && virtualCard != null && virtualCard.activeCardId != null) {
+                studentId = virtualCard.activeCardId.trim();
+            }
+            if (studentId.isEmpty()) {
+                sendJson(exchange, 400, "{\"ok\":false,\"errorCode\":\"MISSING_STUDENT_ID\",\"message\":\"Thiếu mã sinh viên để khởi tạo thử thách xác thực.\"}");
+                return;
+            }
+            String cardStatus = DatabaseManager.getCardStatus(studentId);
+            if (cardStatus == null) {
+                sendJson(exchange, 404, "{\"ok\":false,\"errorCode\":\"CARD_NOT_FOUND\",\"message\":\"Không tìm thấy thẻ " + escapeJson(studentId) + " trong ID Database.\"}");
+                return;
+            }
+            if ("REVOKED".equals(cardStatus) || "EXPIRED".equals(cardStatus) || "PIN_LOCKED".equals(cardStatus)) {
+                sendJson(exchange, 403, "{\"ok\":false,\"errorCode\":\"CARD_" + cardStatus
+                        + "\",\"message\":\"Thẻ " + escapeJson(studentId) + " đang ở trạng thái " + cardStatus + ", từ chối cấp thử thách đăng nhập.\"}");
+                return;
+            }
+            String canonicalStudentId = DatabaseManager.resolveCanonicalStudentId(studentId);
+            if (canonicalStudentId == null || canonicalStudentId.isEmpty()) {
+                canonicalStudentId = studentId;
+            }
+
+            long nowMs = System.currentTimeMillis();
+            pendingAuthChallenges.entrySet().removeIf(e -> nowMs > e.getValue().expiresAtMs);
+
+            byte[] idBytes = new byte[16];
+            byte[] challengeBytes = new byte[16];
+            SECURE_RANDOM.nextBytes(idBytes);
+            SECURE_RANDOM.nextBytes(challengeBytes);
+            String challengeId = bytesToHex(idBytes);
+            pendingAuthChallenges.put(challengeId, new AuthChallenge(canonicalStudentId, challengeBytes, nowMs + 60_000L));
+
+            sendJson(exchange, 200, String.format(
+                    "{\"ok\":true,\"challengeId\":\"%s\",\"studentId\":\"%s\",\"challengeHex\":\"%s\",\"expiresInSeconds\":60}",
+                    escapeJson(challengeId), escapeJson(canonicalStudentId), bytesToHex(challengeBytes)));
+        });
+
+        server.createContext("/api/auth/verify-challenge", exchange -> {
+            if (handleCorsAndPreflight(exchange)) return;
+            if (!"/api/auth/verify-challenge".equals(exchange.getRequestURI().getPath())) {
+                sendJson(exchange, 404, "{\"error\":\"Endpoint not found\"}");
+                return;
+            }
+            if (!"POST".equalsIgnoreCase(exchange.getRequestMethod())) {
+                sendJson(exchange, 405, "{\"error\":\"Method Not Allowed\"}");
+                return;
+            }
+            String body = readBody(exchange);
+            String challengeId = extractJsonString(body, "challengeId").trim();
+            String studentId = extractJsonString(body, "studentId").trim();
+            String sigHex = extractJsonString(body, "signatureHex").replaceAll("[^0-9A-Fa-f]", "");
+
+            AuthChallenge ch = challengeId.isEmpty() ? null : pendingAuthChallenges.remove(challengeId);
+            if (ch == null || System.currentTimeMillis() > ch.expiresAtMs) {
+                sendJson(exchange, 401, "{\"verified\":false,\"errorCode\":\"CHALLENGE_EXPIRED\",\"message\":\"Thử thách xác thực không tồn tại, đã dùng hoặc đã hết hạn.\"}");
+                return;
+            }
+            if (studentId.isEmpty() || !ch.studentId.equalsIgnoreCase(studentId)) {
+                sendJson(exchange, 400, "{\"verified\":false,\"errorCode\":\"STUDENT_MISMATCH\",\"message\":\"Mã sinh viên phản hồi không khớp thử thách.\"}");
+                return;
+            }
+            if (sigHex.length() != 256) {
+                sendJson(exchange, 400, "{\"verified\":false,\"errorCode\":\"INVALID_SIGNATURE_FORMAT\",\"message\":\"Chữ ký RSA-1024 phải đủ 128 byte.\"}");
+                return;
+            }
+            String cardStatus = DatabaseManager.getCardStatus(ch.studentId);
+            if ("REVOKED".equals(cardStatus) || "EXPIRED".equals(cardStatus) || "PIN_LOCKED".equals(cardStatus)) {
+                sendJson(exchange, 403, "{\"verified\":false,\"errorCode\":\"CARD_" + cardStatus
+                        + "\",\"message\":\"Thẻ ở trạng thái " + cardStatus + ", từ chối xác thực.\"}");
+                return;
+            }
+
+            byte[] sigBytes = hexToBytes(sigHex);
+            boolean sigValid = verifyIdentityQrSignature(ch.studentId, ch.challengeBytes, sigBytes);
+            if (!sigValid) {
+                DatabaseManager.recordApduTransaction(ch.studentId, "RSA_AUTH_FAILED", 0x0014,
+                        "Thất bại xác thực Challenge-Response RSA-1024 qua ID Database", sigHex);
+                sendJson(exchange, 403, "{\"verified\":false,\"errorCode\":\"INVALID_RSA_SIGNATURE\",\"message\":\"Chữ ký Challenge-Response không khớp khóa công khai trong ID Database!\"}");
+                return;
+            }
+
+            DatabaseManager.CardPublicKeyRecord dbKey = DatabaseManager.getCardPublicKey(ch.studentId);
+            String modHex = dbKey != null && dbKey.modulusHex != null ? dbKey.modulusHex : "";
+            DatabaseManager.recordApduTransaction(ch.studentId, "RSA_AUTH_SUCCESS", 0x0014,
+                    "Xác thực Challenge-Response RSA-1024 qua Authentication Server + ID Database thành công", sigHex);
+
+            sendJson(exchange, 200, String.format(
+                    "{\"verified\":true,\"authMode\":\"SERVER_ID_DB\",\"studentId\":\"%s\","
+                            + "\"publicKeyModulusHex\":\"%s\","
+                            + "\"message\":\"Xác thực RSA-1024 Challenge-Response qua Authentication Server + ID Database thành công!\"}",
+                    escapeJson(ch.studentId), escapeJson(modHex)));
+        });
+
+        // 14. Flow 3: Asymmetric RSA-1024 Public-Key Encryption (Side A encrypts with K_pub from ID DB)
+        server.createContext("/api/crypto/rsa-encrypt", exchange -> {
+            if (handleCorsAndPreflight(exchange)) return;
+            if (!"/api/crypto/rsa-encrypt".equals(exchange.getRequestURI().getPath())) {
+                sendJson(exchange, 404, "{\"error\":\"Endpoint not found\"}");
+                return;
+            }
+            if (!"POST".equalsIgnoreCase(exchange.getRequestMethod())) {
+                sendJson(exchange, 405, "{\"error\":\"Method Not Allowed\"}");
+                return;
+            }
+            String body = readBody(exchange);
+            String studentId = extractJsonString(body, "studentId").trim();
+            if (studentId.isEmpty() && virtualCard != null && virtualCard.activeCardId != null) {
+                studentId = virtualCard.activeCardId.trim();
+            }
+            String plaintext = extractJsonString(body, "plaintext");
+            if (studentId.isEmpty()) {
+                sendJson(exchange, 400, "{\"ok\":false,\"errorCode\":\"MISSING_STUDENT_ID\",\"message\":\"Thiếu mã sinh viên.\"}");
+                return;
+            }
+            boolean isAdmin = hasValidAdminSession(exchange);
+            boolean isActiveCard = virtualCard != null && virtualCard.activeCardId != null
+                    && studentId.equalsIgnoreCase(virtualCard.activeCardId);
+            if (!isAdmin && !isActiveCard) {
+                sendJson(exchange, 403, "{\"ok\":false,\"errorCode\":\"FORBIDDEN\",\"message\":\"Chỉ mã hóa cho thẻ đang gắn trên đầu đọc hoặc với phiên quản trị.\"}");
+                return;
+            }
+            byte[] plainBytes = plaintext.getBytes(StandardCharsets.UTF_8);
+            if (plainBytes.length == 0 || plainBytes.length > 117) {
+                sendJson(exchange, 400, "{\"ok\":false,\"errorCode\":\"INVALID_PLAINTEXT_LENGTH\",\"message\":\"Dữ liệu rõ cho RSA-1024 PKCS#1 v1.5 phải từ 1 đến 117 byte UTF-8 (hiện có " + plainBytes.length + " byte).\"}");
+                return;
+            }
+            String cardStatus = DatabaseManager.getCardStatus(studentId);
+            if (cardStatus == null) {
+                sendJson(exchange, 404, "{\"ok\":false,\"errorCode\":\"CARD_NOT_FOUND\",\"message\":\"Không tìm thấy thẻ " + escapeJson(studentId) + ".\"}");
+                return;
+            }
+            if ("REVOKED".equals(cardStatus) || "EXPIRED".equals(cardStatus)) {
+                sendJson(exchange, 403, "{\"ok\":false,\"errorCode\":\"CARD_" + cardStatus + "\",\"message\":\"Thẻ ở trạng thái " + cardStatus + ", không thể mã hóa.\"}");
+                return;
+            }
+
+            try {
+                PublicKey pubKey = null;
+                String keySource = "ID_DATABASE";
+                String modHex = "";
+                DatabaseManager.CardPublicKeyRecord dbKey = DatabaseManager.getCardPublicKey(studentId);
+                if (dbKey != null && dbKey.modulusHex != null && dbKey.exponentHex != null) {
+                    String cleanMod = dbKey.modulusHex.replaceAll("[^0-9A-Fa-f]", "");
+                    String cleanExp = dbKey.exponentHex.replaceAll("[^0-9A-Fa-f]", "");
+                    if (cleanMod.length() >= 256 && !cleanExp.isEmpty()) {
+                        byte[] modBytes = hexToBytes(cleanMod);
+                        byte[] expBytes = hexToBytes(cleanExp);
+                        RSAPublicKeySpec spec = new RSAPublicKeySpec(new BigInteger(1, modBytes), new BigInteger(1, expBytes));
+                        pubKey = KeyFactory.getInstance("RSA").generatePublic(spec);
+                        modHex = cleanMod;
+                    }
+                }
+                if (pubKey == null && isActiveCard && pcscChannel != null) {
+                    synchronized (BridgeServer.class) {
+                        try {
+                            pcscChannel.transmit(new CommandAPDU(hexToBytes("00A404000AA00000006203010C060100")));
+                            ResponseAPDU modResp = pcscChannel.transmit(new CommandAPDU(new byte[]{(byte) 0x80, 0x13, 0x01, 0x00, 0x00}));
+                            ResponseAPDU expResp = pcscChannel.transmit(new CommandAPDU(new byte[]{(byte) 0x80, 0x13, 0x02, 0x00, 0x00}));
+                            if (modResp.getSW() == 0x9000 && expResp.getSW() == 0x9000) {
+                                String pModHex = bytesToHex(modResp.getData());
+                                String pExpHex = bytesToHex(expResp.getData());
+                                String cleanMod = pModHex.replaceAll("[^0-9A-Fa-f]", "");
+                                String cleanExp = pExpHex.replaceAll("[^0-9A-Fa-f]", "");
+                                if (cleanMod.length() >= 256 && !cleanExp.isEmpty()) {
+                                    RSAPublicKeySpec spec = new RSAPublicKeySpec(
+                                            new BigInteger(1, hexToBytes(cleanMod)),
+                                            new BigInteger(1, hexToBytes(cleanExp)));
+                                    pubKey = KeyFactory.getInstance("RSA").generatePublic(spec);
+                                    modHex = cleanMod;
+                                    DatabaseManager.updateCardPublicKey(studentId, pModHex, pExpHex);
+                                    keySource = "PCSC_SYNCED_ID_DB";
+                                }
+                            }
+                        } catch (Exception ignored) {
+                        }
+                    }
+                }
+                if (pubKey == null && isActiveCard && pcscChannel == null && virtualCard.rsaKeyPair != null) {
+                    pubKey = virtualCard.rsaKeyPair.getPublic();
+                    RSAPublicKey rsaPub = (RSAPublicKey) pubKey;
+                    modHex = bytesToHex(extractRsaModulusBytes(rsaPub));
+                    DatabaseManager.updateCardPublicKey(studentId, modHex, bytesToHex(rsaPub.getPublicExponent().toByteArray()));
+                    keySource = "READER_SYNCED_ID_DB";
+                }
+                if (pubKey == null) {
+                    sendJson(exchange, 409, "{\"ok\":false,\"errorCode\":\"NO_PUBLIC_KEY\",\"message\":\"Thẻ chưa có khóa công khai RSA-1024 trong ID Database.\"}");
+                    return;
+                }
+
+                Cipher rsaEnc = Cipher.getInstance("RSA/ECB/PKCS1Padding");
+                rsaEnc.init(Cipher.ENCRYPT_MODE, pubKey);
+                byte[] cipherBytes = rsaEnc.doFinal(plainBytes);
+                String cipherHex = bytesToHex(cipherBytes);
+                String cipherB64 = Base64.getEncoder().encodeToString(cipherBytes);
+                String fingerprint = modHex.length() >= 16 ? modHex.substring(0, 16) + "..." : modHex;
+
+                sendJson(exchange, 200, String.format(
+                        "{\"ok\":true,\"studentId\":\"%s\",\"algorithm\":\"RSA/ECB/PKCS1Padding (1024-bit)\","
+                                + "\"keySource\":\"%s\",\"plaintextBytes\":%d,"
+                                + "\"ciphertextHex\":\"%s\",\"ciphertextBase64\":\"%s\",\"publicKeyFingerprint\":\"%s\"}",
+                        escapeJson(studentId), keySource, plainBytes.length,
+                        cipherHex, escapeJson(cipherB64), escapeJson(fingerprint)));
+            } catch (Exception e) {
+                sendJson(exchange, 500, "{\"ok\":false,\"errorCode\":\"ENCRYPT_ERROR\",\"message\":\"Lỗi mã hóa RSA-1024: " + escapeJson(e.getMessage()) + "\"}");
             }
         });
 
@@ -698,6 +1788,9 @@ public class BridgeServer {
     }
 
     private static void syncActiveCardInfoToDatabase() {
+        if (virtualCard != null && virtualCard.ephemeralIssuance) {
+            return;
+        }
         String info = virtualCard.activeInfoUtf8;
         if (info != null && info.contains("|")) {
             String[] p = info.split("\\|");
@@ -706,7 +1799,7 @@ public class BridgeServer {
             String dob = p.length > 2 ? p[2] : "";
             String cls = p.length > 3 ? p[3] : "";
             String dept = p.length > 4 ? p[4] : "";
-            DatabaseManager.upsertCard(sid, name, dob, cls, dept, virtualCard.currentPin,
+            DatabaseManager.upsertCard(sid, name, dob, cls, dept, "",
                     virtualCard.adminLocked || virtualCard.pinTriesRemaining == 0,
                     virtualCard.trainingScore, virtualCard.attendanceCount,
                     "", "", bytesToHex(virtualCard.encryptedInfo));
@@ -794,7 +1887,6 @@ public class BridgeServer {
     }
 
     private static synchronized byte[] transmitApdu(byte[] cmdBytes) {
-        byte[] virtualResp = virtualCard.processApdu(cmdBytes);
         if (pcscChannel != null) {
             try {
                 ResponseAPDU resp = pcscChannel.transmit(new CommandAPDU(cmdBytes));
@@ -804,83 +1896,225 @@ public class BridgeServer {
                 activeReaderName = "Virtual-JCIDE-Fallback-Engine";
             }
         }
-        return virtualResp;
+        return virtualCard.processApdu(cmdBytes);
     }
 
     private static String buildPcLoaderHtml() {
         return "<!DOCTYPE html><html lang='vi'><head><meta charset='UTF-8'>"
-                + "<title>PC Bridge & Giảng Viên Điểm Danh QR (smartcard.db)</title>"
+                + "<meta name='viewport' content='width=device-width,initial-scale=1'>"
+                + "<title>Smart Student ID — Trạm Đầu Đọc PC</title>"
                 + "<style>"
-                + "body{font-family:'Segoe UI',system-ui,sans-serif;background:#f8fafc;color:#0f172a;margin:0;padding:28px;}"
-                + ".wrap{max-width:1100px;margin:0 auto;background:#fff;border-radius:20px;padding:28px;box-shadow:0 8px 30px rgba(15,23,42,0.07);border:1px solid #e2e8f0;}"
-                + "h1{margin:0 0 8px;font-size:22px;color:#0f172a;} h2{margin:28px 0 12px;font-size:18px;color:#1e293b;} p{margin:0 0 16px;color:#64748b;font-size:14px;}"
-                + ".att-panel{background:#f8fafc;border:1px solid #cbd5e1;border-radius:16px;padding:20px;margin:16px 0 24px;}"
-                + ".att-toolbar{display:flex;flex-wrap:wrap;gap:10px;align-items:center;margin-bottom:16px;}"
-                + ".att-toolbar select,.att-toolbar button{padding:10px 14px;border-radius:10px;font-size:13px;font-family:inherit;}"
+                + "*{box-sizing:border-box;}"
+                + "body{font-family:'Segoe UI',system-ui,-apple-system,sans-serif;background:#f1f5f9;color:#0f172a;margin:0;}"
+                + ".topbar{position:sticky;top:0;z-index:50;background:rgba(255,255,255,0.95);backdrop-filter:blur(8px);border-bottom:1px solid #e2e8f0;}"
+                + ".topbar-inner{max-width:1220px;margin:0 auto;padding:14px 24px;display:flex;align-items:center;justify-content:space-between;gap:16px;flex-wrap:wrap;}"
+                + ".brand{display:flex;align-items:center;gap:12px;}"
+                + ".brand-ico{width:40px;height:40px;border-radius:12px;background:linear-gradient(135deg,#2563eb,#1d4ed8);color:#fff;display:flex;align-items:center;justify-content:center;font-size:20px;box-shadow:0 4px 12px rgba(37,99,235,0.25);}"
+                + ".brand-title{font-size:17px;font-weight:800;color:#0f172a;line-height:1.2;}"
+                + ".brand-sub{font-size:12px;color:#64748b;margin-top:2px;}"
+                + ".top-pill{display:inline-flex;align-items:center;gap:8px;padding:8px 14px;border-radius:999px;background:#ecfdf5;border:1px solid #a7f3d0;color:#065f46;font-size:12.5px;font-weight:700;}"
+                + ".top-pill.locked{background:#fef2f2;border-color:#fecaca;color:#991b1b;}"
+                + ".nav-wrap{max-width:1220px;margin:18px auto 0;padding:0 24px;}"
+                + ".tab-bar{display:flex;gap:8px;flex-wrap:wrap;background:#e2e8f0;padding:5px;border-radius:14px;width:fit-content;max-width:100%;}"
+                + ".tab-btn{border:none;background:transparent;color:#475569;padding:9px 16px;border-radius:10px;font-size:13.5px;font-weight:700;cursor:pointer;display:inline-flex;align-items:center;gap:8px;transition:0.15s;font-family:inherit;}"
+                + ".tab-btn:hover{color:#0f172a;background:rgba(255,255,255,0.55);}"
+                + ".tab-btn.active{background:#fff;color:#1d4ed8;box-shadow:0 2px 8px rgba(15,23,42,0.08);}"
+                + ".tab-badge{font-size:11px;font-weight:800;padding:2px 7px;border-radius:99px;background:#dbeafe;color:#1d4ed8;}"
+                + ".tab-badge.green{background:#dcfce7;color:#047857;}"
+                + ".main-wrap{max-width:1220px;margin:16px auto 36px;padding:0 24px;}"
+                + ".tab-panel{display:none;}"
+                + ".tab-panel.active{display:block;}"
+                + ".panel-card{background:#fff;border:1px solid #e2e8f0;border-radius:18px;padding:22px;box-shadow:0 4px 18px rgba(15,23,42,0.04);}"
+                + ".panel-head{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;margin-bottom:16px;}"
+                + ".panel-title{font-size:17px;font-weight:800;color:#0f172a;margin:0;}"
+                + ".panel-sub{font-size:12.5px;color:#64748b;margin-top:3px;}"
+                + ".kiosk-grid{display:grid;grid-template-columns:minmax(0,1.45fr) minmax(330px,1fr);gap:18px;align-items:start;}"
+                + "@media(max-width:980px){.kiosk-grid{grid-template-columns:1fr;}}"
+                + ".kiosk-toolbar{display:flex;gap:10px;align-items:center;flex-wrap:wrap;background:#f8fafc;border:1px solid #e2e8f0;border-radius:12px;padding:10px 12px;margin-bottom:14px;}"
+                + ".kiosk-select,.kiosk-input{padding:8px 11px;border-radius:9px;border:1px solid #cbd5e1;font-size:13px;background:#fff;color:#0f172a;font-family:inherit;}"
+                + ".kiosk-select{font-weight:600;min-width:210px;flex:1;}"
+                + ".kiosk-input{width:190px;}"
+                + ".step-row{display:flex;flex-wrap:wrap;gap:6px;margin-bottom:12px;}"
+                + ".step-chip{font-size:11px;font-weight:700;padding:4px 9px;border-radius:8px;background:#eff6ff;color:#1d4ed8;border:1px solid #dbeafe;}"
+                + ".att-toolbar{display:flex;flex-wrap:wrap;gap:10px;align-items:center;margin-bottom:16px;background:#f8fafc;border:1px solid #e2e8f0;padding:12px;border-radius:14px;}"
+                + ".att-toolbar select,.att-toolbar button{padding:9px 14px;border-radius:10px;font-size:13px;font-family:inherit;}"
                 + ".att-toolbar select{border:1px solid #cbd5e1;background:#fff;color:#0f172a;font-weight:600;}"
-                + ".btn-primary{background:#2563eb;color:#fff;border:none;font-weight:700;cursor:pointer;}"
+                + ".btn-primary{background:#2563eb;color:#fff;border:none;font-weight:700;cursor:pointer;padding:8px 13px;border-radius:9px;font-size:12.5px;font-family:inherit;}"
                 + ".btn-primary:hover{background:#1d4ed8;}"
-                + ".btn-danger{background:#dc2626;color:#fff;border:none;font-weight:700;cursor:pointer;}"
-                + ".btn-soft{background:#eff6ff;color:#1d4ed8;border:1px solid #bfdbfe;font-weight:700;cursor:pointer;}"
-                + ".proj-grid{display:grid;grid-template-columns:320px 1fr;gap:20px;align-items:start;}"
+                + ".btn-danger{background:#dc2626;color:#fff;border:none;font-weight:700;cursor:pointer;padding:8px 13px;border-radius:9px;font-size:12.5px;font-family:inherit;}"
+                + ".btn-soft{background:#eff6ff;color:#1d4ed8;border:1px solid #bfdbfe;font-weight:700;cursor:pointer;padding:8px 13px;border-radius:9px;font-size:12.5px;font-family:inherit;}"
+                + ".btn-soft:hover{background:#dbeafe;}"
+                + ".proj-grid{display:grid;grid-template-columns:320px 1fr;gap:18px;align-items:start;}"
                 + "@media(max-width:860px){.proj-grid{grid-template-columns:1fr;}}"
-                + ".qr-card{background:#fff;border:1px solid #cbd5e1;border-radius:16px;padding:18px;text-align:center;}"
-                + ".qr-img{width:250px;height:250px;display:block;margin:10px auto;border:1px solid #e2e8f0;border-radius:12px;background:#fff;}"
+                + ".qr-card{background:#f8fafc;border:1px solid #cbd5e1;border-radius:16px;padding:18px;text-align:center;}"
+                + ".qr-img{width:240px;height:240px;display:block;margin:10px auto;border:1px solid #e2e8f0;border-radius:12px;background:#fff;}"
                 + ".otp-box{background:#eff6ff;border:1px solid #bfdbfe;border-radius:12px;padding:10px 14px;margin-top:12px;}"
                 + ".otp-val{font-size:28px;font-weight:800;letter-spacing:5px;color:#1d4ed8;font-family:Consolas,monospace;}"
                 + ".bar-bg{height:8px;background:#e2e8f0;border-radius:99px;overflow:hidden;margin:10px 0 6px;}"
                 + ".bar-fill{height:100%;background:#2563eb;width:100%;transition:width 0.25s linear;}"
-                + ".roster-card{background:#fff;border:1px solid #e2e8f0;border-radius:16px;padding:16px;}"
-                + ".pill-ok{background:#ecfdf5;color:#047857;padding:3px 9px;border-radius:99px;font-weight:700;font-size:11px;display:inline-block;}"
-                + ".pill-wait{background:#f1f5f9;color:#64748b;padding:3px 9px;border-radius:99px;font-weight:700;font-size:11px;display:inline-block;}"
+                + ".roster-card{background:#fff;border:1px solid #e2e8f0;border-radius:16px;padding:16px;overflow-x:auto;}"
+                + ".pill-ok{background:#ecfdf5;color:#047857;padding:3px 9px;border-radius:99px;font-weight:700;font-size:11px;display:inline-block;white-space:nowrap;}"
+                + ".pill-wait{background:#f1f5f9;color:#64748b;padding:3px 9px;border-radius:99px;font-weight:700;font-size:11px;display:inline-block;white-space:nowrap;}"
+                + ".pill-warn{background:#fef2f2;color:#b91c1c;padding:3px 9px;border-radius:99px;font-weight:700;font-size:11px;display:inline-block;white-space:nowrap;}"
+                + ".kiosk-banner{padding:12px 14px;border-radius:12px;font-size:13px;font-weight:600;margin-bottom:12px;display:none;line-height:1.45;}"
+                + ".kiosk-banner.ok{display:block;background:#ecfdf5;border:1px solid #a7f3d0;color:#065f46;}"
+                + ".kiosk-banner.err{display:block;background:#fef2f2;border:1px solid #fecaca;color:#991b1b;}"
                 + ".fs-modal{display:none;position:fixed;inset:0;background:#ffffff;z-index:9999;padding:32px;flex-direction:column;align-items:center;justify-content:center;text-align:center;}"
                 + ".fs-qr{width:min(58vh,420px);height:min(58vh,420px);border:2px solid #cbd5e1;border-radius:20px;padding:12px;background:#fff;}"
-                + ".card-btn{display:flex;align-items:center;justify-content:space-between;width:100%;padding:16px 20px;margin-bottom:12px;border-radius:14px;border:1px solid #cbd5e1;background:#f8fafc;cursor:pointer;text-align:left;transition:0.15s;}"
+                + ".cards-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px;}"
+                + "@media(max-width:820px){.cards-grid{grid-template-columns:1fr;}}"
+                + ".card-btn{display:flex;align-items:center;justify-content:space-between;gap:12px;width:100%;padding:15px 16px;border-radius:14px;border:1px solid #cbd5e1;background:#f8fafc;cursor:pointer;text-align:left;transition:0.15s;}"
                 + ".card-btn:hover{background:#eff6ff;border-color:#2563eb;}"
-                + ".name{font-weight:700;font-size:16px;color:#0f172a;} .sub{font-size:13px;color:#475569;margin-top:3px;}"
-                + ".badge{background:#2563eb;color:#fff;padding:8px 14px;border-radius:10px;font-weight:700;font-size:13px;}"
-                + ".upload-box{margin-top:16px;padding:18px;border:2px dashed #94a3b8;border-radius:14px;background:#f8fafc;text-align:center;}"
-                + "pre{background:#0f172a;color:#e2e8f0;padding:14px;border-radius:12px;font-size:12px;overflow-x:auto;margin-top:18px;min-height:80px;}"
-                + "table{width:100%;border-collapse:collapse;font-size:13px;margin-top:10px;}"
-                + "th,td{border:1px solid #e2e8f0;padding:10px 12px;text-align:left;}"
-                + "th{background:#f1f5f9;font-weight:700;color:#334155;}"
-                + ".stats{display:grid;grid-template-columns:repeat(4,1fr);gap:12px;margin-top:14px;}"
-                + ".stat-card{background:#f8fafc;border:1px solid #e2e8f0;padding:14px;border-radius:12px;}"
-                + ".stat-val{font-size:20px;font-weight:800;color:#2563eb;}"
-                + "</style></head><body><div class='wrap'>"
-                + "<h1>💳 Bộ Nạp Thẻ JCIDE (.scr) & Hệ Quản Trị CSDL SQLite (smartcard.db)</h1>"
-                + "<p>Hệ thống quản lý dữ liệu tập trung bằng <strong>SQLite Relational Database (3NF)</strong> tại <code>bridge-server/data/smartcard.db</code>.</p>"
-                + "<h2>🎓 Điểm Danh Lớp Học & Chiếu Mã QR Động (Giảng viên)</h2>"
-                + "<div class='att-panel'>"
-                + "  <div class='att-toolbar'>"
-                + "    <select id='attCourseSelect' style='flex:1;min-width:260px;'></select>"
-                + "    <select id='attDurationSelect'><option value='5'>5 phút</option><option value='10'>10 phút</option><option value='15' selected>15 phút</option><option value='30'>30 phút</option></select>"
-                + "    <select id='attRotationSelect'><option value='15'>Đổi QR mỗi 15s</option><option value='20' selected>Đổi QR mỗi 20s</option><option value='30'>Đổi QR mỗi 30s</option></select>"
-                + "    <button class='btn-primary' onclick='openAttSession()'>Mở phiên & Chiếu QR</button>"
-                + "    <button class='btn-danger' id='btnCloseSession' style='display:none;' onclick='closeAttSession()'>Đóng phiên</button>"
-                + "    <button class='btn-soft' id='btnFullscreenProj' style='display:none;' onclick='openFullscreenProjector()'>Phóng to máy chiếu</button>"
+                + ".name{font-weight:700;font-size:15px;color:#0f172a;} .sub{font-size:12.5px;color:#475569;margin-top:3px;}"
+                + ".badge{background:#2563eb;color:#fff;padding:7px 12px;border-radius:9px;font-weight:700;font-size:12px;white-space:nowrap;}"
+                + ".upload-box{margin-top:16px;padding:18px;border:2px dashed #cbd5e1;border-radius:14px;background:#f8fafc;text-align:center;font-size:13px;color:#475569;}"
+                + "pre{background:#0f172a;color:#e2e8f0;padding:14px;border-radius:12px;font-size:12px;line-height:1.5;overflow-x:auto;margin:0;min-height:140px;max-height:360px;white-space:pre-wrap;word-break:break-all;}"
+                + ".table-wrap{overflow-x:auto;border:1px solid #e2e8f0;border-radius:12px;}"
+                + "table{width:100%;border-collapse:collapse;font-size:13px;background:#fff;}"
+                + "th,td{border-bottom:1px solid #e2e8f0;padding:11px 12px;text-align:left;vertical-align:middle;}"
+                + "tbody tr:last-child td{border-bottom:none;}"
+                + "tbody tr:hover{background:#f8fafc;}"
+                + "th{background:#f8fafc;font-weight:700;color:#475569;font-size:12px;text-transform:uppercase;letter-spacing:0.03em;}"
+                + ".code-pill{font-family:Consolas,monospace;font-weight:700;font-size:12px;background:#f1f5f9;color:#334155;padding:3px 8px;border-radius:6px;}"
+                + ".stats{display:grid;grid-template-columns:repeat(4,1fr);gap:12px;margin-bottom:16px;}"
+                + "@media(max-width:760px){.stats{grid-template-columns:repeat(2,1fr);}}"
+                + ".stat-card{background:#f8fafc;border:1px solid #e2e8f0;padding:14px 16px;border-radius:14px;}"
+                + ".stat-lbl{font-size:12px;color:#64748b;font-weight:600;}"
+                + ".stat-val{font-size:22px;font-weight:800;color:#2563eb;margin-top:4px;}"
+                + ".staff-box{display:flex;align-items:center;gap:8px;flex-wrap:wrap;}"
+                + ".role-pill{display:inline-flex;align-items:center;gap:6px;padding:7px 12px;border-radius:999px;background:#eff6ff;border:1px solid #bfdbfe;color:#1d4ed8;font-size:12px;font-weight:700;}"
+                + ".auth-overlay{position:fixed;inset:0;z-index:10050;background:rgba(15,23,42,0.72);backdrop-filter:blur(4px);display:none;align-items:center;justify-content:center;padding:20px;}"
+                + ".auth-card{width:100%;max-width:410px;background:#fff;border-radius:20px;padding:26px;border:1px solid #e2e8f0;box-shadow:0 20px 50px rgba(15,23,42,0.28);}"
+                + ".auth-field{width:100%;padding:11px 13px;border-radius:10px;border:1px solid #cbd5e1;font-size:14px;font-family:inherit;margin-top:6px;}"
+                + ".auth-err{margin-top:12px;padding:10px 12px;border-radius:10px;background:#fef2f2;border:1px solid #fecaca;color:#b91c1c;font-size:12.5px;font-weight:600;display:none;}"
+                + ".auth-hint{margin-top:14px;padding:10px 12px;border-radius:10px;background:#f8fafc;border:1px solid #e2e8f0;color:#475569;font-size:11.5px;line-height:1.5;}"
+                + "</style></head><body>"
+                + "<header class='topbar'><div class='topbar-inner'>"
+                + "  <div class='brand'>"
+                + "    <div class='brand-ico'>💳</div>"
+                + "    <div><div class='brand-title'>Smart Student ID — Trạm Đầu Đọc PC</div><div class='brand-sub'>SQLite 3NF (smartcard.db) • Cổng 8080</div></div>"
                 + "  </div>"
-                + "  <div id='noSessionBanner' style='padding:18px;background:#fff;border:1px dashed #94a3b8;border-radius:12px;color:#475569;font-size:13px;'>Chưa có phiên điểm danh nào đang mở. Chọn môn học và nhấn <strong>Mở phiên & Chiếu QR</strong> để sinh viên toàn lớp quét đồng thời.</div>"
-                + "  <div id='projectorBox' class='proj-grid' style='display:none;'>"
-                + "    <div class='qr-card'>"
-                + "      <div id='projCourseTitle' style='font-weight:800;font-size:15px;color:#0f172a;'></div>"
-                + "      <div id='projCourseMeta' style='font-size:12px;color:#64748b;margin-top:3px;'></div>"
-                + "      <div id='projSessionRemaining' style='display:inline-block;margin-top:8px;padding:4px 10px;border-radius:99px;background:#ecfdf5;color:#047857;font-size:12px;font-weight:700;'></div>"
-                + "      <img id='projectorQrImg' class='qr-img' alt='Mã QR điểm danh lớp học'/>"
-                + "      <div class='bar-bg'><div id='projQrBar' class='bar-fill'></div></div>"
-                + "      <div id='projQrCountdown' style='font-size:12px;font-weight:700;color:#2563eb;'></div>"
-                + "      <div class='otp-box'><div style='font-size:11px;color:#475569;font-weight:600;'>MÃ DỰ PHÒNG 6 SỐ (NẾU CAMERA MỜ)</div><div id='projOtpCode' class='otp-val'>------</div></div>"
-                + "    </div>"
-                + "    <div class='roster-card'>"
-                + "      <div style='display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;'>"
-                + "        <strong id='projCountText' style='font-size:15px;color:#0f172a;'>Đã điểm danh: 0 / 0 sinh viên</strong>"
-                + "        <button class='btn-soft' style='padding:6px 12px;border-radius:8px;font-size:12px;' onclick='refreshSessions()'>Làm mới</button>"
-                + "      </div>"
-                + "      <table><thead><tr><th>MSSV</th><th>Họ tên</th><th>Lớp</th><th>Trạng thái</th><th>Phương thức</th><th>Thời gian</th><th>RSA-1024</th></tr></thead>"
-                + "      <tbody id='projRosterBody'></tbody></table>"
-                + "    </div>"
+                + "  <div class='staff-box'>"
+                + "    <div id='topActiveCardBadge' class='top-pill'>Đang đọc thẻ...</div>"
+                + "    <div id='staffInfoPill' class='role-pill' style='display:none;'></div>"
+                + "    <button id='btnWebLogout' class='btn-soft' style='display:none;padding:7px 12px;' onclick='doStaffLogout()'>Đăng xuất</button>"
+                + "  </div>"
+                + "</div></header>"
+                + "<div id='staffLoginModal' class='auth-overlay'>"
+                + "  <div class='auth-card'>"
+                + "    <div style='font-size:20px;font-weight:800;color:#0f172a;'>Đăng nhập Cổng Cán Bộ PC</div>"
+                + "    <div style='font-size:13px;color:#64748b;margin-top:4px;'>Phân quyền theo vai trò: Quản trị, Đào tạo, Giảng viên, Thủ thư</div>"
+                + "    <div id='webLoginErr' class='auth-err'></div>"
+                + "    <div style='margin-top:16px;'><label style='font-size:12.5px;font-weight:700;color:#334155;'>Tên đăng nhập</label>"
+                + "      <input id='webLoginUser' class='auth-field' type='text' placeholder='admin / daotao / giangvien / thuthu' autocomplete='username'/></div>"
+                + "    <div style='margin-top:12px;'><label style='font-size:12.5px;font-weight:700;color:#334155;'>Mật khẩu</label>"
+                + "      <input id='webLoginPass' class='auth-field' type='password' placeholder='Nhập mật khẩu' autocomplete='current-password' onkeydown=\"if(event.key==='Enter')doStaffLogin()\"/></div>"
+                + "    <button class='btn-primary' style='width:100%;margin-top:18px;padding:12px;font-size:14px;border-radius:12px;' onclick='doStaffLogin()'>Đăng nhập hệ thống</button>"
+                + "    <div class='auth-hint'><b>Tài khoản phân quyền mẫu:</b><br>"
+                + "      • Quản trị tối cao: <code>admin / admin123</code><br>"
+                + "      • Phòng Đào tạo: <code>daotao / daotao123</code><br>"
+                + "      • Giảng viên: <code>giangvien / gv123456</code><br>"
+                + "      • Thủ thư: <code>thuthu / thuthu123</code></div>"
                 + "  </div>"
                 + "</div>"
+                + "<div class='nav-wrap'><nav class='tab-bar'>"
+                + "  <button id='tab-btn-cards' class='tab-btn active' onclick=\"switchTab('cards')\">💳 Đầu đọc &amp; Nạp thẻ</button>"
+                + "  <button id='tab-btn-kiosk' class='tab-btn' onclick=\"switchTab('kiosk')\">📚 Quầy Thư viện <span id='tabBadgeKiosk' class='tab-badge'>0/5</span></button>"
+                + "  <button id='tab-btn-attendance' class='tab-btn' onclick=\"switchTab('attendance')\">🎓 Điểm danh QR <span id='tabBadgeAtt' class='tab-badge' style='display:none;'>Đang mở</span></button>"
+                + "  <button id='tab-btn-database' class='tab-btn' onclick=\"switchTab('database')\">🗄️ Cơ sở dữ liệu <span id='tabBadgeDb' class='tab-badge'>0</span></button>"
+                + "</nav></div>"
+                + "<main class='main-wrap'>"
+                // TAB 2: LIBRARY KIOSK
+                + "<section id='tab-kiosk' class='tab-panel'>"
+                + "  <div class='kiosk-grid'>"
+                + "    <div class='panel-card'>"
+                + "      <div class='panel-head'>"
+                + "        <div><h2 class='panel-title'>Quầy Thủ Thư — Đầu Đọc Mượn / Trả Sách</h2><div id='kioskCardStatus' class='panel-sub'>Đang đọc thẻ trên đầu đọc...</div><div id='kioskReaderMeta' class='panel-sub'></div></div>"
+                + "        <button class='btn-soft' onclick='refreshLibraryKiosk()'>Làm mới</button>"
+                + "      </div>"
+                + "      <div class='kiosk-toolbar'>"
+                + "        <select id='kioskCardQuickSelect' class='kiosk-select' onchange='onQuickCardSwitch()'></select>"
+                + "        <input id='kioskPinInput' class='kiosk-input' type='password' maxlength='12' placeholder='PIN thẻ (trống = tự động)'/>"
+                + "      </div>"
+                + "      <div class='table-wrap'><table><thead><tr><th>Mã</th><th>Tên sách &amp; Tác giả</th><th>Trạng thái</th><th>Chữ ký RSA</th><th>Đầu đọc</th></tr></thead>"
+                + "      <tbody id='kioskBooksBody'></tbody></table></div>"
+                + "    </div>"
+                + "    <div class='panel-card'>"
+                + "      <div class='panel-head'>"
+                + "        <div><h2 class='panel-title'>Trạm Giao Dịch Thẻ &amp; APDU Trace</h2><div class='panel-sub'>Theo dõi quá trình chip xử lý lệnh và ký RSA-1024</div></div>"
+                + "        <button class='btn-soft' style='padding:6px 10px;font-size:11.5px;' onclick=\"document.getElementById('kioskApduLog').textContent='Đã xóa log. Sẵn sàng quẹt thẻ...';document.getElementById('kioskResultBanner').className='kiosk-banner';\">Xóa log</button>"
+                + "      </div>"
+                + "      <div class='step-row'>"
+                + "        <span class='step-chip'>1. SELECT</span>"
+                + "        <span class='step-chip'>2. VERIFY PIN</span>"
+                + "        <span class='step-chip'>3. INS 0x31/32</span>"
+                + "        <span class='step-chip'>4. RSA-1024</span>"
+                + "        <span class='step-chip'>5. INS 0x30</span>"
+                + "      </div>"
+                + "      <div id='kioskResultBanner' class='kiosk-banner'></div>"
+                + "      <pre id='kioskApduLog'>Sẵn sàng quẹt thẻ tại Quầy Thư viện.\nChọn một cuốn sách ở cột bên trái để thực hiện giao dịch APDU...</pre>"
+                + "    </div>"
+                + "  </div>"
+                + "</section>"
+                // TAB 2: ATTENDANCE PROJECTOR
+                + "<section id='tab-attendance' class='tab-panel'>"
+                + "  <div class='panel-card'>"
+                + "    <div class='panel-head'><div><h2 class='panel-title'>Điểm Danh Lớp Học &amp; Chiếu Mã QR Động (Giảng viên)</h2><div class='panel-sub'>Phiên điểm danh xoay QR HMAC chống gian lận &amp; ký RSA-1024 trên thẻ</div></div></div>"
+                + "    <div class='att-toolbar'>"
+                + "      <select id='attCourseSelect' style='flex:1;min-width:260px;'></select>"
+                + "      <select id='attDurationSelect'><option value='5'>5 phút</option><option value='10'>10 phút</option><option value='15' selected>15 phút</option><option value='30'>30 phút</option></select>"
+                + "      <select id='attRotationSelect'><option value='15'>Đổi QR mỗi 15s</option><option value='20' selected>Đổi QR mỗi 20s</option><option value='30'>Đổi QR mỗi 30s</option></select>"
+                + "      <button class='btn-primary' onclick='openAttSession()'>Mở phiên &amp; Chiếu QR</button>"
+                + "      <button class='btn-danger' id='btnCloseSession' style='display:none;' onclick='closeAttSession()'>Đóng phiên</button>"
+                + "      <button class='btn-soft' id='btnFullscreenProj' style='display:none;' onclick='openFullscreenProjector()'>Phóng to máy chiếu</button>"
+                + "    </div>"
+                + "    <div id='noSessionBanner' style='padding:22px;background:#f8fafc;border:1px dashed #cbd5e1;border-radius:14px;color:#475569;font-size:13.5px;text-align:center;'>Chưa có phiên điểm danh nào đang mở. Chọn môn học và nhấn <strong>Mở phiên &amp; Chiếu QR</strong> để sinh viên toàn lớp quét đồng thời.</div>"
+                + "    <div id='projectorBox' class='proj-grid' style='display:none;'>"
+                + "      <div class='qr-card'>"
+                + "        <div id='projCourseTitle' style='font-weight:800;font-size:15px;color:#0f172a;'></div>"
+                + "        <div id='projCourseMeta' style='font-size:12px;color:#64748b;margin-top:3px;'></div>"
+                + "        <div id='projSessionRemaining' style='display:inline-block;margin-top:8px;padding:4px 10px;border-radius:99px;background:#ecfdf5;color:#047857;font-size:12px;font-weight:700;'></div>"
+                + "        <img id='projectorQrImg' class='qr-img' alt='Mã QR điểm danh lớp học'/>"
+                + "        <div class='bar-bg'><div id='projQrBar' class='bar-fill'></div></div>"
+                + "        <div id='projQrCountdown' style='font-size:12px;font-weight:700;color:#2563eb;'></div>"
+                + "        <div class='otp-box'><div style='font-size:11px;color:#475569;font-weight:600;'>MÃ DỰ PHÒNG 6 SỐ (NẾU CAMERA MỜ)</div><div id='projOtpCode' class='otp-val'>------</div></div>"
+                + "      </div>"
+                + "      <div class='roster-card'>"
+                + "        <div style='display:flex;justify-content:space-between;align-items:center;margin-bottom:10px;'>"
+                + "          <strong id='projCountText' style='font-size:15px;color:#0f172a;'>Đã điểm danh: 0 / 0 sinh viên</strong>"
+                + "          <button class='btn-soft' style='padding:6px 12px;font-size:12px;' onclick='refreshSessions()'>Làm mới</button>"
+                + "        </div>"
+                + "        <div class='table-wrap'><table><thead><tr><th>MSSV</th><th>Họ tên</th><th>Lớp</th><th>Trạng thái</th><th>Phương thức</th><th>Thời gian</th><th>RSA-1024</th></tr></thead>"
+                + "        <tbody id='projRosterBody'></tbody></table></div>"
+                + "      </div>"
+                + "    </div>"
+                + "  </div>"
+                + "</section>"
+                // TAB 1: CARDS & SCR LOADER
+                + "<section id='tab-cards' class='tab-panel active'>"
+                + "  <div class='panel-card'>"
+                + "    <div class='panel-head'><div><h2 class='panel-title'>Đầu Đọc Thẻ &amp; Bộ Nạp Kịch Bản JCIDE (.scr)</h2><div class='panel-sub'>Chọn thẻ sinh viên để gắn lên đầu đọc ảo hoặc nạp trực tiếp từ file kịch bản APDU</div></div></div>"
+                + "    <div id='cardsListContainer' class='cards-grid'>Đang tải danh sách thẻ từ SQLite...</div>"
+                + "    <div class='upload-box'><strong>Hoặc chọn bất kỳ file kịch bản <code>.scr</code> nào từ máy tính của bạn:</strong><br><br>"
+                + "    <input type='file' id='scrFile' accept='.scr,.txt' onchange='uploadCustomScr(this)'/></div>"
+                + "    <pre id='logBox' style='margin-top:16px;'>Sẵn sàng nạp thẻ...</pre>"
+                + "  </div>"
+                + "</section>"
+                // TAB 4: SQLITE DATABASE
+                + "<section id='tab-database' class='tab-panel'>"
+                + "  <div class='panel-card'>"
+                + "    <div class='panel-head'><div><h2 class='panel-title'>Cơ Sở Dữ Liệu Quan Hệ SQLite (smartcard.db)</h2><div class='panel-sub'>Lưu trữ tập trung trạng thái thẻ, ví điện tử, mượn sách và nhật ký kiểm toán</div></div><button class='btn-soft' onclick='refreshDb()'>Làm mới</button></div>"
+                + "    <div class='stats'>"
+                + "      <div class='stat-card'><div class='stat-lbl'>Tổng thẻ (cards)</div><div class='stat-val' id='stCards'>-</div></div>"
+                + "      <div class='stat-card'><div class='stat-lbl'>Lượt điểm danh</div><div class='stat-val' id='stAtt'>-</div></div>"
+                + "      <div class='stat-card'><div class='stat-lbl'>Sách đang mượn</div><div class='stat-val' id='stBooks'>-</div></div>"
+                + "      <div class='stat-card'><div class='stat-lbl'>Nhật ký bảo mật</div><div class='stat-val' id='stAudit'>-</div></div>"
+                + "    </div>"
+                + "    <div class='table-wrap'><table><thead><tr><th>MSSV (PK)</th><th>Số Serial</th><th>Họ và Tên</th><th>Ngày sinh</th><th>Lớp</th><th>Khoa</th><th>Số dư Ví</th><th>Điểm RL</th><th>Điểm danh</th><th>Trạng thái</th><th>Thao tác</th></tr></thead>"
+                + "    <tbody id='cardsTableBody'></tbody></table></div>"
+                + "  </div>"
+                + "</section>"
+                + "</main>"
                 + "<div id='fsProjectorModal' class='fs-modal'>"
                 + "  <div id='fsCourseTitle' style='font-size:28px;font-weight:800;color:#0f172a;'></div>"
                 + "  <div id='fsCourseMeta' style='font-size:16px;color:#475569;margin-top:6px;'></div>"
@@ -890,22 +2124,98 @@ public class BridgeServer {
                 + "  <div id='fsCountText' style='font-size:20px;font-weight:800;color:#047857;margin-top:14px;'></div>"
                 + "  <button class='btn-soft' style='margin-top:18px;padding:10px 24px;border-radius:10px;font-size:14px;' onclick='closeFullscreenProjector()'>Thu nhỏ</button>"
                 + "</div>"
-                + "<h2>⚡ Danh Sách Thẻ Trong CSDL (Chạm vào thẻ bất kỳ để nạp vào đầu đọc ảo/điện thoại):</h2>"
-                + "<div id='cardsListContainer'>Đang tải danh sách thẻ từ SQLite...</div>"
-                + "<div class='upload-box'><strong>Hoặc chọn bất kỳ file kịch bản <code>.scr</code> nào từ máy tính của bạn:</strong><br><br>"
-                + "<input type='file' id='scrFile' accept='.scr,.txt' onchange='uploadCustomScr(this)'/></div>"
-                + "<pre id='logBox'>Sẵn sàng nạp thẻ...</pre>"
-                + "<h2>🗄️ Trạng Thái CSDL Quan Hệ SQLite (smartcard.db)</h2>"
-                + "<div class='stats'>"
-                + "<div class='stat-card'><div>Tổng thẻ (Bảng cards)</div><div class='stat-val' id='stCards'>-</div></div>"
-                + "<div class='stat-card'><div>Lượt điểm danh (attendance_logs)</div><div class='stat-val' id='stAtt'>-</div></div>"
-                + "<div class='stat-card'><div>Sách đang mượn (book_loans)</div><div class='stat-val' id='stBooks'>-</div></div>"
-                + "<div class='stat-card'><div>Nhật ký bảo mật (card_audit_logs)</div><div class='stat-val' id='stAudit'>-</div></div>"
-                + "</div>"
-                + "<table><thead><tr><th>MSSV (PK)</th><th>Họ và Tên</th><th>Ngày sinh</th><th>Lớp</th><th>Khoa</th><th>Số dư Ví</th><th>Điểm RL</th><th>Điểm danh</th><th>Trạng thái</th><th>Thao tác</th></tr></thead>"
-                + "<tbody id='cardsTableBody'></tbody></table>"
-                + "</div><script>"
-                + "let activeSession=null; let lastRenderedSlot=-1; let lastRenderedSid=-1; let serverClockOffsetSec=0;"
+                + "<script>"
+                + "let activeSession=null; let lastRenderedSlot=-1; let lastRenderedSid=-1; let serverClockOffsetSec=0; let cachedCards=[];"
+                + "let staffToken=''; let staffProfile=null;"
+                + "try{staffToken=sessionStorage.getItem('smartid_staff_token')||'';}catch(e){}"
+                + "function escHtml(s){return String(s??'').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/\"/g,'&quot;').replace(/'/g,'&#39;');}"
+                + "function clearStaffUiState(){"
+                + "  closeFullscreenProjector(); activeSession=null; lastRenderedSlot=-1; lastRenderedSid=-1; cachedCards=[];"
+                + "  ['cardsListContainer','cardsTableBody','kioskBooksBody','projRosterBody'].forEach(id=>{const el=document.getElementById(id);if(el)el.innerHTML='';});"
+                + "  const pQr=document.getElementById('projectorQrImg'); if(pQr)pQr.removeAttribute('src');"
+                + "  const fQr=document.getElementById('fsQrImg'); if(fQr)fQr.removeAttribute('src');"
+                + "  const b=document.getElementById('topActiveCardBadge'); if(b){b.className='top-pill';b.textContent='Chưa đăng nhập';}"
+                + "  const l1=document.getElementById('logBox'); if(l1)l1.textContent='Sẵn sàng nạp thẻ...';"
+                + "  const l2=document.getElementById('kioskApduLog'); if(l2)l2.textContent='Sẵn sàng quẹt thẻ tại Quầy Thư viện.';"
+                + "}"
+                + "function getAllowedTabs(role){"
+                + "  if(role==='LECTURER') return ['cards','attendance'];"
+                + "  if(role==='LIBRARIAN') return ['cards','kiosk'];"
+                + "  if(role==='SUPER_ADMIN'||role==='CARD_ADMIN') return ['cards','kiosk','attendance','database'];"
+                + "  return ['cards'];"
+                + "}"
+                + "function applyStaffUi(){"
+                + "  const modal=document.getElementById('staffLoginModal');"
+                + "  const pill=document.getElementById('staffInfoPill');"
+                + "  const btnOut=document.getElementById('btnWebLogout');"
+                + "  if(!staffToken||!staffProfile){"
+                + "    clearStaffUiState();"
+                + "    modal.style.display='flex'; pill.style.display='none'; btnOut.style.display='none';"
+                + "    return;"
+                + "  }"
+                + "  modal.style.display='none';"
+                + "  pill.style.display='inline-flex'; pill.textContent=staffProfile.fullName+' ('+staffProfile.role+')';"
+                + "  btnOut.style.display='inline-block';"
+                + "  const allowed=getAllowedTabs(staffProfile.role);"
+                + "  ['cards','kiosk','attendance','database'].forEach(t=>{"
+                + "    const b=document.getElementById('tab-btn-'+t);"
+                + "    if(b) b.style.display=allowed.includes(t)?'inline-flex':'none';"
+                + "  });"
+                + "  let curTab=''; try{curTab=localStorage.getItem('smartid_pc_tab_v2')||'';}catch(e){}"
+                + "  if(!allowed.includes(curTab)){"
+                + "    curTab=staffProfile.role==='LECTURER'?'attendance':(staffProfile.role==='LIBRARIAN'?'kiosk':'cards');"
+                + "  }"
+                + "  switchTab(curTab);"
+                + "}"
+                + "async function authFetch(url,opts){"
+                + "  const options=Object.assign({},opts||{});"
+                + "  const headers=Object.assign({},options.headers||{});"
+                + "  if(staffToken) headers['Authorization']='Bearer '+staffToken;"
+                + "  options.headers=headers;"
+                + "  const r=await fetch(url,options);"
+                + "  if(r.status===401){"
+                + "    staffToken=''; staffProfile=null;"
+                + "    try{sessionStorage.removeItem('smartid_staff_token');}catch(e){}"
+                + "    applyStaffUi();"
+                + "  }"
+                + "  return r;"
+                + "}"
+                + "async function doStaffLogin(){"
+                + "  const u=document.getElementById('webLoginUser').value.trim();"
+                + "  const p=document.getElementById('webLoginPass').value;"
+                + "  const err=document.getElementById('webLoginErr');"
+                + "  err.style.display='none';"
+                + "  if(!u||!p){err.textContent='Vui lòng nhập tên đăng nhập và mật khẩu.';err.style.display='block';return;}"
+                + "  try{"
+                + "    const r=await fetch('/api/auth/admin-login',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({username:u,password:p})});"
+                + "    const d=await r.json();"
+                + "    if(r.ok&&d.status==='success'&&d.token){"
+                + "      staffToken=d.token; staffProfile=d.admin||{username:u,fullName:u,role:'CARD_ADMIN'};"
+                + "      try{sessionStorage.setItem('smartid_staff_token',staffToken);}catch(e){}"
+                + "      document.getElementById('webLoginPass').value='';"
+                + "      applyStaffUi(); loadInitialStaffData();"
+                + "    }else{"
+                + "      err.textContent=d.message||'Đăng nhập thất bại.'; err.style.display='block';"
+                + "    }"
+                + "  }catch(e){err.textContent='Không kết nối được BridgeServer.';err.style.display='block';}"
+                + "}"
+                + "async function doStaffLogout(){"
+                + "  try{await authFetch('/api/auth/admin-logout',{method:'POST'});}catch(e){}"
+                + "  staffToken=''; staffProfile=null;"
+                + "  try{sessionStorage.removeItem('smartid_staff_token');}catch(e){}"
+                + "  applyStaffUi();"
+                + "}"
+                + "function switchTab(name){"
+                + "  const valid=['cards','kiosk','attendance','database'];"
+                + "  const allowed=staffProfile?getAllowedTabs(staffProfile.role):['cards'];"
+                + "  const target=(valid.includes(name)&&allowed.includes(name))?name:allowed[0];"
+                + "  valid.forEach(t=>{"
+                + "    const p=document.getElementById('tab-'+t); const b=document.getElementById('tab-btn-'+t);"
+                + "    if(p) p.classList.toggle('active',t===target);"
+                + "    if(b) b.classList.toggle('active',t===target);"
+                + "  });"
+                + "  try{localStorage.setItem('smartid_pc_tab_v2',target);}catch(e){}"
+                + "}"
                 + "async function loadCourses(){"
                 + "  try{"
                 + "    const r=await fetch('/api/courses'); const list=await r.json();"
@@ -921,7 +2231,7 @@ public class BridgeServer {
                 + "  const courseCode=document.getElementById('attCourseSelect').value;"
                 + "  const durationMinutes=parseInt(document.getElementById('attDurationSelect').value,10)||15;"
                 + "  const rotationSeconds=parseInt(document.getElementById('attRotationSelect').value,10)||20;"
-                + "  const r=await fetch('/api/attendance/sessions',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({courseCode,durationMinutes,rotationSeconds})});"
+                + "  const r=await authFetch('/api/attendance/sessions',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({courseCode,durationMinutes,rotationSeconds})});"
                 + "  const d=await r.json();"
                 + "  if(!d.opened){alert(d.message||'Không mở được phiên điểm danh');return;}"
                 + "  lastRenderedSlot=-1; lastRenderedSid=-1;"
@@ -929,15 +2239,17 @@ public class BridgeServer {
                 + "}"
                 + "async function closeAttSession(){"
                 + "  if(!activeSession)return;"
-                + "  await fetch('/api/attendance/sessions/close',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({sessionId:activeSession.sessionId})});"
+                + "  await authFetch('/api/attendance/sessions/close',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({sessionId:activeSession.sessionId})});"
                 + "  activeSession=null; closeFullscreenProjector(); await refreshSessions();"
                 + "}"
                 + "function formatOtp(code){if(!code||code.length!==6)return code||'------';return code.slice(0,3)+' '+code.slice(3);}"
                 + "function fmtTimeSec(ts){if(!ts)return '-';const dt=new Date(ts*1000);return dt.toLocaleTimeString('vi-VN',{hour12:false});}"
                 + "function methodLabel(m){if(m==='QR_SCAN')return 'QR Camera';if(m==='OTP_CODE')return 'Mã 6 số';if(m==='CARD_READER')return 'Đầu đọc thẻ';return m||'-';}"
                 + "async function refreshSessions(){"
+                + "  if(!staffToken||!staffProfile)return;"
+                + "  if(!getAllowedTabs(staffProfile.role).includes('attendance'))return;"
                 + "  try{"
-                + "    const r=await fetch('/api/attendance/sessions'); const d=await r.json();"
+                + "    const r=await authFetch('/api/attendance/sessions'); if(!r.ok)return; const d=await r.json();"
                 + "    if(d.serverNowSec){serverClockOffsetSec=d.serverNowSec-Math.floor(Date.now()/1000);}"
                 + "    const open=(d.sessions||[]).find(s=>s.status==='OPEN'&&s.remainingSec>0);"
                 + "    activeSession=open||null;"
@@ -945,13 +2257,26 @@ public class BridgeServer {
                 + "    if(activeSession){await refreshRoster(activeSession.sessionId);}"
                 + "  }catch(e){}"
                 + "}"
+                + "async function loadProtectedSessionQr(sessionId, slot){"
+                + "  try{"
+                + "    const r=await authFetch(`/api/attendance/session-qr?sessionId=${sessionId}&slot=${slot}&t=${Date.now()}`);"
+                + "    if(!r.ok) return;"
+                + "    const svgText=await r.text();"
+                + "    const dataUrl='data:image/svg+xml;charset=utf-8,'+encodeURIComponent(svgText);"
+                + "    document.getElementById('projectorQrImg').src=dataUrl;"
+                + "    document.getElementById('fsQrImg').src=dataUrl;"
+                + "  }catch(e){}"
+                + "}"
                 + "function renderProjectorState(){"
                 + "  const box=document.getElementById('projectorBox'); const none=document.getElementById('noSessionBanner');"
                 + "  const btnClose=document.getElementById('btnCloseSession'); const btnFs=document.getElementById('btnFullscreenProj');"
+                + "  const badgeAtt=document.getElementById('tabBadgeAtt');"
                 + "  if(!activeSession){"
-                + "    box.style.display='none'; none.style.display='block'; btnClose.style.display='none'; btnFs.style.display='none'; return;"
+                + "    box.style.display='none'; none.style.display='block'; btnClose.style.display='none'; btnFs.style.display='none';"
+                + "    badgeAtt.style.display='none'; return;"
                 + "  }"
                 + "  box.style.display='grid'; none.style.display='none'; btnClose.style.display='inline-block'; btnFs.style.display='inline-block';"
+                + "  badgeAtt.style.display='inline-block'; badgeAtt.className='tab-badge green';"
                 + "  const title=`${activeSession.courseCode} - ${activeSession.courseName}`;"
                 + "  const meta=`${activeSession.room} • ${activeSession.lecturerName} • Phiên #${activeSession.sessionId}`;"
                 + "  document.getElementById('projCourseTitle').textContent=title;"
@@ -965,9 +2290,7 @@ public class BridgeServer {
                 + "  document.getElementById('fsCountText').textContent=cntTxt;"
                 + "  if(lastRenderedSid!==activeSession.sessionId||lastRenderedSlot!==activeSession.timeSlot){"
                 + "    lastRenderedSid=activeSession.sessionId; lastRenderedSlot=activeSession.timeSlot;"
-                + "    const qrUrl=`/api/attendance/session-qr?sessionId=${activeSession.sessionId}&slot=${activeSession.timeSlot}&t=${Date.now()}`;"
-                + "    document.getElementById('projectorQrImg').src=qrUrl;"
-                + "    document.getElementById('fsQrImg').src=qrUrl;"
+                + "    loadProtectedSessionQr(activeSession.sessionId, activeSession.timeSlot);"
                 + "  }"
                 + "  tickAttendanceCountdowns();"
                 + "}"
@@ -989,8 +2312,10 @@ public class BridgeServer {
                 + "  if(curSlot!==activeSession.timeSlot||sessRem===0){refreshSessions();}"
                 + "}"
                 + "async function refreshRoster(sessionId){"
+                + "  if(!staffToken)return;"
                 + "  try{"
-                + "    const r=await fetch('/api/attendance/sessions/roster?sessionId='+sessionId);"
+                + "    const r=await authFetch('/api/attendance/sessions/roster?sessionId='+sessionId);"
+                + "    if(!r.ok)return;"
                 + "    const rows=await r.json(); const tb=document.getElementById('projRosterBody'); tb.innerHTML='';"
                 + "    let checked=0;"
                 + "    (rows||[]).forEach(item=>{"
@@ -1006,42 +2331,152 @@ public class BridgeServer {
                 + "}"
                 + "function openFullscreenProjector(){if(activeSession)document.getElementById('fsProjectorModal').style.display='flex';}"
                 + "function closeFullscreenProjector(){document.getElementById('fsProjectorModal').style.display='none';}"
+                + "function updateTopPill(studentId, fullName, locked){"
+                + "  const pill=document.getElementById('topActiveCardBadge');"
+                + "  if(!studentId){pill.className='top-pill';pill.textContent='Chưa có thẻ trên đầu đọc';return;}"
+                + "  pill.className='top-pill'+(locked?' locked':'');"
+                + "  pill.textContent=(locked?'🔒 ':'● ')+'Thẻ: '+studentId+(fullName?(' • '+fullName):'')+(locked?' (Đã khóa)':' (Sẵn sàng)');"
+                + "}"
+                + "async function onQuickCardSwitch(){"
+                + "  const sel=document.getElementById('kioskCardQuickSelect');"
+                + "  const id=sel.value;"
+                + "  const card=cachedCards.find(c=>c.studentId===id);"
+                + "  if(!card)return;"
+                + "  const info=`${card.studentId}|${card.fullName}|${card.dob}|${card.className}|${card.department}`;"
+                + "  await activateCard(card.studentId,info,'');"
+                + "}"
+                + "function activateCardByIndex(idx){"
+                + "  const c=cachedCards[idx]; if(!c)return;"
+                + "  activateCard(c.studentId,`${c.studentId}|${c.fullName}|${c.dob}|${c.className}|${c.department}`,'');"
+                + "}"
+                + "function deleteCardByIndex(idx){"
+                + "  const c=cachedCards[idx]; if(!c)return;"
+                + "  deleteCard(c.studentId);"
+                + "}"
+                + "function statusPillHtml(c){"
+                + "  const st=(c.cardStatus||(c.cardLocked?'PIN_LOCKED':'ACTIVE')).toUpperCase();"
+                + "  if(st==='REVOKED') return '<span class=\"pill-warn\">🚫 Đã thu hồi</span>';"
+                + "  if(st==='EXPIRED') return '<span class=\"pill-wait\">⌛ Hết hạn</span>';"
+                + "  if(st==='PIN_LOCKED'||c.cardLocked) return '<span class=\"pill-warn\">🔒 Khóa PIN</span>';"
+                + "  return '<span class=\"pill-ok\">✅ Hoạt động</span>';"
+                + "}"
                 + "async function refreshDb(){"
-                + "  const r=await fetch('/api/db-summary');"
+                + "  if(!staffToken||!staffProfile)return;"
+                + "  const r=await authFetch('/api/db-summary');"
+                + "  if(!r.ok)return;"
                 + "  const d=await r.json();"
+                + "  cachedCards=d.cards||[];"
                 + "  document.getElementById('stCards').textContent=d.totalCards+' thẻ';"
                 + "  document.getElementById('stAtt').textContent=d.totalAttendance+' lượt';"
                 + "  document.getElementById('stBooks').textContent=d.borrowedBooks+' cuốn';"
                 + "  document.getElementById('stAudit').textContent=d.totalAuditLogs+' bản ghi';"
+                + "  document.getElementById('tabBadgeDb').textContent=d.totalCards;"
+                + "  const activeCard=cachedCards.find(c=>c.studentId===d.activeStudentId);"
+                + "  updateTopPill(d.activeStudentId, activeCard?activeCard.fullName:'', activeCard?!!activeCard.cardLocked:false);"
+                + "  const qSel=document.getElementById('kioskCardQuickSelect');"
+                + "  if(qSel&&document.activeElement!==qSel){"
+                + "    qSel.innerHTML='';"
+                + "    cachedCards.forEach(c=>{"
+                + "      const o=document.createElement('option'); o.value=c.studentId;"
+                + "      o.textContent=`${c.studentId} — ${c.fullName}${c.cardLocked?' (Khóa)':''}`;"
+                + "      if(c.studentId===d.activeStudentId) o.selected=true;"
+                + "      qSel.appendChild(o);"
+                + "    });"
+                + "  }"
                 + "  const cont=document.getElementById('cardsListContainer'); cont.innerHTML='';"
-                + "  (d.cards||[]).forEach((c,idx)=>{"
+                + "  cachedCards.forEach((c,idx)=>{"
                 + "    const isCur=(d.activeStudentId===c.studentId);"
                 + "    const div=document.createElement('div');"
                 + "    div.className='card-btn'+(isCur?' active-card':'');"
                 + "    if(isCur) div.style='border-color:#10b981;background:#ecfdf5;';"
-                + "    div.onclick=()=>activateCard(c.studentId,`${c.studentId}|${c.fullName}|${c.dob}|${c.className}|${c.department}`,c.defaultPin||'123456');"
-                + "    div.innerHTML=`<div><div class='name'>${idx+1}. ${c.fullName} • ${c.studentId} ${isCur?'<span style=\"color:#059669;font-size:12px;margin-left:8px;\">● ĐANG GẮN TRÊN ĐẦU ĐỌC</span>':''}</div><div class='sub'>Lớp: ${c.className} • Ngành: ${c.department} • Số dư ví: ${(c.walletBalance??500000).toLocaleString('vi-VN')} đ</div></div><button class='badge' style='cursor:pointer;border:none;background:${isCur?'#059669':'#2563eb'}'>${isCur?'Đang hoạt động':'Nạp thẻ này ➔'}</button>`;"
+                + "    div.onclick=()=>activateCardByIndex(idx);"
+                + "    div.innerHTML=`<div><div class='name'>${idx+1}. ${escHtml(c.fullName)} • ${escHtml(c.studentId)} ${isCur?'<span style=\"color:#059669;font-size:11.5px;margin-left:6px;\">● ĐANG GẮN</span>':''}</div><div class='sub'>Serial: ${escHtml(c.cardSerial||'-')} • Lớp: ${escHtml(c.className)} • Ví: ${(c.walletBalance??0).toLocaleString('vi-VN')} đ</div></div><button class='badge' style='cursor:pointer;border:none;background:${isCur?'#059669':'#2563eb'}'>${isCur?'Đang chọn':'Nạp thẻ ➔'}</button>`;"
                 + "    cont.appendChild(div);"
                 + "  });"
                 + "  const tb=document.getElementById('cardsTableBody'); tb.innerHTML='';"
-                + "  (d.cards||[]).forEach(c=>{"
+                + "  const canMutate=staffProfile&&(staffProfile.role==='SUPER_ADMIN'||staffProfile.role==='CARD_ADMIN');"
+                + "  cachedCards.forEach((c,idx)=>{"
                 + "    const tr=document.createElement('tr');"
-                + "    tr.innerHTML=`<td><b>${c.studentId}</b></td><td>${c.fullName}</td><td>${c.dob}</td><td>${c.className}</td><td>${c.department}</td><td><b>${(c.walletBalance??500000).toLocaleString('vi-VN')} đ</b></td><td>${c.trainingScore}</td><td>${c.attendanceCount}</td><td>${c.cardLocked?'🔒 Khóa PIN':'✅ Sẵn sàng'}</td><td><button class='badge' style='cursor:pointer;border:none;padding:5px 10px;font-size:11px;' onclick=\"activateCard('${c.studentId}','${c.studentId}|${c.fullName}|${c.dob}|${c.className}|${c.department}','${c.defaultPin||'123456'}')\">Nạp</button> <button class='badge' style='cursor:pointer;border:none;background:#dc2626;padding:5px 10px;font-size:11px;margin-left:4px;' onclick=\"deleteCard('${c.studentId}')\">Xóa</button></td>`;"
+                + "    const isRevoked=(c.cardStatus==='REVOKED');"
+                + "    const revBtn=(canMutate&&!isRevoked)?`<button class='badge' style='cursor:pointer;border:none;background:#dc2626;padding:5px 10px;font-size:11px;margin-left:4px;' onclick='deleteCardByIndex(${idx})'>Thu hồi</button>`:'';"
+                + "    tr.innerHTML=`<td><b>${escHtml(c.studentId)}</b></td><td><span class='code-pill'>${escHtml(c.cardSerial||'-')}</span></td><td>${escHtml(c.fullName)}</td><td>${escHtml(c.dob)}</td><td>${escHtml(c.className)}</td><td>${escHtml(c.department)}</td><td><b>${(c.walletBalance??0).toLocaleString('vi-VN')} đ</b></td><td>${c.trainingScore}</td><td>${c.attendanceCount}</td><td>${statusPillHtml(c)}</td><td style='white-space:nowrap;'><button class='badge' style='cursor:pointer;border:none;padding:5px 10px;font-size:11px;' onclick='activateCardByIndex(${idx})'>Nạp</button> ${revBtn}</td>`;"
                 + "    tb.appendChild(tr);"
                 + "  });"
                 + "}"
                 + "async function activateCard(id,info,pin){"
                 + "  document.getElementById('logBox').textContent='Đang kích hoạt nạp thẻ '+id+' vào đầu đọc ảo/điện thoại...';"
-                + "  const r=await fetch('/api/activate-card',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({studentId:id,studentInfo:info,pin:pin})});"
+                + "  const r=await authFetch('/api/activate-card',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({studentId:id,studentInfo:info,pin:pin})});"
+                + "  if(!r.ok){const d=await r.json();document.getElementById('logBox').textContent='✗ '+(d.message||'Không có quyền nạp thẻ');return;}"
                 + "  const d=await r.json();"
                 + "  document.getElementById('logBox').textContent='✓ ĐÃ NẠP THẺ VÀO ĐẦU ĐỌC: '+id+'\\nĐiện thoại có thể quét thẻ và đăng nhập vào sinh viên này ngay lập tức!';"
                 + "  refreshDb();"
+                + "  refreshLibraryKiosk();"
+                + "}"
+                + "async function refreshLibraryKiosk(){"
+                + "  if(!staffToken||!staffProfile)return;"
+                + "  if(!getAllowedTabs(staffProfile.role).includes('kiosk'))return;"
+                + "  try{"
+                + "    const r=await authFetch('/api/library/status');"
+                + "    if(!r.ok)return;"
+                + "    const d=await r.json();"
+                + "    const books=d.books||[];"
+                + "    const activeId=d.activeStudentId||'';"
+                + "    const myCount=books.filter(b=>b.borrowed&&b.studentId===activeId).length;"
+                + "    document.getElementById('tabBadgeKiosk').textContent=`${myCount}/5`;"
+                + "    const lockBadge=d.cardLocked?'<span class=\"pill-warn\">🔒 THẺ ĐANG KHÓA</span>':'<span class=\"pill-ok\">✅ Sẵn sàng</span>';"
+                + "    document.getElementById('kioskCardStatus').innerHTML=`Thẻ trên đầu đọc: <b style='color:#2563eb;'>${escHtml(activeId||'Chưa có thẻ')}</b> • Hạn mức: <b>${myCount}/5 cuốn</b> ${lockBadge}`;"
+                + "    document.getElementById('kioskReaderMeta').textContent=`Đầu đọc: ${d.reader||'-'} • Dữ liệu thẻ: ${d.activeStudentInfo||'-'}`;"
+                + "    const tb=document.getElementById('kioskBooksBody'); tb.innerHTML='';"
+                + "    books.forEach(b=>{"
+                + "      const hex='0x'+b.bookCode.toString(16).toUpperCase().padStart(4,'0');"
+                + "      const isMine=b.borrowed&&b.studentId===activeId;"
+                + "      let statusHtml='<span class=\"pill-ok\">Có sẵn</span>';"
+                + "      let actionHtml=`<button class='btn-primary' style='padding:6px 11px;font-size:12px;' onclick=\"kioskTransact('BORROW',${b.bookCode})\">Quẹt thẻ mượn</button>`;"
+                + "      if(isMine){"
+                + "        statusHtml='<span class=\"pill-ok\" style=\"background:#eff6ff;color:#1d4ed8;\">Đang mượn</span>';"
+                + "        actionHtml=`<button class='btn-soft' style='padding:6px 11px;font-size:12px;' onclick=\"kioskTransact('RETURN',${b.bookCode})\">Quẹt thẻ trả</button>`;"
+                + "      }else if(b.borrowed){"
+                + "        statusHtml=`<span class=\"pill-wait\">${escHtml(b.studentId||'SV khác')} đang mượn</span>`;"
+                + "        actionHtml=`<button class='btn-soft' disabled style='opacity:0.55;cursor:not-allowed;padding:6px 11px;font-size:12px;'>Đã mượn</button>`;"
+                + "      }"
+                + "      const rsaCell=(b.borrowed&&b.rsaSignatureHex)?(b.verifiedByServer?'<span class=\"pill-ok\">RSA-1024 ✓</span>':'<span class=\"pill-wait\">Đã ký chip</span>'):'-';"
+                + "      const tr=document.createElement('tr');"
+                + "      tr.innerHTML=`<td><span class='code-pill'>${hex}</span></td><td><b>${escHtml(b.bookTitle)}</b><div style='font-size:11.5px;color:#64748b;margin-top:2px;'>${escHtml(b.author)}</div></td><td>${statusHtml}</td><td>${rsaCell}</td><td style='white-space:nowrap;'>${actionHtml}</td>`;"
+                + "      tb.appendChild(tr);"
+                + "    });"
+                + "  }catch(e){}"
+                + "}"
+                + "async function kioskTransact(action,bookCode){"
+                + "  const pin=document.getElementById('kioskPinInput').value.trim();"
+                + "  const banner=document.getElementById('kioskResultBanner');"
+                + "  const logEl=document.getElementById('kioskApduLog');"
+                + "  logEl.textContent='Đang gửi chuỗi lệnh APDU qua đầu đọc tới SmartCampusApplet...';"
+                + "  try{"
+                + "    const r=await authFetch('/api/library/kiosk-transact',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({action,bookCode,pin})});"
+                + "    const d=await r.json();"
+                + "    banner.className='kiosk-banner '+(d.success?'ok':'err');"
+                + "    if(d.success){"
+                + "      const codes=(d.chipBorrowedCodes||[]).join(', ')||'Trống';"
+                + "      banner.textContent=`✓ ${d.message} | SW=${d.swHex} | EEPROM thẻ: ${d.chipBorrowedCount}/5 cuốn (${codes})`;"
+                + "    }else{"
+                + "      banner.textContent=`✗ ${d.message||'Giao dịch thất bại'}`;"
+                + "    }"
+                + "    const traceText=(d.apduTrace&&d.apduTrace.length)?d.apduTrace.join('\\n'):(d.message||'');"
+                + "    logEl.textContent=traceText;"
+                + "    refreshLibraryKiosk();"
+                + "    refreshDb();"
+                + "  }catch(err){"
+                + "    banner.className='kiosk-banner err';"
+                + "    banner.textContent='✗ Lỗi kết nối đầu đọc: '+err;"
+                + "  }"
                 + "}"
                 + "async function deleteCard(id){"
-                + "  if(!confirm('Bạn có chắc chắn muốn xóa thẻ '+id+' khỏi CSDL SQLite?'))return;"
-                + "  const r=await fetch('/api/cards?studentId='+encodeURIComponent(id),{method:'DELETE'});"
+                + "  const reason=prompt('Nhập lý do thu hồi thẻ '+id+' (VD: Mất thẻ, Hỏng chip, Thôi học):','Mất thẻ');"
+                + "  if(reason===null)return;"
+                + "  const r=await authFetch('/api/cards/revoke',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({studentId:id,reason:reason.trim()||'Thu hồi thẻ qua quản trị'})});"
                 + "  const d=await r.json();"
-                + "  alert('Đã xóa thẻ '+id+' khỏi CSDL SQLite!');"
+                + "  if(!r.ok||!d.revoked){alert(d.message||'Không thể thu hồi thẻ.');return;}"
+                + "  alert('Đã thu hồi thẻ '+id+' (dữ liệu học vụ & ví vẫn được bảo toàn)!');"
                 + "  refreshDb();"
                 + "}"
                 + "function uploadCustomScr(input){"
@@ -1049,18 +2484,96 @@ public class BridgeServer {
                 + "  const reader=new FileReader();"
                 + "  reader.onload=async(e)=>{"
                 + "    const text=e.target.result;"
-                + "    const r=await fetch('/api/load-scr',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({scriptContent:text})});"
+                + "    const r=await authFetch('/api/load-scr',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({scriptContent:text})});"
                 + "    const d=await r.json();"
+                + "    if(!r.ok){document.getElementById('logBox').textContent='✗ '+(d.message||'Không có quyền nạp .scr');return;}"
                 + "    document.getElementById('logBox').textContent='✓ ĐÃ NẠP FILE .SCR & CẬP NHẬT SQLITE:\\nSinh viên: '+d.activeStudentInfo+'\\n\\n'+d.logs.join('\\n');"
                 + "    refreshDb();"
                 + "  };"
                 + "  reader.readAsText(input.files[0],'UTF-8');"
                 + "}"
-                + "loadCourses(); refreshSessions(); refreshDb();"
+                + "function loadInitialStaffData(){"
+                + "  loadCourses(); refreshSessions(); refreshDb(); refreshLibraryKiosk();"
+                + "}"
+                + "async function initWebConsole(){"
+                + "  if(staffToken){"
+                + "    try{"
+                + "      const r=await fetch('/api/auth/me',{headers:{'Authorization':'Bearer '+staffToken}});"
+                + "      if(r.ok){staffProfile=await r.json();applyStaffUi();loadInitialStaffData();return;}"
+                + "    }catch(e){}"
+                + "    staffToken=''; staffProfile=null;"
+                + "    try{sessionStorage.removeItem('smartid_staff_token');}catch(e){}"
+                + "  }"
+                + "  applyStaffUi();"
+                + "}"
+                + "initWebConsole();"
                 + "setInterval(tickAttendanceCountdowns, 1000);"
                 + "setInterval(refreshSessions, 2000);"
                 + "setInterval(refreshDb, 3000);"
+                + "setInterval(refreshLibraryKiosk, 3000);"
                 + "</script></body></html>";
+    }
+
+    private static boolean handleCorsAndPreflight(HttpExchange exchange) throws IOException {
+        exchange.getResponseHeaders().set("Access-Control-Allow-Origin", "*");
+        exchange.getResponseHeaders().set("Access-Control-Allow-Headers", "Content-Type, Authorization");
+        exchange.getResponseHeaders().set("Access-Control-Allow-Methods", "GET, POST, PUT, DELETE, OPTIONS");
+        if ("OPTIONS".equalsIgnoreCase(exchange.getRequestMethod())) {
+            exchange.sendResponseHeaders(204, -1);
+            exchange.close();
+            return true;
+        }
+        return false;
+    }
+
+    private static String extractBearerToken(HttpExchange exchange) {
+        String auth = exchange.getRequestHeaders().getFirst("Authorization");
+        if (auth == null) return null;
+        String trimmed = auth.trim();
+        if (trimmed.regionMatches(true, 0, "Bearer ", 0, 7)) {
+            return trimmed.substring(7).trim();
+        }
+        return null;
+    }
+
+    private static boolean hasValidAdminSession(HttpExchange exchange) {
+        long now = System.currentTimeMillis();
+        activeAdminSessions.entrySet().removeIf(e -> now > e.getValue().expiresAtMs);
+        String token = extractBearerToken(exchange);
+        if (token == null || token.isEmpty()) return false;
+        AdminSession session = activeAdminSessions.get(token);
+        return session != null && now <= session.expiresAtMs;
+    }
+
+    private static AdminSession requireRoles(HttpExchange exchange, String... allowedRoles) throws IOException {
+        long now = System.currentTimeMillis();
+        activeAdminSessions.entrySet().removeIf(e -> now > e.getValue().expiresAtMs);
+        String token = extractBearerToken(exchange);
+        if (token == null || token.isEmpty()) {
+            sendJson(exchange, 401, "{\"status\":\"error\",\"errorCode\":\"UNAUTHORIZED\",\"message\":\"Yêu cầu đăng nhập quản trị viên.\"}");
+            return null;
+        }
+        AdminSession session = activeAdminSessions.get(token);
+        if (session == null || now > session.expiresAtMs) {
+            if (session != null) activeAdminSessions.remove(token);
+            sendJson(exchange, 401, "{\"status\":\"error\",\"errorCode\":\"SESSION_EXPIRED\",\"message\":\"Phiên làm việc đã hết hạn. Vui lòng đăng nhập lại.\"}");
+            return null;
+        }
+        session.expiresAtMs = now + ADMIN_SESSION_TTL_MS;
+        if (allowedRoles != null && allowedRoles.length > 0) {
+            boolean allowed = false;
+            for (String role : allowedRoles) {
+                if (role.equalsIgnoreCase(session.role)) {
+                    allowed = true;
+                    break;
+                }
+            }
+            if (!allowed) {
+                sendJson(exchange, 403, "{\"status\":\"error\",\"errorCode\":\"FORBIDDEN\",\"message\":\"Tài khoản (" + escapeJson(session.role) + ") không có quyền thực hiện thao tác này.\"}");
+                return null;
+            }
+        }
+        return session;
     }
 
     private static String readBody(HttpExchange exchange) throws IOException {
@@ -1073,6 +2586,8 @@ public class BridgeServer {
         byte[] bytes = json.getBytes(StandardCharsets.UTF_8);
         exchange.getResponseHeaders().set("Content-Type", "application/json; charset=utf-8");
         exchange.getResponseHeaders().set("Access-Control-Allow-Origin", "*");
+        exchange.getResponseHeaders().set("Access-Control-Allow-Headers", "Content-Type, Authorization");
+        exchange.getResponseHeaders().set("Access-Control-Allow-Methods", "GET, POST, PUT, DELETE, OPTIONS");
         exchange.sendResponseHeaders(status, bytes.length);
         try (OutputStream os = exchange.getResponseBody()) {
             os.write(bytes);
@@ -1106,7 +2621,14 @@ public class BridgeServer {
                 if (next == 'n') sb.append('\n');
                 else if (next == 'r') sb.append('\r');
                 else if (next == 't') sb.append('\t');
-                else sb.append(next);
+                else if (next == 'u' && i + 4 < json.length()) {
+                    try {
+                        sb.append((char) Integer.parseInt(json.substring(i + 1, i + 5), 16));
+                        i += 4;
+                    } catch (NumberFormatException ignored) {
+                        sb.append('u');
+                    }
+                } else sb.append(next);
             } else if (c == '"') {
                 break;
             } else {
@@ -1261,9 +2783,13 @@ public class BridgeServer {
         for (String part : query.split("&")) {
             int eq = part.indexOf('=');
             if (eq > 0) {
-                String k = java.net.URLDecoder.decode(part.substring(0, eq), StandardCharsets.UTF_8);
-                if (key.equals(k)) {
-                    return java.net.URLDecoder.decode(part.substring(eq + 1), StandardCharsets.UTF_8).trim();
+                try {
+                    String k = java.net.URLDecoder.decode(part.substring(0, eq), StandardCharsets.UTF_8);
+                    if (key.equals(k)) {
+                        return java.net.URLDecoder.decode(part.substring(eq + 1), StandardCharsets.UTF_8).trim();
+                    }
+                } catch (IllegalArgumentException ignored) {
+                    return "";
                 }
             }
         }
@@ -1286,6 +2812,47 @@ public class BridgeServer {
         } catch (Exception e) {
             return fallback;
         }
+    }
+
+    private static int extractSw(byte[] resp) {
+        if (resp == null || resp.length < 2) return 0x6F00;
+        return ((resp[resp.length - 2] & 0xFF) << 8) | (resp[resp.length - 1] & 0xFF);
+    }
+
+    private static String formatApduTraceLine(String label, byte[] cmd, byte[] resp) {
+        int sw = extractSw(resp);
+        byte[] data = (resp != null && resp.length >= 2)
+                ? Arrays.copyOf(resp, resp.length - 2)
+                : new byte[0];
+        String dataHex = bytesToHex(data);
+        if (dataHex.length() > 64) {
+            dataHex = dataHex.substring(0, 64) + "...(" + data.length + "B)";
+        }
+        return String.format("[%s] >> %s | << %s (SW=%04X)",
+                label, bytesToHex(cmd), dataHex.isEmpty() ? "<empty>" : dataHex, sw);
+    }
+
+    private static String buildKioskErrorJson(String action, DatabaseManager.BookRecord book,
+                                              String studentId, String swHex,
+                                              String message, List<String> apduTrace) {
+        StringBuilder traceJson = new StringBuilder("[");
+        for (int i = 0; i < apduTrace.size(); i++) {
+            if (i > 0) traceJson.append(",");
+            traceJson.append("\"").append(escapeJson(apduTrace.get(i))).append("\"");
+        }
+        traceJson.append("]");
+        return "{"
+                + "\"success\":false,"
+                + "\"action\":\"" + escapeJson(action) + "\","
+                + "\"bookCode\":" + book.bookCode + ","
+                + "\"bookTitle\":\"" + escapeJson(book.bookTitle) + "\","
+                + "\"studentId\":\"" + escapeJson(studentId) + "\","
+                + "\"reader\":\"" + escapeJson(activeReaderName) + "\","
+                + "\"swHex\":\"" + escapeJson(swHex) + "\","
+                + "\"rsaVerified\":false,"
+                + "\"apduTrace\":" + traceJson + ","
+                + "\"message\":\"" + escapeJson(message) + "\""
+                + "}";
     }
 
     private static byte[] buildCanonicalAttendancePayload(int sessionId, int tsInt, int timeSlotInt) {
@@ -1312,7 +2879,8 @@ public class BridgeServer {
     }
 
     private static void syncVirtualCardPublicKeyToDb(boolean forceOverwrite) {
-        if (!dbInitialized || virtualCard == null || virtualCard.rsaKeyPair == null) return;
+        if (!dbInitialized || virtualCard == null || virtualCard.rsaKeyPair == null
+                || virtualCard.ephemeralIssuance) return;
         String sid = virtualCard.activeCardId;
         if (sid == null || sid.trim().isEmpty()) return;
         try {
@@ -1338,7 +2906,8 @@ public class BridgeServer {
     }
 
     private static void syncVirtualWalletPublicKeyToDb(boolean forceOverwrite) {
-        if (!dbInitialized || virtualCard == null || virtualCard.walletRsaKeyPair == null) return;
+        if (!dbInitialized || virtualCard == null || virtualCard.walletRsaKeyPair == null
+                || virtualCard.ephemeralIssuance) return;
         String sid = virtualCard.activeCardId;
         if (sid == null || sid.trim().isEmpty()) return;
         try {
@@ -1381,6 +2950,51 @@ public class BridgeServer {
         }
     }
 
+    private static boolean verifyIdentityQrSignature(String studentId, byte[] payload, byte[] sigBytes) {
+        if (studentId == null || payload == null || sigBytes == null || sigBytes.length != 128) {
+            return false;
+        }
+        try {
+            DatabaseManager.CardPublicKeyRecord dbKey = DatabaseManager.getCardPublicKey(studentId);
+            if (dbKey != null && dbKey.modulusHex != null) {
+                String cleanMod = dbKey.modulusHex.replaceAll("[^0-9A-Fa-f]", "");
+                if (!dbKey.modulusHex.contains("...") && cleanMod.length() >= 256
+                        && dbKey.exponentHex != null && !dbKey.exponentHex.trim().isEmpty()) {
+                    return verifyWithHexKey(dbKey.modulusHex, dbKey.exponentHex, payload, sigBytes);
+                }
+            }
+        } catch (Exception ignored) {
+            return false;
+        }
+        if (pcscChannel != null) {
+            synchronized (BridgeServer.class) {
+                try {
+                    pcscChannel.transmit(new CommandAPDU(hexToBytes("00A404000AA00000006203010C060100")));
+                    ResponseAPDU modResp = pcscChannel.transmit(new CommandAPDU(new byte[]{(byte) 0x80, 0x13, 0x01, 0x00, 0x00}));
+                    ResponseAPDU expResp = pcscChannel.transmit(new CommandAPDU(new byte[]{(byte) 0x80, 0x13, 0x02, 0x00, 0x00}));
+                    if (modResp.getSW() == 0x9000 && expResp.getSW() == 0x9000) {
+                        String modHex = bytesToHex(modResp.getData());
+                        String expHex = bytesToHex(expResp.getData());
+                        return verifyWithHexKey(modHex, expHex, payload, sigBytes);
+                    }
+                } catch (Exception ignored) {
+                }
+            }
+            return false;
+        }
+        if (virtualCard != null && virtualCard.rsaKeyPair != null
+                && studentId.equalsIgnoreCase(virtualCard.activeCardId)) {
+            try {
+                Signature verifier = Signature.getInstance("SHA1withRSA");
+                verifier.initVerify(virtualCard.rsaKeyPair.getPublic());
+                verifier.update(payload);
+                return verifier.verify(sigBytes);
+            } catch (Exception ignored) {
+            }
+        }
+        return false;
+    }
+
     private static boolean verifyAttendanceSignatureOnServer(String studentId, byte[] canonicalPayload, String sigHex) {
         if (sigHex == null || canonicalPayload == null) return false;
         String cleanSig = sigHex.replaceAll("[^0-9A-Fa-f]", "");
@@ -1397,18 +3011,21 @@ public class BridgeServer {
         }
 
         if (pcscChannel != null) {
-            try {
-                ResponseAPDU modResp = pcscChannel.transmit(new CommandAPDU(new byte[]{(byte) 0x80, 0x13, 0x01, 0x00, 0x00}));
-                ResponseAPDU expResp = pcscChannel.transmit(new CommandAPDU(new byte[]{(byte) 0x80, 0x13, 0x02, 0x00, 0x00}));
-                if (modResp.getSW() == 0x9000 && expResp.getSW() == 0x9000) {
-                    String modHex = bytesToHex(modResp.getData());
-                    String expHex = bytesToHex(expResp.getData());
-                    if (verifyWithHexKey(modHex, expHex, canonicalPayload, sigBytes)) {
-                        DatabaseManager.updateCardPublicKey(studentId, modHex, expHex);
-                        return true;
+            synchronized (BridgeServer.class) {
+                try {
+                    pcscChannel.transmit(new CommandAPDU(hexToBytes("00A404000AA00000006203010C060100")));
+                    ResponseAPDU modResp = pcscChannel.transmit(new CommandAPDU(new byte[]{(byte) 0x80, 0x13, 0x01, 0x00, 0x00}));
+                    ResponseAPDU expResp = pcscChannel.transmit(new CommandAPDU(new byte[]{(byte) 0x80, 0x13, 0x02, 0x00, 0x00}));
+                    if (modResp.getSW() == 0x9000 && expResp.getSW() == 0x9000) {
+                        String modHex = bytesToHex(modResp.getData());
+                        String expHex = bytesToHex(expResp.getData());
+                        if (verifyWithHexKey(modHex, expHex, canonicalPayload, sigBytes)) {
+                            DatabaseManager.updateCardPublicKey(studentId, modHex, expHex);
+                            return true;
+                        }
                     }
+                } catch (Exception ignored) {
                 }
-            } catch (Exception ignored) {
             }
         }
 
@@ -1592,6 +3209,12 @@ public class BridgeServer {
                     "Sinh viên " + studentId + " chưa đăng ký học phần " + session.courseCode + ".");
         }
 
+        String cardStatus = DatabaseManager.getCardStatus(studentId);
+        if ("REVOKED".equals(cardStatus) || "EXPIRED".equals(cardStatus)) {
+            return AttendancePrecheckResult.fail(403, "CARD_REVOKED",
+                    "Thẻ sinh viên đã bị thu hồi hoặc hết hạn, không thể điểm danh.");
+        }
+
         long resolvedSlot = 0L;
         int rot = Math.max(10, session.rotationSeconds);
         long currentSlot = nowSec / rot;
@@ -1652,12 +3275,14 @@ public class BridgeServer {
         boolean walletAppletSelected = false;
 
         // Applet 1: SmartCampusApplet state
-        String activeCardId = "CT070315";
-        String activeInfoUtf8 = "CT070315|Vũ Ngọc Hải|15/08/2003|CT7C|An toàn Thông tin";
+        String activeCardId = "CT070318";
+        String activeInfoUtf8 = "CT070318|Vũ Ngọc Hải|15/08/2003|CT7C|Công nghệ thông tin";
         String currentPin = "123456";
         final String adminPuk = "88888888";
         int pinTriesRemaining = 3;
+        int pukTriesRemaining = 5;
         boolean pinValidated = false;
+        boolean adminSessionValidated = false;
         boolean adminLocked = false;
 
         byte[] encryptedInfo = new byte[0];
@@ -1665,6 +3290,7 @@ public class BridgeServer {
         byte[] avatarBuffer = new byte[8192];
         int avatarLength = 0;
         boolean avatarDirty = false;
+        boolean ephemeralIssuance = false;
 
         short trainingScore = 88;
         short attendanceCount = 12;
@@ -1677,11 +3303,22 @@ public class BridgeServer {
         byte logCount = 0;
 
         KeyPair rsaKeyPair;
+        final Map<String, KeyPair> perCardRsaKeyPairs = new java.util.concurrent.ConcurrentHashMap<>();
+        final Map<String, String> perCardPins = new java.util.concurrent.ConcurrentHashMap<>();
+        final Map<String, Integer> perCardPinTries = new java.util.concurrent.ConcurrentHashMap<>();
+        final Map<String, Boolean> perCardAdminLocked = new java.util.concurrent.ConcurrentHashMap<>();
+        final Map<String, Integer> perCardPukTries = new java.util.concurrent.ConcurrentHashMap<>();
+        final Map<String, String> perCardWalletPins = new java.util.concurrent.ConcurrentHashMap<>();
+        final Map<String, Integer> perCardWalletPinTries = new java.util.concurrent.ConcurrentHashMap<>();
+        final Map<String, Boolean> perCardWalletAdminLocked = new java.util.concurrent.ConcurrentHashMap<>();
+        final Map<String, Integer> perCardWalletPukTries = new java.util.concurrent.ConcurrentHashMap<>();
 
         // Applet 2: BankWalletApplet state (isolated by Applet Firewall)
         String walletPin = "123456";
         int walletPinTries = 3;
+        int walletPukTries = 5;
         boolean walletPinValidated = false;
+        boolean walletAdminSessionValidated = false;
         boolean walletAdminLocked = false;
         int walletBalance = 500000;
         final byte[] walletLogs = new byte[70];
@@ -1695,7 +3332,7 @@ public class BridgeServer {
                 kpg.initialize(1024);
                 rsaKeyPair = kpg.generateKeyPair();
                 walletRsaKeyPair = kpg.generateKeyPair();
-                loadSnapshot("CT070315", "CT070315|Vũ Ngọc Hải|15/08/2003|CT7C|An toàn Thông tin", "123456");
+                loadSnapshot("CT070318", "CT070318|Vũ Ngọc Hải|15/08/2003|CT7C|Công nghệ thông tin", "123456");
             } catch (Exception ignored) {
             }
         }
@@ -1705,33 +3342,200 @@ public class BridgeServer {
             return new SecretKeySpec(Arrays.copyOf(sha1, 16), "AES");
         }
 
-        void loadSnapshot(String cardId, String infoUtf8, String pin) {
-            boolean sameCard = cardId != null && cardId.equalsIgnoreCase(this.activeCardId);
-            if (!sameCard) {
+        void resetCardRuntimeStateForReissue(String studentId) {
+            if (studentId == null || studentId.trim().isEmpty()) return;
+            String key = studentId.trim().toUpperCase(Locale.ROOT);
+            perCardPins.put(key, "123456");
+            perCardWalletPins.put(key, "123456");
+            perCardPinTries.put(key, 3);
+            perCardWalletPinTries.put(key, 3);
+            perCardAdminLocked.put(key, false);
+            perCardWalletAdminLocked.put(key, false);
+            perCardPukTries.put(key, 5);
+            perCardWalletPukTries.put(key, 5);
+            if (studentId.equalsIgnoreCase(activeCardId)) {
+                this.ephemeralIssuance = false;
+                this.adminLocked = false;
+                this.walletAdminLocked = false;
+                this.pinValidated = false;
+                this.walletPinValidated = false;
+                this.adminSessionValidated = false;
+                this.walletAdminSessionValidated = false;
+                this.currentPin = "123456";
+                this.walletPin = "123456";
+                this.pinTriesRemaining = 3;
+                this.walletPinTries = 3;
+                this.pukTriesRemaining = 5;
+                this.walletPukTries = 5;
                 persistAvatarIfNeeded();
             }
-            this.activeCardId = cardId;
-            this.activeInfoUtf8 = infoUtf8;
-            this.currentPin = pin;
-            this.pinTriesRemaining = 3;
-            this.pinValidated = true;
-            this.adminLocked = false;
-            this.walletPin = (pin != null && !pin.isEmpty()) ? pin : "123456";
-            this.walletPinTries = 3;
+        }
+
+        void syncCardLockStateFromServer(String studentId, boolean locked, boolean includeWallet) {
+            if (studentId == null || studentId.trim().isEmpty()) return;
+            String key = studentId.trim().toUpperCase(Locale.ROOT);
+            perCardAdminLocked.put(key, locked);
+            perCardPinTries.put(key, locked ? 0 : 3);
+            if (!locked) {
+                perCardPins.put(key, "123456");
+            }
+            if (includeWallet) {
+                perCardWalletAdminLocked.put(key, locked);
+                perCardWalletPinTries.put(key, locked ? 0 : 3);
+                if (!locked) {
+                    perCardWalletPins.put(key, "123456");
+                }
+            }
+            if (studentId.equalsIgnoreCase(activeCardId)) {
+                this.adminLocked = locked;
+                this.pinValidated = false;
+                this.adminSessionValidated = false;
+                this.pinTriesRemaining = locked ? 0 : 3;
+                if (!locked) {
+                    this.currentPin = "123456";
+                }
+                if (includeWallet) {
+                    this.walletAdminLocked = locked;
+                    this.walletPinValidated = false;
+                    this.walletAdminSessionValidated = false;
+                    this.walletPinTries = locked ? 0 : 3;
+                    if (!locked) {
+                        this.walletPin = "123456";
+                    }
+                }
+                saveCurrentCardRuntimeState();
+            }
+        }
+
+        private void saveCurrentCardRuntimeState() {
+            if (ephemeralIssuance || activeCardId == null || activeCardId.trim().isEmpty()) {
+                return;
+            }
+            String key = activeCardId.trim().toUpperCase(Locale.ROOT);
+            perCardPins.put(key, currentPin != null ? currentPin : "123456");
+            perCardPinTries.put(key, pinTriesRemaining);
+            perCardAdminLocked.put(key, adminLocked);
+            perCardPukTries.put(key, pukTriesRemaining);
+            perCardWalletPins.put(key, walletPin != null ? walletPin : "123456");
+            perCardWalletPinTries.put(key, walletPinTries);
+            perCardWalletAdminLocked.put(key, walletAdminLocked);
+            perCardWalletPukTries.put(key, walletPukTries);
+        }
+
+        void loadSnapshot(String cardId, String infoUtf8, String pin) {
+            boolean sameCard = cardId != null && cardId.equalsIgnoreCase(this.activeCardId);
+            boolean wasEphemeral = this.ephemeralIssuance;
+            if (!sameCard && !wasEphemeral) {
+                persistAvatarIfNeeded();
+                saveCurrentCardRuntimeState();
+            }
+            this.ephemeralIssuance = false;
+            this.adminSessionValidated = false;
+            this.walletAdminSessionValidated = false;
+            this.pinValidated = false;
             this.walletPinValidated = false;
-            this.walletAdminLocked = false;
+            this.activeCardId = cardId;
+            String key = cardId != null ? cardId.trim().toUpperCase(Locale.ROOT) : "";
+            if (!key.isEmpty()) {
+                KeyPair cachedKp = perCardRsaKeyPairs.computeIfAbsent(key, k -> {
+                    try {
+                        KeyPairGenerator kpg = KeyPairGenerator.getInstance("RSA");
+                        kpg.initialize(1024);
+                        return kpg.generateKeyPair();
+                    } catch (Exception e) {
+                        return rsaKeyPair;
+                    }
+                });
+                if (cachedKp != null) this.rsaKeyPair = cachedKp;
+            }
+            this.activeInfoUtf8 = infoUtf8;
+            boolean explicitPin = pin != null && !pin.trim().isEmpty();
+            boolean lockedInDb = (dbInitialized && DatabaseManager.isCardLocked(cardId))
+                    || (dbInitialized && "EXPIRED".equalsIgnoreCase(DatabaseManager.getCardStatus(cardId)));
+            if (sameCard && !wasEphemeral && !explicitPin) {
+                if (lockedInDb) {
+                    this.adminLocked = true;
+                    this.pinTriesRemaining = 0;
+                }
+            } else {
+                String resolvedPin = explicitPin ? pin.trim()
+                        : (perCardPins.containsKey(key) ? perCardPins.get(key)
+                                : (dbInitialized ? DatabaseManager.getCardDefaultPin(cardId) : "123456"));
+                this.currentPin = resolvedPin;
+                this.pukTriesRemaining = perCardPukTries.getOrDefault(key, 5);
+                this.adminLocked = dbInitialized ? lockedInDb : perCardAdminLocked.getOrDefault(key, false);
+                this.pinTriesRemaining = this.adminLocked ? 0 : perCardPinTries.getOrDefault(key, 3);
+                this.walletPin = explicitPin ? pin.trim()
+                        : perCardWalletPins.getOrDefault(key, resolvedPin);
+                this.walletPukTries = perCardWalletPukTries.getOrDefault(key, 5);
+                this.walletAdminLocked = lockedInDb || perCardWalletAdminLocked.getOrDefault(key, false);
+                this.walletPinTries = this.walletAdminLocked ? 0 : perCardWalletPinTries.getOrDefault(key, 3);
+                saveCurrentCardRuntimeState();
+            }
             encryptAndStoreInfo(infoUtf8.getBytes(StandardCharsets.UTF_8));
             if (!sameCard || this.avatarLength == 0) {
                 reloadAvatarFromDatabase();
             }
             reloadWalletBalanceFromDatabase();
+            reloadBorrowedBooksFromDatabase();
+            reloadAcademicStatusFromDatabase();
             syncVirtualCardPublicKeyToDb(false);
             syncVirtualWalletPublicKeyToDb(false);
         }
 
+        void reloadAcademicStatusFromDatabase() {
+            if (!dbInitialized || activeCardId == null || activeCardId.trim().isEmpty()) {
+                return;
+            }
+            int[] flags = DatabaseManager.getCardAcademicFlags(activeCardId);
+            if (flags != null && flags.length >= 3) {
+                this.trainingScore = (short) Math.max(0, Math.min(100, flags[0]));
+                this.attendanceCount = (short) Math.max(0, flags[1]);
+                this.labAccess = (byte) (flags[2] != 0 ? 1 : 0);
+            }
+        }
+
+        void loadBlankForIssuance(String cardId, String infoUtf8, String pin, boolean preserveExistingAssets) {
+            boolean sameCard = cardId != null && cardId.equalsIgnoreCase(this.activeCardId);
+            if (!sameCard && !this.ephemeralIssuance) {
+                persistAvatarIfNeeded();
+                saveCurrentCardRuntimeState();
+            }
+            this.ephemeralIssuance = true;
+            this.walletAppletSelected = false;
+            this.activeCardId = cardId;
+            this.activeInfoUtf8 = infoUtf8;
+            this.currentPin = (pin != null && !pin.isEmpty()) ? pin : "123456";
+            this.walletPin = this.currentPin;
+            this.adminLocked = false;
+            this.walletAdminLocked = false;
+            this.pinTriesRemaining = 3;
+            this.walletPinTries = 3;
+            this.pukTriesRemaining = 5;
+            this.walletPukTries = 5;
+            this.pinValidated = false;
+            this.adminSessionValidated = false;
+            this.walletPinValidated = false;
+            this.walletAdminSessionValidated = false;
+            this.avatarDirty = false;
+            encryptAndStoreInfo(infoUtf8.getBytes(StandardCharsets.UTF_8));
+            if (preserveExistingAssets) {
+                if (!sameCard || this.avatarLength == 0) {
+                    reloadAvatarFromDatabase();
+                }
+                reloadWalletBalanceFromDatabase();
+                reloadBorrowedBooksFromDatabase();
+            } else {
+                this.avatarLength = 0;
+                this.walletBalance = 0;
+                Arrays.fill(this.borrowedBooks, (short) 0);
+                this.borrowedCount = 0;
+            }
+        }
+
         void reloadWalletBalanceFromDatabase() {
-            if (activeCardId == null || activeCardId.trim().isEmpty()) {
-                this.walletBalance = 500000;
+            if (!dbInitialized || activeCardId == null || activeCardId.trim().isEmpty()) {
+                this.walletBalance = 0;
                 return;
             }
             try {
@@ -1740,8 +3544,24 @@ public class BridgeServer {
             }
         }
 
+        void reloadBorrowedBooksFromDatabase() {
+            Arrays.fill(this.borrowedBooks, (short) 0);
+            this.borrowedCount = 0;
+            if (!dbInitialized || activeCardId == null || activeCardId.trim().isEmpty()) {
+                return;
+            }
+            try {
+                List<Integer> codes = DatabaseManager.getBorrowedBookCodesForStudent(activeCardId);
+                for (int i = 0; i < codes.size() && i < 5; i++) {
+                    this.borrowedBooks[i] = (short) (codes.get(i) & 0xFFFF);
+                    this.borrowedCount++;
+                }
+            } catch (Exception ignored) {
+            }
+        }
+
         void persistAvatarIfNeeded() {
-            if (!avatarDirty || activeCardId == null || activeCardId.trim().isEmpty() || avatarLength <= 0) {
+            if (ephemeralIssuance || !avatarDirty || activeCardId == null || activeCardId.trim().isEmpty() || avatarLength <= 0) {
                 return;
             }
             try {
@@ -1781,10 +3601,11 @@ public class BridgeServer {
          */
         void applyLockState(boolean locked) {
             this.adminLocked = locked;
-            this.pinValidated = !locked;
+            this.pinValidated = false;
             if (locked) {
                 this.pinTriesRemaining = 0;
             }
+            saveCurrentCardRuntimeState();
         }
 
         private void encryptAndStoreInfo(byte[] plain) {
@@ -1826,9 +3647,11 @@ public class BridgeServer {
 
             if (cla == 0x00 && ins == 0xA4) {
                 String aidHex = bytesToHex(cdata);
-                // Switching active applet resets PIN validation flags (Java Card deselect())
+                // Switching active applet resets PIN & Admin validation flags (Java Card CLEAR_ON_DESELECT)
                 pinValidated = false;
+                adminSessionValidated = false;
                 walletPinValidated = false;
+                walletAdminSessionValidated = false;
                 if (WALLET_AID_HEX.equalsIgnoreCase(aidHex)) {
                     walletAppletSelected = true;
                     return withSw(new byte[]{
@@ -1864,38 +3687,71 @@ public class BridgeServer {
                     if (walletPin.equals(inputPin)) {
                         walletPinTries = 3;
                         walletPinValidated = true;
+                        saveCurrentCardRuntimeState();
                         return swOnly(0x9000);
                     } else {
                         walletPinTries--;
                         walletPinValidated = false;
+                        if (walletPinTries == 0) {
+                            walletAdminLocked = true;
+                        }
+                        saveCurrentCardRuntimeState();
                         return swOnly(walletPinTries == 0 ? 0x6983 : (0x63C0 | walletPinTries));
                     }
                 }
                 case 0x11: {
                     if (!walletPinValidated || walletAdminLocked) return swOnly(0x6982);
+                    if (cdata.length < 2) return swOnly(0x6700);
                     int oldLen = cdata[0] & 0xFF;
+                    if (1 + oldLen >= cdata.length) return swOnly(0x6700);
+                    int newLen = cdata[1 + oldLen] & 0xFF;
+                    if (2 + oldLen + newLen > cdata.length || newLen < 4 || newLen > 8) return swOnly(0x6700);
                     String oldPin = new String(cdata, 1, oldLen, StandardCharsets.UTF_8);
                     if (!walletPin.equals(oldPin)) {
+                        walletPinValidated = false;
                         walletPinTries = Math.max(0, walletPinTries - 1);
+                        if (walletPinTries == 0) {
+                            walletAdminLocked = true;
+                        }
+                        saveCurrentCardRuntimeState();
                         return swOnly(walletPinTries == 0 ? 0x6983 : (0x63C0 | walletPinTries));
                     }
-                    int newLen = cdata[1 + oldLen] & 0xFF;
                     walletPin = new String(cdata, 2 + oldLen, newLen, StandardCharsets.UTF_8);
+                    saveCurrentCardRuntimeState();
                     return swOnly(0x9000);
                 }
                 case 0x12: {
+                    if (p1 != 0x00 && p1 != 0x01) {
+                        return swOnly(0x6A86);
+                    }
+                    if (walletPukTries <= 0) {
+                        walletAdminSessionValidated = false;
+                        return swOnly(0x6984);
+                    }
                     String puk = new String(cdata, StandardCharsets.UTF_8);
-                    if (!adminPuk.equals(puk)) return swOnly(0x6300);
+                    if (puk.length() != 8 || !adminPuk.equals(puk)) {
+                        walletAdminSessionValidated = false;
+                        walletPukTries = Math.max(0, walletPukTries - 1);
+                        saveCurrentCardRuntimeState();
+                        return swOnly(walletPukTries == 0 ? 0x6984 : (0x63C0 | walletPukTries));
+                    }
+                    walletPukTries = 5;
+                    walletAdminSessionValidated = false;
                     if (p1 == 0x01) {
                         walletAdminLocked = true;
                         walletPinTries = 0;
                         walletPinValidated = false;
                     } else {
+                        String curStatus = DatabaseManager.getCardStatus(activeCardId);
+                        if ("REVOKED".equals(curStatus)) {
+                            return swOnly(0x6985);
+                        }
                         walletAdminLocked = false;
                         walletPinTries = 3;
                         walletPin = "123456";
                         walletPinValidated = false;
                     }
+                    saveCurrentCardRuntimeState();
                     return swOnly(0x9000);
                 }
                 case 0x13: {
@@ -1949,25 +3805,35 @@ public class BridgeServer {
                         if (currentPin.equals(inputPin)) {
                             pinTriesRemaining = 3;
                             pinValidated = true;
+                            saveCurrentCardRuntimeState();
                             return swOnly(0x9000);
                         } else {
                             pinTriesRemaining--;
                             pinValidated = false;
                             if (pinTriesRemaining == 0) {
+                                adminLocked = true;
                                 DatabaseManager.updateCardLockState(activeCardId, true);
                             }
+                            saveCurrentCardRuntimeState();
                             return swOnly(pinTriesRemaining == 0 ? 0x6983 : (0x63C0 | pinTriesRemaining));
                         }
                     }
                     case 0x11: {
                         if (!pinValidated || adminLocked) return swOnly(0x6982);
+                        if (cdata.length < 2) return swOnly(0x6700);
                         int oldLen = cdata[0] & 0xFF;
+                        if (1 + oldLen >= cdata.length) return swOnly(0x6700);
+                        int newLen = cdata[1 + oldLen] & 0xFF;
+                        if (2 + oldLen + newLen > cdata.length || newLen < 4 || newLen > 8) return swOnly(0x6700);
                         String oldPin = new String(cdata, 1, oldLen, StandardCharsets.UTF_8);
                         if (!currentPin.equals(oldPin)) {
+                            pinValidated = false;
                             pinTriesRemaining = Math.max(0, pinTriesRemaining - 1);
                             if (pinTriesRemaining == 0) {
+                                adminLocked = true;
                                 DatabaseManager.updateCardLockState(activeCardId, true);
                             }
+                            saveCurrentCardRuntimeState();
                             return swOnly(pinTriesRemaining == 0 ? 0x6983 : (0x63C0 | pinTriesRemaining));
                         }
                         byte[] plainSnapshot = null;
@@ -1977,8 +3843,8 @@ public class BridgeServer {
                                     new javax.crypto.spec.IvParameterSpec(new byte[16]));
                             plainSnapshot = Arrays.copyOf(decCipher.doFinal(encryptedInfo), plainInfoLen);
                         }
-                        int newLen = cdata[1 + oldLen] & 0xFF;
                         currentPin = new String(cdata, 2 + oldLen, newLen, StandardCharsets.UTF_8);
+                        saveCurrentCardRuntimeState();
                         if (plainSnapshot != null) {
                             encryptAndStoreInfo(plainSnapshot);
                             syncActiveCardInfoToDatabase();
@@ -1986,14 +3852,41 @@ public class BridgeServer {
                         return swOnly(0x9000);
                     }
                     case 0x12: {
+                        if (p1 != 0x00 && p1 != 0x01 && p1 != 0x02) {
+                            return swOnly(0x6A86);
+                        }
+                        if (pukTriesRemaining <= 0) {
+                            adminSessionValidated = false;
+                            return swOnly(0x6984);
+                        }
                         String puk = new String(cdata, StandardCharsets.UTF_8);
-                        if (!adminPuk.equals(puk)) return swOnly(0x6300);
+                        if (puk.length() != 8 || !adminPuk.equals(puk)) {
+                            adminSessionValidated = false;
+                            pukTriesRemaining = Math.max(0, pukTriesRemaining - 1);
+                            saveCurrentCardRuntimeState();
+                            return swOnly(pukTriesRemaining == 0 ? 0x6984 : (0x63C0 | pukTriesRemaining));
+                        }
+                        pukTriesRemaining = 5;
+                        if (p1 == 0x02) {
+                            String curStatus = DatabaseManager.getCardStatus(activeCardId);
+                            if ("REVOKED".equals(curStatus)) {
+                                return swOnly(0x6985);
+                            }
+                            adminSessionValidated = true;
+                            saveCurrentCardRuntimeState();
+                            return swOnly(0x9000);
+                        }
+                        adminSessionValidated = false;
                         if (p1 == 0x01) {
                             adminLocked = true;
                             pinTriesRemaining = 0;
                             pinValidated = false;
                             DatabaseManager.updateCardLockState(activeCardId, true);
                         } else {
+                            String curStatus = DatabaseManager.getCardStatus(activeCardId);
+                            if ("REVOKED".equals(curStatus)) {
+                                return swOnly(0x6985);
+                            }
                             byte[] plainSnapshot = null;
                             if (encryptedInfo != null && encryptedInfo.length > 0 && plainInfoLen > 0) {
                                 Cipher decCipher = Cipher.getInstance("AES/CBC/NoPadding");
@@ -2008,8 +3901,9 @@ public class BridgeServer {
                             if (plainSnapshot != null) {
                                 encryptAndStoreInfo(plainSnapshot);
                             }
-                            DatabaseManager.unblockCardByPuk(activeCardId);
+                            DatabaseManager.updateCardUnblockFromApdu(activeCardId);
                         }
+                        saveCurrentCardRuntimeState();
                         return swOnly(0x9000);
                     }
                     case 0x13: {
@@ -2017,6 +3911,9 @@ public class BridgeServer {
                             KeyPairGenerator kpg = KeyPairGenerator.getInstance("RSA");
                             kpg.initialize(1024);
                             rsaKeyPair = kpg.generateKeyPair();
+                            if (activeCardId != null && !activeCardId.trim().isEmpty()) {
+                                perCardRsaKeyPairs.put(activeCardId.trim().toUpperCase(Locale.ROOT), rsaKeyPair);
+                            }
                             syncVirtualCardPublicKeyToDb(true);
                         } else {
                             syncVirtualCardPublicKeyToDb(false);
@@ -2033,8 +3930,20 @@ public class BridgeServer {
                         sig.update(cdata);
                         return withSw(sig.sign(), 0x9000);
                     }
-                    case 0x20: {
+                    case 0x15: {
                         if (!pinValidated || adminLocked) return swOnly(0x6982);
+                        if (cdata.length != 128) return swOnly(0x6700);
+                        try {
+                            Cipher rsaDec = Cipher.getInstance("RSA/ECB/PKCS1Padding");
+                            rsaDec.init(Cipher.DECRYPT_MODE, rsaKeyPair.getPrivate());
+                            byte[] plain = rsaDec.doFinal(cdata);
+                            return withSw(plain, 0x9000);
+                        } catch (Exception e) {
+                            return swOnly(0x6984);
+                        }
+                    }
+                    case 0x20: {
+                        if (adminLocked || (!pinValidated && !adminSessionValidated)) return swOnly(0x6982);
                         encryptAndStoreInfo(cdata);
                         syncActiveCardInfoToDatabase();
                         tapEventId = System.currentTimeMillis();
@@ -2052,7 +3961,7 @@ public class BridgeServer {
                         return withSw(Arrays.copyOf(dec, plainInfoLen), 0x9000);
                     }
                     case 0x22: {
-                        if (!pinValidated || adminLocked) return swOnly(0x6982);
+                        if (adminLocked || (!pinValidated && !adminSessionValidated)) return swOnly(0x6982);
                         int offset = (p1 << 8) | p2;
                         if (offset + cdata.length <= avatarBuffer.length) {
                             System.arraycopy(cdata, 0, avatarBuffer, offset, cdata.length);
@@ -2098,6 +4007,45 @@ public class BridgeServer {
                     case 0x31:
                     case 0x32: {
                         if (!pinValidated || adminLocked) return swOnly(0x6982);
+                        if (cdata.length < 6) return swOnly(0x6700);
+
+                        if (ins == 0x31 && p1 == 0x01) {
+                            attendanceCount++;
+                            if (trainingScore < 100) trainingScore++;
+                            addLog((byte) 1, cdata);
+                        } else if (ins == 0x31 && p1 == 0x02) {
+                            if (borrowedCount >= 5) {
+                                return swOnly(0x6A84);
+                            }
+                            short bookCode = (short) (((cdata[0] & 0xFF) << 8) | (cdata[1] & 0xFF));
+                            for (int i = 0; i < borrowedCount; i++) {
+                                if (borrowedBooks[i] == bookCode) {
+                                    return swOnly(0x6985);
+                                }
+                            }
+                            borrowedBooks[borrowedCount++] = bookCode;
+                            addLog((byte) 2, cdata);
+                        } else if (ins == 0x32 && p1 == 0x01) {
+                            short bookCode = (short) (((cdata[0] & 0xFF) << 8) | (cdata[1] & 0xFF));
+                            int foundIdx = -1;
+                            for (int i = 0; i < borrowedCount; i++) {
+                                if (borrowedBooks[i] == bookCode) {
+                                    foundIdx = i;
+                                    break;
+                                }
+                            }
+                            if (foundIdx >= 0) {
+                                for (int i = foundIdx; i < borrowedCount - 1; i++) {
+                                    borrowedBooks[i] = borrowedBooks[i + 1];
+                                }
+                                borrowedBooks[borrowedCount - 1] = 0;
+                                borrowedCount--;
+                            }
+                            addLog((byte) 3, cdata);
+                        } else {
+                            return swOnly(0x6A86);
+                        }
+
                         Signature sig = Signature.getInstance("SHA1withRSA");
                         sig.initSign(rsaKeyPair.getPrivate());
                         sig.update(cdata);
@@ -2105,27 +4053,16 @@ public class BridgeServer {
                         String sigHex = bytesToHex(sigBytes);
 
                         if (ins == 0x31 && p1 == 0x01) {
-                            attendanceCount++;
-                            if (trainingScore < 100) trainingScore++;
-                            addLog((byte) 1, cdata);
                             DatabaseManager.recordApduTransaction(activeCardId, "APDU_ATTENDANCE", 0x0101,
                                     "Điểm danh bằng chữ ký RSA trên chip", sigHex);
-                        } else if (ins == 0x31 && p1 == 0x02 && borrowedCount < 5 && cdata.length >= 2) {
-                            short bookCode = (short) (((cdata[0] & 0xFF) << 8) | (cdata[1] & 0xFF));
-                            borrowedBooks[borrowedCount++] = bookCode;
-                            addLog((byte) 2, cdata);
-                            DatabaseManager.recordApduTransaction(activeCardId, "APDU_BORROW_BOOK", bookCode & 0xFFFF,
+                        } else if (ins == 0x31 && p1 == 0x02) {
+                            int bookCode = ((cdata[0] & 0xFF) << 8) | (cdata[1] & 0xFF);
+                            DatabaseManager.recordApduTransaction(activeCardId, "APDU_BORROW_BOOK", bookCode,
                                     "Mượn sách thư viện trên chip", sigHex);
-                        } else if (ins == 0x32 && p1 == 0x01 && borrowedCount > 0) {
-                            int bookCode = cdata.length >= 2 ? (((cdata[0] & 0xFF) << 8) | (cdata[1] & 0xFF)) : 0;
-                            borrowedCount--;
-                            addLog((byte) 3, cdata);
+                        } else if (ins == 0x32 && p1 == 0x01) {
+                            int bookCode = ((cdata[0] & 0xFF) << 8) | (cdata[1] & 0xFF);
                             DatabaseManager.recordApduTransaction(activeCardId, "APDU_RETURN_BOOK", bookCode,
                                     "Trả sách thư viện trên chip", sigHex);
-                        } else {
-                            addLog((byte) 4, cdata);
-                            DatabaseManager.recordApduTransaction(activeCardId, "APDU_LAB_ACCESS", 0x0401,
-                                    "Quẹt thẻ mở cửa phòng Lab ATTT", sigHex);
                         }
                         return withSw(sigBytes, 0x9000);
                     }
@@ -2148,6 +4085,10 @@ public class BridgeServer {
 
         private byte[] handleWalletMutation(boolean isCredit, byte[] cdata) throws Exception {
             if (!walletPinValidated || walletAdminLocked) return swOnly(0x6982);
+            String cardStatus = DatabaseManager.getCardStatus(activeCardId);
+            if ("REVOKED".equals(cardStatus) || "EXPIRED".equals(cardStatus)) {
+                return swOnly(0x6985);
+            }
             if (cdata.length < 8) return swOnly(0x6700);
             int amount = ((cdata[0] & 0xFF) << 24)
                     | ((cdata[1] & 0xFF) << 16)

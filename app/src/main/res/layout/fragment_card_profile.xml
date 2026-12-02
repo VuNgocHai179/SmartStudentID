@@ -79,8 +79,8 @@
                         android:id="@+id/cardAvatarContainer"
                         android:layout_width="74dp"
                         android:layout_height="90dp"
-                        android:clickable="true"
-                        android:focusable="true"
+                        android:clickable="false"
+                        android:focusable="false"
                         app:cardBackgroundColor="#1E40AF"
                         app:cardCornerRadius="14dp"
                         app:cardElevation="0dp"
@@ -91,7 +91,7 @@
                             android:id="@+id/ivStudentAvatar"
                             android:layout_width="match_parent"
                             android:layout_height="match_parent"
-                            android:contentDescription="Ảnh chân dung sinh viên (chạm để đổi ảnh)"
+                            android:contentDescription="Ảnh chân dung sinh viên"
                             android:scaleType="centerCrop" />
                     </com.google.android.material.card.MaterialCardView>
 
@@ -316,8 +316,8 @@
                         <ImageView
                             android:layout_width="16dp"
                             android:layout_height="16dp"
-                            android:contentDescription="Phòng Lab"
-                            android:src="@drawable/ic_lab"
+                            android:contentDescription="Trạng thái thẻ"
+                            android:src="@drawable/ic_shield"
                             app:tint="@color/amber_600" />
                     </LinearLayout>
 
@@ -326,7 +326,7 @@
                         android:layout_width="wrap_content"
                         android:layout_height="wrap_content"
                         android:layout_marginTop="8dp"
-                        android:text="Cho phép"
+                        android:text="Hoạt động"
                         android:textColor="@color/slate_900"
                         android:textSize="16sp"
                         android:textStyle="bold" />
@@ -337,7 +337,7 @@
                         android:layout_marginTop="2dp"
                         android:gravity="center"
                         android:maxLines="2"
-                        android:text="Phòng Lab ATTT"
+                        android:text="Trạng thái thẻ"
                         android:textColor="@color/slate_500"
                         android:textSize="10sp" />
                 </LinearLayout>
@@ -472,21 +472,23 @@
                     android:layout_width="match_parent"
                     android:layout_height="1dp"
                     android:layout_marginStart="50dp"
-                    android:background="@color/slate_100" />
+                    android:background="@color/slate_100"
+                    android:visibility="gone" />
 
                 <LinearLayout
                     android:id="@+id/btnChangeAvatarRow"
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
                     android:background="?attr/selectableItemBackground"
-                    android:clickable="true"
-                    android:focusable="true"
+                    android:clickable="false"
+                    android:focusable="false"
                     android:gravity="center_vertical"
                     android:orientation="horizontal"
                     android:paddingStart="4dp"
                     android:paddingTop="12dp"
                     android:paddingEnd="4dp"
-                    android:paddingBottom="12dp">
+                    android:paddingBottom="12dp"
+                    android:visibility="gone">
 
                     <LinearLayout
                         android:layout_width="38dp"
@@ -531,21 +533,23 @@
                     android:layout_width="match_parent"
                     android:layout_height="1dp"
                     android:layout_marginStart="50dp"
-                    android:background="@color/slate_100" />
+                    android:background="@color/slate_100"
+                    android:visibility="gone" />
 
                 <LinearLayout
                     android:id="@+id/btnOpenEditProfileDialog"
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
                     android:background="?attr/selectableItemBackground"
-                    android:clickable="true"
-                    android:focusable="true"
+                    android:clickable="false"
+                    android:focusable="false"
                     android:gravity="center_vertical"
                     android:orientation="horizontal"
                     android:paddingStart="4dp"
                     android:paddingTop="12dp"
                     android:paddingEnd="4dp"
-                    android:paddingBottom="12dp">
+                    android:paddingBottom="12dp"
+                    android:visibility="gone">
 
                     <LinearLayout
                         android:layout_width="38dp"
@@ -575,6 +579,85 @@
                             android:textColor="@color/slate_900"
                             android:textSize="14sp"
                             android:textStyle="bold" />
+                    </LinearLayout>
+
+                    <ImageView
+                        android:layout_width="20dp"
+                        android:layout_height="20dp"
+                        android:contentDescription="Mở"
+                        android:src="@drawable/ic_chevron_right"
+                        app:tint="@color/slate_400" />
+                </LinearLayout>
+
+                <TextView
+                    android:id="@+id/tvStudentReadOnlyNotice"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginBottom="6dp"
+                    android:background="@drawable/bg_soft_panel"
+                    android:paddingStart="10dp"
+                    android:paddingTop="8dp"
+                    android:paddingEnd="10dp"
+                    android:paddingBottom="8dp"
+                    android:text="Họ tên, ngày sinh, lớp, khoa và ảnh chân dung trên thẻ do Phòng Đào tạo quản lý."
+                    android:textColor="@color/slate_600"
+                    android:textSize="11.5sp" />
+
+                <View
+                    android:layout_width="match_parent"
+                    android:layout_height="1dp"
+                    android:layout_marginStart="50dp"
+                    android:background="@color/slate_100" />
+
+                <LinearLayout
+                    android:id="@+id/btnOpenRsaCryptoDialog"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:background="?attr/selectableItemBackground"
+                    android:clickable="true"
+                    android:focusable="true"
+                    android:gravity="center_vertical"
+                    android:orientation="horizontal"
+                    android:paddingStart="4dp"
+                    android:paddingTop="12dp"
+                    android:paddingEnd="4dp"
+                    android:paddingBottom="12dp">
+
+                    <LinearLayout
+                        android:layout_width="38dp"
+                        android:layout_height="38dp"
+                        android:background="@drawable/bg_icon_tile_blue"
+                        android:gravity="center">
+
+                        <ImageView
+                            android:layout_width="19dp"
+                            android:layout_height="19dp"
+                            android:contentDescription="Mã hóa RSA-1024"
+                            android:src="@drawable/ic_shield"
+                            app:tint="@color/brand_600" />
+                    </LinearLayout>
+
+                    <LinearLayout
+                        android:layout_width="0dp"
+                        android:layout_height="wrap_content"
+                        android:layout_marginStart="12dp"
+                        android:layout_weight="1"
+                        android:orientation="vertical">
+
+                        <TextView
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:text="Mã hóa &amp; Giải mã RSA-1024"
+                            android:textColor="@color/slate_900"
+                            android:textSize="14sp"
+                            android:textStyle="bold" />
+
+                        <TextView
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:text="Mã hóa K_pub (ID DB) • Giải mã K_priv trên thẻ"
+                            android:textColor="@color/slate_500"
+                            android:textSize="11.5sp" />
                     </LinearLayout>
 
                     <ImageView

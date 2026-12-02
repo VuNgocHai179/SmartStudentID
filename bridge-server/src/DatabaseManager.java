@@ -72,7 +72,7 @@ public class DatabaseManager {
                         + "wallet_public_key_exponent_hex TEXT, "
                         + "raw_aes_ciphertext_hex TEXT, "
                         + "avatar_webp_base64 TEXT, "
-                        + "wallet_balance INTEGER DEFAULT 500000, "
+                        + "wallet_balance INTEGER DEFAULT 0, "
                         + "created_at DATETIME DEFAULT CURRENT_TIMESTAMP, "
                         + "updated_at DATETIME DEFAULT CURRENT_TIMESTAMP"
                         + ");");
@@ -179,6 +179,17 @@ public class DatabaseManager {
                         + "FOREIGN KEY (course_code) REFERENCES courses(course_code) ON DELETE CASCADE"
                         + ");");
 
+                // 10. Table: admin_audit_logs (Administrator & Staff action audit trail)
+                stmt.execute("CREATE TABLE IF NOT EXISTS admin_audit_logs ("
+                        + "id INTEGER PRIMARY KEY AUTOINCREMENT, "
+                        + "admin_username VARCHAR(50) NOT NULL, "
+                        + "admin_role VARCHAR(30) DEFAULT '', "
+                        + "action_type VARCHAR(50) NOT NULL, "
+                        + "target_student_id VARCHAR(20) DEFAULT '', "
+                        + "description TEXT, "
+                        + "timestamp_seconds INTEGER NOT NULL"
+                        + ");");
+
                 // Indexes for fast relational lookup
                 stmt.execute("CREATE INDEX IF NOT EXISTS idx_attendance_student ON attendance_logs(student_id);");
                 stmt.execute("CREATE INDEX IF NOT EXISTS idx_books_student ON book_loans(student_id);");
@@ -188,6 +199,7 @@ public class DatabaseManager {
                 stmt.execute("CREATE INDEX IF NOT EXISTS idx_enrollments_student ON enrollments(student_id);");
                 stmt.execute("CREATE INDEX IF NOT EXISTS idx_enrollments_course ON enrollments(course_code);");
                 stmt.execute("CREATE INDEX IF NOT EXISTS idx_sessions_course_status ON attendance_sessions(course_code, status);");
+                stmt.execute("CREATE INDEX IF NOT EXISTS idx_admin_audit_ts ON admin_audit_logs(timestamp_seconds DESC);");
             }
 
             ensureAvatarColumnExists(conn);
@@ -196,7 +208,11 @@ public class DatabaseManager {
             ensureAttendanceSessionColumnsExists(conn);
             ensureCourseTotalSessionsColumnExists(conn);
             ensureWalletPublicKeyColumnsExists(conn);
+            ensureBookLoanColumnsExists(conn);
             seedDefaultDataIfEmpty(conn);
+            ensureCardLifecycleColumnsExists(conn);
+            ensureStaffAccountsSeeded(conn);
+            ensureExtraLibraryBooksSeeded(conn);
             seedCoursesAndEnrollmentsIfEmpty(conn);
             conn.commit();
             System.out.println("[SQLite DB] Initialized relational database at: " + DB_FILE.getAbsolutePath());
@@ -238,10 +254,64 @@ public class DatabaseManager {
         }
         if (!hasColumn) {
             try (Statement stmt = conn.createStatement()) {
-                stmt.execute("ALTER TABLE cards ADD COLUMN wallet_balance INTEGER DEFAULT 500000");
+                stmt.execute("ALTER TABLE cards ADD COLUMN wallet_balance INTEGER DEFAULT 0");
                 System.out.println("[SQLite DB] Migrated `cards` table: added column `wallet_balance`.");
             }
         }
+    }
+
+    private static void ensureCardLifecycleColumnsExists(Connection conn) throws SQLException {
+        boolean hasSerial = false;
+        boolean hasStatus = false;
+        boolean hasIssuedAt = false;
+        boolean hasExpiresAt = false;
+        boolean hasRevokeReason = false;
+        boolean hasMustChangePin = false;
+        try (Statement stmt = conn.createStatement();
+             ResultSet rs = stmt.executeQuery("PRAGMA table_info(cards)")) {
+            while (rs.next()) {
+                String col = rs.getString("name");
+                if ("card_serial".equalsIgnoreCase(col)) hasSerial = true;
+                else if ("card_status".equalsIgnoreCase(col)) hasStatus = true;
+                else if ("issued_at".equalsIgnoreCase(col)) hasIssuedAt = true;
+                else if ("expires_at".equalsIgnoreCase(col)) hasExpiresAt = true;
+                else if ("revoke_reason".equalsIgnoreCase(col)) hasRevokeReason = true;
+                else if ("must_change_pin".equalsIgnoreCase(col)) hasMustChangePin = true;
+            }
+        }
+        try (Statement stmt = conn.createStatement()) {
+            if (!hasSerial) stmt.execute("ALTER TABLE cards ADD COLUMN card_serial VARCHAR(32) DEFAULT ''");
+            if (!hasStatus) stmt.execute("ALTER TABLE cards ADD COLUMN card_status VARCHAR(20) DEFAULT 'ACTIVE'");
+            if (!hasIssuedAt) stmt.execute("ALTER TABLE cards ADD COLUMN issued_at INTEGER DEFAULT 0");
+            if (!hasExpiresAt) stmt.execute("ALTER TABLE cards ADD COLUMN expires_at INTEGER DEFAULT 0");
+            if (!hasRevokeReason) stmt.execute("ALTER TABLE cards ADD COLUMN revoke_reason TEXT DEFAULT ''");
+            if (!hasMustChangePin) stmt.execute("ALTER TABLE cards ADD COLUMN must_change_pin INTEGER DEFAULT 0");
+
+            long nowSec = System.currentTimeMillis() / 1000L;
+            long expSec = nowSec + 4L * 365L * 86400L;
+            stmt.executeUpdate("UPDATE cards SET card_serial = 'KMA-2026-' || student_id "
+                    + "WHERE card_serial IS NULL OR card_serial = ''");
+            stmt.executeUpdate("UPDATE cards SET card_status = CASE WHEN card_locked = 1 THEN 'PIN_LOCKED' ELSE 'ACTIVE' END "
+                    + "WHERE card_status IS NULL OR card_status = ''");
+            stmt.executeUpdate("UPDATE cards SET issued_at = " + nowSec
+                    + " WHERE issued_at IS NULL OR issued_at = 0");
+            stmt.executeUpdate("UPDATE cards SET expires_at = " + expSec
+                    + " WHERE expires_at IS NULL OR expires_at = 0");
+        }
+    }
+
+    public static String generateCardSerial(String studentId) {
+        byte[] rnd = new byte[3];
+        new SecureRandom().nextBytes(rnd);
+        StringBuilder hex = new StringBuilder(6);
+        for (byte b : rnd) {
+            hex.append(String.format(java.util.Locale.US, "%02X", b & 0xFF));
+        }
+        String sid = (studentId != null && !studentId.trim().isEmpty())
+                ? studentId.trim().toUpperCase(java.util.Locale.ROOT)
+                : "CARD";
+        int year = java.util.Calendar.getInstance().get(java.util.Calendar.YEAR);
+        return "KMA-" + year + "-" + sid + "-" + hex;
     }
 
     private static void ensureWalletTxColumnsExists(Connection conn) throws SQLException {
@@ -356,6 +426,75 @@ public class DatabaseManager {
         }
     }
 
+    private static void ensureBookLoanColumnsExists(Connection conn) throws SQLException {
+        boolean hasDueTs = false;
+        boolean hasVerified = false;
+        try (Statement stmt = conn.createStatement();
+             ResultSet rs = stmt.executeQuery("PRAGMA table_info(book_loans)")) {
+            while (rs.next()) {
+                String col = rs.getString("name");
+                if ("due_timestamp_seconds".equalsIgnoreCase(col)) hasDueTs = true;
+                else if ("verified_by_server".equalsIgnoreCase(col)) hasVerified = true;
+            }
+        }
+        try (Statement stmt = conn.createStatement()) {
+            if (!hasDueTs) {
+                stmt.execute("ALTER TABLE book_loans ADD COLUMN due_timestamp_seconds INTEGER DEFAULT 0");
+                System.out.println("[SQLite DB] Migrated `book_loans`: added column `due_timestamp_seconds`.");
+            }
+            if (!hasVerified) {
+                stmt.execute("ALTER TABLE book_loans ADD COLUMN verified_by_server INTEGER DEFAULT 0");
+                System.out.println("[SQLite DB] Migrated `book_loans`: added column `verified_by_server`.");
+            }
+            stmt.executeUpdate("UPDATE book_loans SET due_timestamp_seconds = timestamp_seconds + 1209600 "
+                    + "WHERE borrowed = 1 AND (due_timestamp_seconds IS NULL OR due_timestamp_seconds = 0) "
+                    + "AND timestamp_seconds > 0");
+        }
+    }
+
+    private static void ensureExtraLibraryBooksSeeded(Connection conn) throws SQLException {
+        String sql = "INSERT OR IGNORE INTO book_loans (book_code, student_id, book_title, author, "
+                + "borrowed, timestamp_seconds, due_timestamp_seconds, rsa_signature_hex, verified_by_server) "
+                + "VALUES (?, NULL, ?, ?, 0, 0, 0, '', 0)";
+        try (PreparedStatement ps = conn.prepareStatement(sql)) {
+            insertIgnoreBook(ps, 0x0102, "Java Card Technology for Smart Cards", "Zhiqun Chen");
+            insertIgnoreBook(ps, 0x0205, "OWASP Mobile Security Testing Guide", "Sven Schleier");
+            insertIgnoreBook(ps, 0x0309, "High Performance Android Apps", "Doug Sillars");
+            insertIgnoreBook(ps, 0x0412, "Applied Cryptography & PKI Systems", "Bruce Schneier");
+            insertIgnoreBook(ps, 0x0518, "Cryptography and Network Security", "William Stallings");
+            insertIgnoreBook(ps, 0x0621, "Smart Card Handbook (4th Edition)", "Wolfgang Rankl");
+        }
+    }
+
+    private static void insertIgnoreBook(PreparedStatement ps, int code, String title, String author) throws SQLException {
+        ps.setInt(1, code);
+        ps.setString(2, title);
+        ps.setString(3, author);
+        ps.executeUpdate();
+    }
+
+    private static void ensureStaffAccountsSeeded(Connection conn) throws SQLException {
+        String sql = "INSERT OR IGNORE INTO admin_accounts (username, password_hash, salt, full_name, role) "
+                + "VALUES (?, ?, ?, ?, ?)";
+        String[][] accounts = new String[][]{
+                {"admin", "admin123", "Quản trị viên Hệ thống", "SUPER_ADMIN"},
+                {"daotao", "daotao123", "Phòng Đào tạo & Khảo thí", "CARD_ADMIN"},
+                {"giangvien", "gv123456", "TS. Nguyễn Văn An", "LECTURER"},
+                {"thuthu", "thuthu123", "Thủ thư Trung tâm Thông tin", "LIBRARIAN"}
+        };
+        try (PreparedStatement ps = conn.prepareStatement(sql)) {
+            for (String[] acc : accounts) {
+                String salt = generateSalt();
+                ps.setString(1, acc[0]);
+                ps.setString(2, hashPassword(acc[1], salt));
+                ps.setString(3, salt);
+                ps.setString(4, acc[2]);
+                ps.setString(5, acc[3]);
+                ps.executeUpdate();
+            }
+        }
+    }
+
     public static String generateBankTxRef(long ts, int amount) {
         long safeTs = ts > 0 ? ts : (System.currentTimeMillis() / 1000L);
         long val = Math.abs((safeTs * 100L + (amount / 1000L)) % 10_000_000_000L);
@@ -374,14 +513,14 @@ public class DatabaseManager {
         if (cardCount == 0) {
             String insertCardSql = "INSERT INTO cards (student_id, full_name, dob, class_name, department, "
                     + "default_pin, card_locked, training_score, attendance_count, lab_access_granted, "
-                    + "public_key_modulus_hex, public_key_exponent_hex) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)";
+                    + "public_key_modulus_hex, public_key_exponent_hex, wallet_balance) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)";
             try (PreparedStatement ps = conn.prepareStatement(insertCardSql)) {
-                insertSeedCard(ps, "CT070315", "Vũ Ngọc Hải", "15/08/2003", "CT7C", "An toàn Thông tin",
-                        "123456", 0, 88, 12, 1, "B4F29C01A8E3...", "010001");
+                insertSeedCard(ps, "CT070318", "Vũ Ngọc Hải", "15/08/2003", "CT7C", "Công nghệ thông tin",
+                        "123456", 0, 88, 12, 1, "B4F29C01A8E3...", "010001", 500000);
                 insertSeedCard(ps, "CT070301", "Nguyễn Minh Quân", "20/11/2003", "CT7C", "An toàn Thông tin",
-                        "123456", 0, 85, 9, 1, "C9A14E77D20B...", "010001");
+                        "123456", 0, 85, 9, 1, "C9A14E77D20B...", "010001", 250000);
                 insertSeedCard(ps, "CT070322", "Trần Thu Hà", "05/03/2003", "CT7C", "Công nghệ Thông tin",
-                        "123456", 1, 92, 15, 1, "E1883B54F912...", "010001");
+                        "123456", 1, 92, 15, 1, "E1883B54F912...", "010001", 150000);
             }
         }
 
@@ -393,14 +532,14 @@ public class DatabaseManager {
             }
         }
 
-        if (bookCount == 0) {
+        if (bookCount == 0 && cardCount == 0) {
             long now = System.currentTimeMillis() / 1000L;
             String insertBookSql = "INSERT INTO book_loans (book_code, student_id, book_title, author, "
                     + "borrowed, timestamp_seconds, rsa_signature_hex) VALUES (?, ?, ?, ?, ?, ?, ?)";
             try (PreparedStatement ps = conn.prepareStatement(insertBookSql)) {
-                insertSeedBook(ps, 0x0102, "CT070315", "Java Card Technology for Smart Cards", "Zhiqun Chen",
+                insertSeedBook(ps, 0x0102, "CT070318", "Java Card Technology for Smart Cards", "Zhiqun Chen",
                         1, now - 86400, "9A4F2C81E03B7712D4A9...");
-                insertSeedBook(ps, 0x0205, "CT070315", "OWASP Mobile Security Testing Guide", "Sven Schleier",
+                insertSeedBook(ps, 0x0205, "CT070318", "OWASP Mobile Security Testing Guide", "Sven Schleier",
                         1, now - 43200, "3E81B509C2A74490F1E2...");
                 insertSeedBook(ps, 0x0309, null, "High Performance Android Apps", "Doug Sillars",
                         0, 0, "");
@@ -417,12 +556,12 @@ public class DatabaseManager {
             }
         }
 
-        if (attCount == 0) {
+        if (attCount == 0 && cardCount == 0) {
             long now = System.currentTimeMillis() / 1000L;
             String insertAttSql = "INSERT INTO attendance_logs (student_id, course_code, course_name, "
                     + "timestamp_seconds, rsa_signature_hex, verified_by_server) VALUES (?, ?, ?, ?, ?, ?)";
             try (PreparedStatement ps = conn.prepareStatement(insertAttSql)) {
-                ps.setString(1, "CT070315");
+                ps.setString(1, "CT070318");
                 ps.setString(2, "AT19N01");
                 ps.setString(3, "AT19N01 - Phát triển PM Thẻ thông minh");
                 ps.setLong(4, now - 7200);
@@ -481,14 +620,14 @@ public class DatabaseManager {
             }
         }
 
-        if (walletTxCount == 0) {
+        if (walletTxCount == 0 && cardCount == 0) {
             long now = System.currentTimeMillis() / 1000L;
             String insertWalletSql = "INSERT INTO wallet_transactions (student_id, tx_type, amount, "
                     + "balance_before, balance_after, tx_ref, counterparty, description, "
                     + "timestamp_seconds, rsa_signature_hex, verified_by_server) "
                     + "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)";
             try (PreparedStatement ps = conn.prepareStatement(insertWalletSql)) {
-                ps.setString(1, "CT070315");
+                ps.setString(1, "CT070318");
                 ps.setString(2, "CREDIT");
                 ps.setInt(3, 550000);
                 ps.setInt(4, 0);
@@ -501,7 +640,7 @@ public class DatabaseManager {
                 ps.setInt(11, 1);
                 ps.executeUpdate();
 
-                ps.setString(1, "CT070315");
+                ps.setString(1, "CT070318");
                 ps.setString(2, "DEBIT");
                 ps.setInt(3, 50000);
                 ps.setInt(4, 550000);
@@ -550,9 +689,9 @@ public class DatabaseManager {
                     + "AND EXISTS (SELECT 1 FROM courses WHERE course_code = ?)";
             try (PreparedStatement ps = conn.prepareStatement(insertEnrollSql)) {
                 String[][] pairs = {
-                        {"CT070315", "AT19N01"},
-                        {"CT070315", "AT19N02"},
-                        {"CT070315", "AT19N03"},
+                        {"CT070318", "AT19N01"},
+                        {"CT070318", "AT19N02"},
+                        {"CT070318", "AT19N03"},
                         {"CT070301", "AT19N01"},
                         {"CT070301", "AT19N02"},
                         {"CT070301", "AT19N03"},
@@ -584,7 +723,7 @@ public class DatabaseManager {
     private static void insertSeedCard(PreparedStatement ps, String id, String name, String dob,
                                        String cls, String dept, String pin, int locked,
                                        int score, int attCount, int labOk,
-                                       String modHex, String expHex) throws SQLException {
+                                       String modHex, String expHex, int walletBalance) throws SQLException {
         ps.setString(1, id);
         ps.setString(2, name);
         ps.setString(3, dob);
@@ -597,6 +736,7 @@ public class DatabaseManager {
         ps.setInt(10, labOk);
         ps.setString(11, modHex);
         ps.setString(12, expHex);
+        ps.setInt(13, walletBalance);
         ps.executeUpdate();
     }
 
@@ -613,17 +753,62 @@ public class DatabaseManager {
         ps.executeUpdate();
     }
 
+    private static String formatCardRowJson(ResultSet rs, long nowSec) throws SQLException {
+        String rawStatus = rs.getString("card_status");
+        boolean locked = rs.getInt("card_locked") != 0;
+        long expiresAt = rs.getLong("expires_at");
+        String effectiveStatus = (rawStatus != null && !rawStatus.trim().isEmpty())
+                ? rawStatus.trim().toUpperCase(java.util.Locale.ROOT)
+                : (locked ? "PIN_LOCKED" : "ACTIVE");
+        if ("ACTIVE".equals(effectiveStatus) && expiresAt > 0 && nowSec > expiresAt) {
+            effectiveStatus = "EXPIRED";
+        }
+        if ("ACTIVE".equals(effectiveStatus) && locked) {
+            effectiveStatus = "PIN_LOCKED";
+        }
+        return "{"
+                + "\"studentId\":\"" + esc(rs.getString("student_id")) + "\","
+                + "\"fullName\":\"" + esc(rs.getString("full_name")) + "\","
+                + "\"dob\":\"" + esc(rs.getString("dob")) + "\","
+                + "\"className\":\"" + esc(rs.getString("class_name")) + "\","
+                + "\"department\":\"" + esc(rs.getString("department")) + "\","
+                + "\"cardLocked\":" + locked + ","
+                + "\"trainingScore\":" + rs.getInt("training_score") + ","
+                + "\"attendanceCount\":" + rs.getInt("attendance_count") + ","
+                + "\"labAccessGranted\":" + (rs.getInt("lab_access_granted") != 0) + ","
+                + "\"publicKeyModulusHex\":\"" + esc(rs.getString("public_key_modulus_hex")) + "\","
+                + "\"publicKeyExponentHex\":\"" + esc(rs.getString("public_key_exponent_hex")) + "\","
+                + "\"walletPublicKeyModulusHex\":\"" + esc(rs.getString("wallet_public_key_modulus_hex")) + "\","
+                + "\"walletPublicKeyExponentHex\":\"" + esc(rs.getString("wallet_public_key_exponent_hex")) + "\","
+                + "\"rawAesCiphertextHex\":\"" + esc(rs.getString("raw_aes_ciphertext_hex")) + "\","
+                + "\"walletBalance\":" + rs.getInt("wallet_balance") + ","
+                + "\"cardSerial\":\"" + esc(rs.getString("card_serial")) + "\","
+                + "\"cardStatus\":\"" + esc(effectiveStatus) + "\","
+                + "\"issuedAt\":" + rs.getLong("issued_at") + ","
+                + "\"expiresAt\":" + expiresAt + ","
+                + "\"revokeReason\":\"" + esc(rs.getString("revoke_reason")) + "\","
+                + "\"mustChangePin\":" + (rs.getInt("must_change_pin") != 0)
+                + "}";
+    }
+
     /**
      * Queries all student cards from the `cards` table in SQLite.
      */
     public static synchronized String getAllCardsJson() {
         StringBuilder sb = new StringBuilder("[");
-        String sql = "SELECT student_id, full_name, dob, class_name, department, default_pin, "
+        long nowSec = System.currentTimeMillis() / 1000L;
+        String sql = "SELECT student_id, full_name, dob, class_name, department, "
                 + "card_locked, training_score, attendance_count, lab_access_granted, "
                 + "public_key_modulus_hex, public_key_exponent_hex, "
                 + "wallet_public_key_modulus_hex, wallet_public_key_exponent_hex, "
                 + "raw_aes_ciphertext_hex, "
-                + "COALESCE(wallet_balance, 500000) AS wallet_balance "
+                + "COALESCE(wallet_balance, 0) AS wallet_balance, "
+                + "COALESCE(card_serial, '') AS card_serial, "
+                + "COALESCE(card_status, 'ACTIVE') AS card_status, "
+                + "COALESCE(issued_at, 0) AS issued_at, "
+                + "COALESCE(expires_at, 0) AS expires_at, "
+                + "COALESCE(revoke_reason, '') AS revoke_reason, "
+                + "COALESCE(must_change_pin, 0) AS must_change_pin "
                 + "FROM cards ORDER BY created_at DESC, student_id ASC";
         try (Connection conn = getConnection();
              PreparedStatement ps = conn.prepareStatement(sql);
@@ -632,30 +817,84 @@ public class DatabaseManager {
             while (rs.next()) {
                 if (!first) sb.append(",");
                 first = false;
-                sb.append("{")
-                        .append("\"studentId\":\"").append(esc(rs.getString("student_id"))).append("\",")
-                        .append("\"fullName\":\"").append(esc(rs.getString("full_name"))).append("\",")
-                        .append("\"dob\":\"").append(esc(rs.getString("dob"))).append("\",")
-                        .append("\"className\":\"").append(esc(rs.getString("class_name"))).append("\",")
-                        .append("\"department\":\"").append(esc(rs.getString("department"))).append("\",")
-                        .append("\"defaultPin\":\"").append(esc(rs.getString("default_pin"))).append("\",")
-                        .append("\"cardLocked\":").append(rs.getInt("card_locked") != 0).append(",")
-                        .append("\"trainingScore\":").append(rs.getInt("training_score")).append(",")
-                        .append("\"attendanceCount\":").append(rs.getInt("attendance_count")).append(",")
-                        .append("\"labAccessGranted\":").append(rs.getInt("lab_access_granted") != 0).append(",")
-                        .append("\"publicKeyModulusHex\":\"").append(esc(rs.getString("public_key_modulus_hex"))).append("\",")
-                        .append("\"publicKeyExponentHex\":\"").append(esc(rs.getString("public_key_exponent_hex"))).append("\",")
-                        .append("\"walletPublicKeyModulusHex\":\"").append(esc(rs.getString("wallet_public_key_modulus_hex"))).append("\",")
-                        .append("\"walletPublicKeyExponentHex\":\"").append(esc(rs.getString("wallet_public_key_exponent_hex"))).append("\",")
-                        .append("\"rawAesCiphertextHex\":\"").append(esc(rs.getString("raw_aes_ciphertext_hex"))).append("\",")
-                        .append("\"walletBalance\":").append(rs.getInt("wallet_balance"))
-                        .append("}");
+                sb.append(formatCardRowJson(rs, nowSec));
             }
         } catch (Exception e) {
             System.err.println("[SQLite DB] Error querying cards: " + e.getMessage());
         }
         sb.append("]");
         return sb.toString();
+    }
+
+    public static synchronized String getCardByIdJson(String studentId) {
+        if (studentId == null || studentId.trim().isEmpty()) return null;
+        long nowSec = System.currentTimeMillis() / 1000L;
+        String sql = "SELECT student_id, full_name, dob, class_name, department, "
+                + "card_locked, training_score, attendance_count, lab_access_granted, "
+                + "public_key_modulus_hex, public_key_exponent_hex, "
+                + "wallet_public_key_modulus_hex, wallet_public_key_exponent_hex, "
+                + "raw_aes_ciphertext_hex, "
+                + "COALESCE(wallet_balance, 0) AS wallet_balance, "
+                + "COALESCE(card_serial, '') AS card_serial, "
+                + "COALESCE(card_status, 'ACTIVE') AS card_status, "
+                + "COALESCE(issued_at, 0) AS issued_at, "
+                + "COALESCE(expires_at, 0) AS expires_at, "
+                + "COALESCE(revoke_reason, '') AS revoke_reason, "
+                + "COALESCE(must_change_pin, 0) AS must_change_pin "
+                + "FROM cards WHERE LOWER(student_id) = LOWER(?)";
+        try (Connection conn = getConnection();
+             PreparedStatement ps = conn.prepareStatement(sql)) {
+            ps.setString(1, studentId.trim());
+            try (ResultSet rs = ps.executeQuery()) {
+                if (rs.next()) {
+                    return formatCardRowJson(rs, nowSec);
+                }
+            }
+        } catch (Exception e) {
+            System.err.println("[SQLite DB] Error querying card " + studentId + ": " + e.getMessage());
+        }
+        return null;
+    }
+
+    public static synchronized boolean cardExists(String studentId) {
+        if (studentId == null || studentId.trim().isEmpty()) return false;
+        try (Connection conn = getConnection();
+             PreparedStatement ps = conn.prepareStatement("SELECT 1 FROM cards WHERE LOWER(student_id) = LOWER(?) LIMIT 1")) {
+            ps.setString(1, studentId.trim());
+            try (ResultSet rs = ps.executeQuery()) {
+                return rs.next();
+            }
+        } catch (Exception e) {
+            return false;
+        }
+    }
+
+    public static synchronized String getCardStatus(String studentId) {
+        if (studentId == null || studentId.trim().isEmpty()) return null;
+        String sql = "SELECT card_locked, COALESCE(card_status, 'ACTIVE') AS card_status, "
+                + "COALESCE(expires_at, 0) AS expires_at FROM cards WHERE LOWER(student_id) = LOWER(?)";
+        try (Connection conn = getConnection();
+             PreparedStatement ps = conn.prepareStatement(sql)) {
+            ps.setString(1, studentId.trim());
+            try (ResultSet rs = ps.executeQuery()) {
+                if (!rs.next()) return null;
+                String status = rs.getString("card_status");
+                boolean locked = rs.getInt("card_locked") != 0;
+                long exp = rs.getLong("expires_at");
+                String norm = (status != null && !status.trim().isEmpty())
+                        ? status.trim().toUpperCase(java.util.Locale.ROOT)
+                        : (locked ? "PIN_LOCKED" : "ACTIVE");
+                if ("ACTIVE".equals(norm) && exp > 0 && (System.currentTimeMillis() / 1000L) > exp) {
+                    return "EXPIRED";
+                }
+                if ("ACTIVE".equals(norm) && locked) {
+                    return "PIN_LOCKED";
+                }
+                return norm;
+            }
+        } catch (Exception e) {
+            return null;
+        }
     }
 
     /**
@@ -665,49 +904,140 @@ public class DatabaseManager {
                                                   String className, String department, String defaultPin,
                                                   boolean cardLocked, int trainingScore, int attendanceCount,
                                                   String modulusHex, String exponentHex, String cipherHex) {
-        if (studentId == null || studentId.trim().isEmpty()) return false;
-        String sql = "INSERT INTO cards (student_id, full_name, dob, class_name, department, default_pin, "
-                + "card_locked, training_score, attendance_count, lab_access_granted, "
-                + "public_key_modulus_hex, public_key_exponent_hex, raw_aes_ciphertext_hex, updated_at) "
-                + "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, CURRENT_TIMESTAMP) "
-                + "ON CONFLICT(student_id) DO UPDATE SET "
-                + "full_name = CASE WHEN excluded.full_name != '' THEN excluded.full_name ELSE cards.full_name END, "
-                + "dob = CASE WHEN excluded.dob != '' THEN excluded.dob ELSE cards.dob END, "
-                + "class_name = CASE WHEN excluded.class_name != '' THEN excluded.class_name ELSE cards.class_name END, "
-                + "department = CASE WHEN excluded.department != '' THEN excluded.department ELSE cards.department END, "
-                + "default_pin = CASE WHEN excluded.default_pin != '' THEN excluded.default_pin ELSE cards.default_pin END, "
-                + "card_locked = excluded.card_locked, "
-                + "training_score = excluded.training_score, "
-                + "attendance_count = excluded.attendance_count, "
-                + "public_key_modulus_hex = CASE WHEN excluded.public_key_modulus_hex != '' THEN excluded.public_key_modulus_hex ELSE cards.public_key_modulus_hex END, "
-                + "public_key_exponent_hex = CASE WHEN excluded.public_key_exponent_hex != '' THEN excluded.public_key_exponent_hex ELSE cards.public_key_exponent_hex END, "
-                + "raw_aes_ciphertext_hex = CASE WHEN excluded.raw_aes_ciphertext_hex != '' THEN excluded.raw_aes_ciphertext_hex ELSE cards.raw_aes_ciphertext_hex END, "
-                + "updated_at = CURRENT_TIMESTAMP";
+        return upsertCardAtomic(studentId, fullName, dob, className, department, defaultPin,
+                cardLocked, trainingScore, attendanceCount, true,
+                modulusHex, exponentHex, cipherHex, false) == 1;
+    }
+
+    public static synchronized boolean upsertCard(String studentId, String fullName, String dob,
+                                                  String className, String department, String defaultPin,
+                                                  boolean cardLocked, int trainingScore, int attendanceCount,
+                                                  boolean labAccessGranted,
+                                                  String modulusHex, String exponentHex, String cipherHex) {
+        return upsertCardAtomic(studentId, fullName, dob, className, department, defaultPin,
+                cardLocked, trainingScore, attendanceCount, labAccessGranted,
+                modulusHex, exponentHex, cipherHex, false) == 1;
+    }
+
+    /**
+     * Atomically creates or updates a card record.
+     * Returns 1 = saved, 0 = duplicate when createOnly=true, -1 = card is REVOKED, -2 = error.
+     */
+    public static synchronized int upsertCardAtomic(String studentId, String fullName, String dob,
+                                                    String className, String department, String defaultPin,
+                                                    boolean cardLocked, int trainingScore, int attendanceCount,
+                                                    boolean labAccessGranted,
+                                                    String modulusHex, String exponentHex, String cipherHex,
+                                                    boolean createOnly) {
+        return upsertCardAtomic(studentId, fullName, dob, className, department, defaultPin,
+                cardLocked, trainingScore, attendanceCount, labAccessGranted,
+                modulusHex, exponentHex, cipherHex, createOnly, 0);
+    }
+
+    public static synchronized int upsertCardAtomic(String studentId, String fullName, String dob,
+                                                    String className, String department, String defaultPin,
+                                                    boolean cardLocked, int trainingScore, int attendanceCount,
+                                                    boolean labAccessGranted,
+                                                    String modulusHex, String exponentHex, String cipherHex,
+                                                    boolean createOnly, int initialBalance) {
+        if (studentId == null || studentId.trim().isEmpty()) return -2;
+        String sid = studentId.trim();
+        long nowSec = System.currentTimeMillis() / 1000L;
+        long expiresAt = nowSec + 4L * 365L * 86400L;
+        String newSerial = generateCardSerial(sid);
+        String initialStatus = cardLocked ? "PIN_LOCKED" : "ACTIVE";
+        int safeInitBalance = Math.max(0, Math.min(50_000_000, initialBalance));
 
         try (Connection conn = getConnection()) {
             conn.setAutoCommit(false);
+
+            String existingStatus = null;
+            String canonicalExistingId = null;
+            try (PreparedStatement chk = conn.prepareStatement(
+                    "SELECT student_id, COALESCE(card_status, 'ACTIVE') AS card_status FROM cards WHERE LOWER(student_id) = LOWER(?) LIMIT 1")) {
+                chk.setString(1, sid);
+                try (ResultSet rs = chk.executeQuery()) {
+                    if (rs.next()) {
+                        canonicalExistingId = rs.getString("student_id");
+                        existingStatus = rs.getString("card_status");
+                    }
+                }
+            }
+            if (createOnly && canonicalExistingId != null) {
+                conn.rollback();
+                return 0;
+            }
+            if (canonicalExistingId != null && "REVOKED".equalsIgnoreCase(existingStatus)) {
+                conn.rollback();
+                return -1;
+            }
+            String effectiveId = canonicalExistingId != null ? canonicalExistingId : sid;
+
+            String sql = "INSERT INTO cards (student_id, full_name, dob, class_name, department, default_pin, "
+                    + "card_locked, training_score, attendance_count, lab_access_granted, "
+                    + "public_key_modulus_hex, public_key_exponent_hex, raw_aes_ciphertext_hex, "
+                    + "wallet_balance, card_serial, card_status, issued_at, expires_at, revoke_reason, must_change_pin, updated_at) "
+                    + "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '', 0, CURRENT_TIMESTAMP) "
+                    + "ON CONFLICT(student_id) DO UPDATE SET "
+                    + "full_name = CASE WHEN excluded.full_name != '' THEN excluded.full_name ELSE cards.full_name END, "
+                    + "dob = CASE WHEN excluded.dob != '' THEN excluded.dob ELSE cards.dob END, "
+                    + "class_name = CASE WHEN excluded.class_name != '' THEN excluded.class_name ELSE cards.class_name END, "
+                    + "department = CASE WHEN excluded.department != '' THEN excluded.department ELSE cards.department END, "
+                    + "default_pin = CASE WHEN excluded.default_pin != '' THEN excluded.default_pin ELSE cards.default_pin END, "
+                    + "card_locked = CASE WHEN COALESCE(cards.card_status,'ACTIVE') = 'REVOKED' THEN 1 ELSE excluded.card_locked END, "
+                    + "card_status = CASE WHEN COALESCE(cards.card_status,'ACTIVE') = 'REVOKED' THEN 'REVOKED' "
+                    + "  WHEN excluded.card_locked = 1 THEN 'PIN_LOCKED' ELSE 'ACTIVE' END, "
+                    + "training_score = excluded.training_score, "
+                    + "attendance_count = excluded.attendance_count, "
+                    + "lab_access_granted = excluded.lab_access_granted, "
+                    + "public_key_modulus_hex = CASE WHEN excluded.public_key_modulus_hex != '' THEN excluded.public_key_modulus_hex ELSE cards.public_key_modulus_hex END, "
+                    + "public_key_exponent_hex = CASE WHEN excluded.public_key_exponent_hex != '' THEN excluded.public_key_exponent_hex ELSE cards.public_key_exponent_hex END, "
+                    + "raw_aes_ciphertext_hex = CASE WHEN excluded.raw_aes_ciphertext_hex != '' THEN excluded.raw_aes_ciphertext_hex ELSE cards.raw_aes_ciphertext_hex END, "
+                    + "updated_at = CURRENT_TIMESTAMP";
+
             try (PreparedStatement ps = conn.prepareStatement(sql)) {
-                ps.setString(1, studentId.trim());
+                ps.setString(1, effectiveId);
                 ps.setString(2, fullName != null ? fullName.trim() : "");
                 ps.setString(3, dob != null ? dob.trim() : "");
                 ps.setString(4, className != null ? className.trim() : "");
                 ps.setString(5, department != null ? department.trim() : "");
                 ps.setString(6, (defaultPin != null && !defaultPin.isEmpty()) ? defaultPin : "123456");
                 ps.setInt(7, cardLocked ? 1 : 0);
-                ps.setInt(8, trainingScore > 0 ? trainingScore : 85);
+                ps.setInt(8, Math.max(0, Math.min(100, trainingScore >= 0 ? trainingScore : 85)));
                 ps.setInt(9, Math.max(0, attendanceCount));
-                ps.setString(10, modulusHex != null ? modulusHex : "");
-                ps.setString(11, exponentHex != null ? exponentHex : "");
-                ps.setString(12, cipherHex != null ? cipherHex : "");
+                ps.setInt(10, labAccessGranted ? 1 : 0);
+                ps.setString(11, modulusHex != null ? modulusHex : "");
+                ps.setString(12, exponentHex != null ? exponentHex : "");
+                ps.setString(13, cipherHex != null ? cipherHex : "");
+                ps.setInt(14, safeInitBalance);
+                ps.setString(15, newSerial);
+                ps.setString(16, initialStatus);
+                ps.setLong(17, nowSec);
+                ps.setLong(18, expiresAt);
                 ps.executeUpdate();
             }
 
-            insertAuditLogInternal(conn, studentId.trim(), "ISSUE_OR_SYNC_CARD", 0x0020,
+            if (canonicalExistingId == null && safeInitBalance > 0) {
+                String txRef = generateBankTxRef(nowSec, safeInitBalance);
+                try (PreparedStatement wps = conn.prepareStatement(
+                        "INSERT INTO wallet_transactions (student_id, tx_type, amount, balance_before, balance_after, "
+                                + "tx_ref, counterparty, description, timestamp_seconds, rsa_signature_hex, verified_by_server) "
+                                + "VALUES (?, 'CREDIT', ?, 0, ?, ?, 'Quầy giao dịch - Phát hành thẻ', 'Nạp tiền khởi tạo ví tại quầy', ?, '', 1)")) {
+                    wps.setString(1, effectiveId);
+                    wps.setInt(2, safeInitBalance);
+                    wps.setInt(3, safeInitBalance);
+                    wps.setString(4, txRef);
+                    wps.setLong(5, nowSec);
+                    wps.executeUpdate();
+                }
+            }
+
+            insertAuditLogInternal(conn, effectiveId, "ISSUE_OR_SYNC_CARD", 0x0020,
                     "Phát hành / cập nhật hồ sơ thẻ sinh viên: " + fullName, "");
 
             int existingEnrollments = 0;
             try (PreparedStatement eps = conn.prepareStatement("SELECT COUNT(*) FROM enrollments WHERE student_id = ?")) {
-                eps.setString(1, studentId.trim());
+                eps.setString(1, effectiveId);
                 try (ResultSet rs = eps.executeQuery()) {
                     if (rs.next()) existingEnrollments = rs.getInt(1);
                 }
@@ -721,7 +1051,7 @@ public class DatabaseManager {
                         + "SELECT ?, ?, 'HK1 2026-2027' WHERE EXISTS (SELECT 1 FROM courses WHERE course_code = ?)";
                 try (PreparedStatement eps = conn.prepareStatement(enrollSql)) {
                     for (String cCode : defaultCourses) {
-                        eps.setString(1, studentId.trim());
+                        eps.setString(1, effectiveId);
                         eps.setString(2, cCode);
                         eps.setString(3, cCode);
                         eps.executeUpdate();
@@ -730,10 +1060,10 @@ public class DatabaseManager {
             }
 
             conn.commit();
-            return true;
+            return 1;
         } catch (Exception e) {
             System.err.println("[SQLite DB] Error upserting card: " + e.getMessage());
-            return false;
+            return -2;
         }
     }
 
@@ -745,7 +1075,7 @@ public class DatabaseManager {
                 || avatarBase64 == null || avatarBase64.isEmpty()) {
             return false;
         }
-        String sql = "UPDATE cards SET avatar_webp_base64 = ?, updated_at = CURRENT_TIMESTAMP WHERE student_id = ?";
+        String sql = "UPDATE cards SET avatar_webp_base64 = ?, updated_at = CURRENT_TIMESTAMP WHERE LOWER(student_id) = LOWER(?)";
         try (Connection conn = getConnection();
              PreparedStatement ps = conn.prepareStatement(sql)) {
             ps.setString(1, avatarBase64);
@@ -764,7 +1094,7 @@ public class DatabaseManager {
         if (studentId == null || studentId.trim().isEmpty()) {
             return null;
         }
-        String sql = "SELECT avatar_webp_base64 FROM cards WHERE student_id = ?";
+        String sql = "SELECT avatar_webp_base64 FROM cards WHERE LOWER(student_id) = LOWER(?)";
         try (Connection conn = getConnection();
              PreparedStatement ps = conn.prepareStatement(sql)) {
             ps.setString(1, studentId.trim());
@@ -786,7 +1116,7 @@ public class DatabaseManager {
      */
     public static synchronized boolean isCardLocked(String studentId) {
         if (studentId == null || studentId.trim().isEmpty()) return false;
-        String sql = "SELECT card_locked FROM cards WHERE student_id = ?";
+        String sql = "SELECT card_locked FROM cards WHERE LOWER(student_id) = LOWER(?)";
         try (Connection conn = getConnection();
              PreparedStatement ps = conn.prepareStatement(sql)) {
             ps.setString(1, studentId.trim());
@@ -800,40 +1130,91 @@ public class DatabaseManager {
     }
 
     /**
-     * Updates the PIN lock status of a card in SQLite.
+     * Updates the PIN lock status of a card in SQLite without overriding REVOKED cards.
      */
     public static synchronized void updateCardLockState(String studentId, boolean locked) {
         if (studentId == null || studentId.isEmpty()) return;
-        String sql = "UPDATE cards SET card_locked = ?, updated_at = CURRENT_TIMESTAMP WHERE student_id = ?";
+        String sql = "UPDATE cards SET card_locked = ?, "
+                + "card_status = CASE WHEN ? = 1 THEN 'PIN_LOCKED' ELSE 'ACTIVE' END, "
+                + "updated_at = CURRENT_TIMESTAMP "
+                + "WHERE LOWER(student_id) = LOWER(?) AND COALESCE(card_status, 'ACTIVE') != 'REVOKED'";
         try (Connection conn = getConnection();
              PreparedStatement ps = conn.prepareStatement(sql)) {
             ps.setInt(1, locked ? 1 : 0);
-            ps.setString(2, studentId);
+            ps.setInt(2, locked ? 1 : 0);
+            ps.setString(3, studentId);
             ps.executeUpdate();
         } catch (Exception e) {
             System.err.println("[SQLite DB] Error updating card lock state: " + e.getMessage());
         }
     }
 
+    public static synchronized void updateCardUnblockFromApdu(String studentId) {
+        if (studentId == null || studentId.trim().isEmpty()) return;
+        String sql = "UPDATE cards SET card_locked = 0, card_status = 'ACTIVE', default_pin = '123456', "
+                + "must_change_pin = 1, updated_at = CURRENT_TIMESTAMP "
+                + "WHERE LOWER(student_id) = LOWER(?) AND COALESCE(card_status, 'ACTIVE') != 'REVOKED'";
+        try (Connection conn = getConnection();
+             PreparedStatement ps = conn.prepareStatement(sql)) {
+            ps.setString(1, studentId.trim());
+            ps.executeUpdate();
+        } catch (Exception e) {
+            System.err.println("[SQLite DB] Error unblocking card from APDU: " + e.getMessage());
+        }
+    }
+
+    public static synchronized boolean lockCardByPuk(String studentId, String adminUsername, String adminRole) {
+        if (studentId == null || studentId.trim().isEmpty()) return false;
+        String sid = studentId.trim();
+        String sql = "UPDATE cards SET card_locked = 1, "
+                + "card_status = CASE WHEN COALESCE(card_status, 'ACTIVE') = 'REVOKED' THEN 'REVOKED' ELSE 'PIN_LOCKED' END, "
+                + "updated_at = CURRENT_TIMESTAMP WHERE LOWER(student_id) = LOWER(?)";
+        try (Connection conn = getConnection()) {
+            conn.setAutoCommit(false);
+            int affected;
+            try (PreparedStatement ps = conn.prepareStatement(sql)) {
+                ps.setString(1, sid);
+                affected = ps.executeUpdate();
+            }
+            if (affected > 0) {
+                insertAuditLogInternal(conn, sid, "LOCK_BY_PUK", 0x0012,
+                        "Admin khóa thẻ sinh viên bằng mã PUK: " + sid, "");
+                insertAdminAuditLogInternal(conn, adminUsername, adminRole, "LOCK_BY_PUK", sid,
+                        "Khóa thẻ bằng PUK: " + sid);
+            }
+            conn.commit();
+            return affected > 0;
+        } catch (Exception e) {
+            System.err.println("[SQLite DB] Error locking card " + sid + ": " + e.getMessage());
+            return false;
+        }
+    }
+
     /**
      * Unblocks a specific PIN-locked card via Admin PUK in SQLite inside a transaction.
-     * Updates ONLY the target student's card record, keeping other cards intact.
+     * Refuses to reactivate a REVOKED card. Sets must_change_pin = 1.
      */
     public static synchronized boolean unblockCardByPuk(String studentId) {
         if (studentId == null || studentId.trim().isEmpty()) {
             return false;
         }
-        String sql = "UPDATE cards SET card_locked = 0, default_pin = '123456', updated_at = CURRENT_TIMESTAMP WHERE student_id = ?";
+        String sid = studentId.trim();
+        String sql = "UPDATE cards SET card_locked = 0, card_status = 'ACTIVE', default_pin = '123456', "
+                + "must_change_pin = 1, updated_at = CURRENT_TIMESTAMP "
+                + "WHERE LOWER(student_id) = LOWER(?) AND COALESCE(card_status, 'ACTIVE') != 'REVOKED'";
         try (Connection conn = getConnection()) {
             conn.setAutoCommit(false);
+            int affected;
             try (PreparedStatement ps = conn.prepareStatement(sql)) {
-                ps.setString(1, studentId.trim());
-                ps.executeUpdate();
+                ps.setString(1, sid);
+                affected = ps.executeUpdate();
             }
-            insertAuditLogInternal(conn, studentId.trim(), "UNBLOCK_BY_PUK", 0x0012,
-                    "Admin mở khóa thẻ sinh viên bằng mã PUK: " + studentId.trim(), "");
+            if (affected > 0) {
+                insertAuditLogInternal(conn, sid, "UNBLOCK_BY_PUK", 0x0012,
+                        "Admin mở khóa thẻ sinh viên bằng mã PUK: " + sid, "");
+            }
             conn.commit();
-            return true;
+            return affected > 0;
         } catch (Exception e) {
             System.err.println("[SQLite DB] Error unblocking card " + studentId + ": " + e.getMessage());
             return false;
@@ -841,51 +1222,103 @@ public class DatabaseManager {
     }
 
     /**
-     * Deletes a student card record from `cards` (cascades to logs via foreign key).
+     * Soft-revokes a student smart card while preserving all attendance, financial, library, and audit history.
      */
-    public static synchronized boolean deleteCard(String studentId) {
+    public static synchronized boolean revokeCard(String studentId, String reason,
+                                                  String adminUsername, String adminRole) {
         if (studentId == null || studentId.trim().isEmpty()) return false;
+        String sid = studentId.trim();
+        String cleanReason = (reason != null && !reason.trim().isEmpty())
+                ? reason.trim()
+                : "Thu hồi thẻ qua quản trị";
         try (Connection conn = getConnection()) {
             conn.setAutoCommit(false);
-            try {
-                // Delete related records first
-                try (PreparedStatement ps = conn.prepareStatement("DELETE FROM attendance_logs WHERE student_id = ?")) {
-                    ps.setString(1, studentId.trim());
-                    ps.executeUpdate();
-                }
-                try (PreparedStatement ps = conn.prepareStatement("DELETE FROM wallet_transactions WHERE student_id = ?")) {
-                    ps.setString(1, studentId.trim());
-                    ps.executeUpdate();
-                }
-                try (PreparedStatement ps = conn.prepareStatement("DELETE FROM card_audit_logs WHERE student_id = ?")) {
-                    ps.setString(1, studentId.trim());
-                    ps.executeUpdate();
-                }
-                try (PreparedStatement ps = conn.prepareStatement("DELETE FROM enrollments WHERE student_id = ?")) {
-                    ps.setString(1, studentId.trim());
-                    ps.executeUpdate();
-                }
-                try (PreparedStatement ps = conn.prepareStatement("UPDATE book_loans SET student_id = NULL, borrowed = 0 WHERE student_id = ?")) {
-                    ps.setString(1, studentId.trim());
-                    ps.executeUpdate();
-                }
-
-                int affected = 0;
-                try (PreparedStatement ps = conn.prepareStatement("DELETE FROM cards WHERE student_id = ?")) {
-                    ps.setString(1, studentId.trim());
-                    affected = ps.executeUpdate();
-                }
-
-                conn.commit();
-                return affected > 0;
-            } catch (Exception e) {
-                conn.rollback();
-                throw e;
+            int affected;
+            try (PreparedStatement ps = conn.prepareStatement(
+                    "UPDATE cards SET card_status = 'REVOKED', card_locked = 1, revoke_reason = ?, "
+                            + "updated_at = CURRENT_TIMESTAMP WHERE LOWER(student_id) = LOWER(?)")) {
+                ps.setString(1, cleanReason);
+                ps.setString(2, sid);
+                affected = ps.executeUpdate();
             }
+            if (affected > 0) {
+                insertAuditLogInternal(conn, sid, "REVOKE_CARD", 0x0012,
+                        "Thu hồi thẻ: " + cleanReason, "");
+                insertAdminAuditLogInternal(conn, adminUsername, adminRole, "REVOKE_CARD", sid,
+                        "Thu hồi thẻ " + sid + " (" + cleanReason + ")");
+            }
+            conn.commit();
+            return affected > 0;
         } catch (Exception e) {
-            System.err.println("[SQLite DB] Error deleting card " + studentId + ": " + e.getMessage());
+            System.err.println("[SQLite DB] Error revoking card " + sid + ": " + e.getMessage());
             return false;
         }
+    }
+
+    /**
+     * Re-issues a new smart card for an existing student: rotates serial & RSA-1024 keys,
+     * sets card_status = ACTIVE & must_change_pin = 1, while preserving wallet balance and history.
+     */
+    public static synchronized String reissueCard(String studentId, String newSerial,
+                                                  String campusModHex, String campusExpHex,
+                                                  String walletModHex, String walletExpHex,
+                                                  String adminUsername, String adminRole) {
+        if (studentId == null || studentId.trim().isEmpty()) return null;
+        String sid = studentId.trim();
+        String serial = (newSerial != null && !newSerial.trim().isEmpty())
+                ? newSerial.trim()
+                : generateCardSerial(sid);
+        long nowSec = System.currentTimeMillis() / 1000L;
+        long expiresAt = nowSec + 4L * 365L * 86400L;
+        try (Connection conn = getConnection()) {
+            conn.setAutoCommit(false);
+            int affected;
+            String sql = "UPDATE cards SET card_serial = ?, card_status = 'ACTIVE', card_locked = 0, "
+                    + "revoke_reason = '', default_pin = '123456', must_change_pin = 1, "
+                    + "issued_at = ?, expires_at = ?, "
+                    + "public_key_modulus_hex = CASE WHEN ? != '' THEN ? ELSE public_key_modulus_hex END, "
+                    + "public_key_exponent_hex = CASE WHEN ? != '' THEN ? ELSE public_key_exponent_hex END, "
+                    + "wallet_public_key_modulus_hex = CASE WHEN ? != '' THEN ? ELSE wallet_public_key_modulus_hex END, "
+                    + "wallet_public_key_exponent_hex = CASE WHEN ? != '' THEN ? ELSE wallet_public_key_exponent_hex END, "
+                    + "updated_at = CURRENT_TIMESTAMP WHERE LOWER(student_id) = LOWER(?)";
+            try (PreparedStatement ps = conn.prepareStatement(sql)) {
+                ps.setString(1, serial);
+                ps.setLong(2, nowSec);
+                ps.setLong(3, expiresAt);
+                String cMod = campusModHex != null ? campusModHex.trim() : "";
+                String cExp = campusExpHex != null ? campusExpHex.trim() : "";
+                String wMod = walletModHex != null ? walletModHex.trim() : "";
+                String wExp = walletExpHex != null ? walletExpHex.trim() : "";
+                ps.setString(4, cMod);
+                ps.setString(5, cMod);
+                ps.setString(6, cExp);
+                ps.setString(7, cExp);
+                ps.setString(8, wMod);
+                ps.setString(9, wMod);
+                ps.setString(10, wExp);
+                ps.setString(11, wExp);
+                ps.setString(12, sid);
+                affected = ps.executeUpdate();
+            }
+            if (affected > 0) {
+                insertAuditLogInternal(conn, sid, "REISSUE_CARD", 0x0013,
+                        "Cấp lại thẻ mới (Serial: " + serial + "), bảo toàn số dư ví & lịch sử học vụ", "");
+                insertAdminAuditLogInternal(conn, adminUsername, adminRole, "REISSUE_CARD", sid,
+                        "Cấp lại thẻ " + sid + " -> Serial: " + serial);
+            }
+            conn.commit();
+            return affected > 0 ? serial : null;
+        } catch (Exception e) {
+            System.err.println("[SQLite DB] Error re-issuing card " + sid + ": " + e.getMessage());
+            return null;
+        }
+    }
+
+    /**
+     * Soft-revokes a student card via revokeCard so historical records are never destroyed.
+     */
+    public static synchronized boolean deleteCard(String studentId) {
+        return revokeCard(studentId, "Thu hồi thẻ qua quản trị", "admin", "SUPER_ADMIN");
     }
 
     /**
@@ -903,7 +1336,7 @@ public class DatabaseManager {
                 + "COALESCE(session_id, 0) AS session_id, "
                 + "COALESCE(checkin_method, 'CARD_READER') AS checkin_method "
                 + "FROM attendance_logs "
-                + (hasFilter ? "WHERE student_id = ? " : "")
+                + (hasFilter ? "WHERE LOWER(student_id) = LOWER(?) " : "")
                 + "ORDER BY timestamp_seconds DESC, id DESC";
         try (Connection conn = getConnection();
              PreparedStatement ps = conn.prepareStatement(sql)) {
@@ -978,13 +1411,13 @@ public class DatabaseManager {
     }
 
     /**
-     * Reads a card's persisted wallet balance from `cards.wallet_balance` (defaults to 500000).
+     * Reads a card's persisted wallet balance from `cards.wallet_balance` (defaults to 0).
      */
     public static synchronized int getCardWalletBalance(String studentId) {
         if (studentId == null || studentId.trim().isEmpty()) {
-            return 500000;
+            return 0;
         }
-        String sql = "SELECT wallet_balance FROM cards WHERE student_id = ?";
+        String sql = "SELECT wallet_balance FROM cards WHERE LOWER(student_id) = LOWER(?)";
         try (Connection conn = getConnection();
              PreparedStatement ps = conn.prepareStatement(sql)) {
             ps.setString(1, studentId.trim());
@@ -996,7 +1429,127 @@ public class DatabaseManager {
         } catch (Exception e) {
             System.err.println("[SQLite DB] Error reading wallet balance: " + e.getMessage());
         }
-        return 500000;
+        return 0;
+    }
+
+    public static class TopUpResult {
+        public final boolean ok;
+        public final int httpStatus;
+        public final String errorCode;
+        public final String message;
+        public final String studentId;
+        public final int balanceBefore;
+        public final int balanceAfter;
+        public final String txRef;
+
+        TopUpResult(boolean ok, int httpStatus, String errorCode, String message,
+                    String studentId, int balanceBefore, int balanceAfter, String txRef) {
+            this.ok = ok;
+            this.httpStatus = httpStatus;
+            this.errorCode = errorCode;
+            this.message = message;
+            this.studentId = studentId;
+            this.balanceBefore = balanceBefore;
+            this.balanceAfter = balanceAfter;
+            this.txRef = txRef;
+        }
+    }
+
+    /**
+     * Performs an authoritative Admin Counter Cash-In top-up in an ACID transaction.
+     */
+    public static synchronized TopUpResult topUpCardWallet(String studentId, int amount, String note,
+                                                           String adminUsername, String adminRole) {
+        if (studentId == null || studentId.trim().isEmpty()) {
+            return new TopUpResult(false, 400, "MISSING_STUDENT_ID", "Thiếu mã sinh viên.", "", 0, 0, "");
+        }
+        if (amount <= 0 || amount > 50_000_000) {
+            return new TopUpResult(false, 400, "INVALID_AMOUNT", "Số tiền nạp không hợp lệ (1 - 50.000.000 đ).",
+                    studentId.trim(), 0, 0, "");
+        }
+        long nowSec = System.currentTimeMillis() / 1000L;
+        try (Connection conn = getConnection()) {
+            conn.setAutoCommit(false);
+            String canonicalId = null;
+            int balanceBefore = 0;
+            String rawStatus = "ACTIVE";
+            long expiresAt = 0;
+            try (PreparedStatement sel = conn.prepareStatement(
+                    "SELECT student_id, COALESCE(wallet_balance, 0) AS wallet_balance, "
+                            + "COALESCE(card_status, 'ACTIVE') AS card_status, COALESCE(expires_at, 0) AS expires_at "
+                            + "FROM cards WHERE LOWER(student_id) = LOWER(?) LIMIT 1")) {
+                sel.setString(1, studentId.trim());
+                try (ResultSet rs = sel.executeQuery()) {
+                    if (rs.next()) {
+                        canonicalId = rs.getString("student_id");
+                        balanceBefore = rs.getInt("wallet_balance");
+                        rawStatus = rs.getString("card_status");
+                        expiresAt = rs.getLong("expires_at");
+                    }
+                }
+            }
+            if (canonicalId == null) {
+                conn.rollback();
+                return new TopUpResult(false, 404, "CARD_NOT_FOUND", "Không tìm thấy thẻ sinh viên " + studentId + ".",
+                        studentId.trim(), 0, 0, "");
+            }
+            if ("REVOKED".equalsIgnoreCase(rawStatus)) {
+                conn.rollback();
+                return new TopUpResult(false, 403, "CARD_REVOKED", "Thẻ đã bị thu hồi, không thể nạp tiền.",
+                        canonicalId, balanceBefore, balanceBefore, "");
+            }
+            if ("EXPIRED".equalsIgnoreCase(rawStatus) || (expiresAt > 0 && nowSec > expiresAt)) {
+                conn.rollback();
+                return new TopUpResult(false, 403, "CARD_EXPIRED", "Thẻ đã hết hạn sử dụng, không thể nạp tiền.",
+                        canonicalId, balanceBefore, balanceBefore, "");
+            }
+            long projected = (long) balanceBefore + amount;
+            if (projected > 50_000_000L) {
+                conn.rollback();
+                return new TopUpResult(false, 400, "OVER_LIMIT", "Số dư sau nạp vượt hạn mức 50.000.000 đ.",
+                        canonicalId, balanceBefore, balanceBefore, "");
+            }
+            int balanceAfter = (int) projected;
+            String actor = (adminUsername != null && !adminUsername.isEmpty()) ? adminUsername : "admin";
+            String role = (adminRole != null && !adminRole.isEmpty()) ? adminRole : "CARD_ADMIN";
+            String txRef = generateBankTxRef(nowSec, amount);
+            String cleanNote = (note != null && !note.trim().isEmpty())
+                    ? note.trim()
+                    : "Nạp tiền mặt tại quầy quản trị";
+            String counterparty = "Quầy giao dịch - " + actor;
+
+            try (PreparedStatement upd = conn.prepareStatement(
+                    "UPDATE cards SET wallet_balance = ?, updated_at = CURRENT_TIMESTAMP WHERE student_id = ?")) {
+                upd.setInt(1, balanceAfter);
+                upd.setString(2, canonicalId);
+                upd.executeUpdate();
+            }
+            try (PreparedStatement insTx = conn.prepareStatement(
+                    "INSERT INTO wallet_transactions (student_id, tx_type, amount, balance_before, balance_after, "
+                            + "tx_ref, counterparty, description, timestamp_seconds, rsa_signature_hex, verified_by_server) "
+                            + "VALUES (?, 'CREDIT', ?, ?, ?, ?, ?, ?, ?, '', 1)")) {
+                insTx.setString(1, canonicalId);
+                insTx.setInt(2, amount);
+                insTx.setInt(3, balanceBefore);
+                insTx.setInt(4, balanceAfter);
+                insTx.setString(5, txRef);
+                insTx.setString(6, counterparty);
+                insTx.setString(7, cleanNote);
+                insTx.setLong(8, nowSec);
+                insTx.executeUpdate();
+            }
+            insertAuditLogInternal(conn, canonicalId, "WALLET_CREDIT", 0x0040,
+                    "[" + txRef + "] " + counterparty + ": +" + amount + " VND", "");
+            insertAdminAuditLogInternal(conn, actor, role, "ADMIN_TOPUP", canonicalId,
+                    "Nạp " + amount + " VND tại quầy (" + txRef + "): " + cleanNote);
+
+            conn.commit();
+            return new TopUpResult(true, 200, "", "Nạp tiền tại quầy thành công!",
+                    canonicalId, balanceBefore, balanceAfter, txRef);
+        } catch (Exception e) {
+            return new TopUpResult(false, 500, "DB_ERROR", "Lỗi CSDL: " + e.getMessage(),
+                    studentId.trim(), 0, 0, "");
+        }
     }
 
     /**
@@ -1021,9 +1574,11 @@ public class DatabaseManager {
                                                                  long timestampSeconds, String rsaSignatureHex,
                                                                  boolean verified, String txRef,
                                                                  int balanceBefore, String counterparty) {
-        if (studentId == null || studentId.trim().isEmpty()) return false;
+        if (!verified || studentId == null || studentId.trim().isEmpty()) return false;
+        if (amount <= 0 || balanceAfter < 0 || balanceAfter > 50_000_000) return false;
         String sid = studentId.trim();
-        String type = (txType != null && !txType.trim().isEmpty()) ? txType.trim().toUpperCase() : "CREDIT";
+        String type = (txType != null && !txType.trim().isEmpty()) ? txType.trim().toUpperCase() : "";
+        if (!"CREDIT".equals(type) && !"DEBIT".equals(type)) return false;
         boolean isCredit = "CREDIT".equals(type);
         String desc = (description != null && !description.trim().isEmpty())
                 ? description.trim()
@@ -1047,7 +1602,21 @@ public class DatabaseManager {
 
         try (Connection conn = getConnection()) {
             conn.setAutoCommit(false);
-            ensureCardExists(conn, sid);
+            String canonicalId = null;
+            try (PreparedStatement chk = conn.prepareStatement(
+                    "SELECT student_id FROM cards WHERE LOWER(student_id) = LOWER(?) LIMIT 1")) {
+                chk.setString(1, sid);
+                try (ResultSet rs = chk.executeQuery()) {
+                    if (rs.next()) {
+                        canonicalId = rs.getString("student_id");
+                    }
+                }
+            }
+            if (canonicalId == null) {
+                conn.rollback();
+                return false;
+            }
+            sid = canonicalId;
 
             long existingId = -1L;
             String findSql = "SELECT id FROM wallet_transactions WHERE student_id = ? AND tx_type = ? "
@@ -1133,7 +1702,7 @@ public class DatabaseManager {
         String sql = "SELECT id, student_id, tx_type, amount, balance_before, balance_after, "
                 + "tx_ref, counterparty, description, timestamp_seconds, rsa_signature_hex, verified_by_server "
                 + "FROM wallet_transactions "
-                + (hasFilter ? "WHERE student_id = ? " : "")
+                + (hasFilter ? "WHERE LOWER(student_id) = LOWER(?) " : "")
                 + "ORDER BY timestamp_seconds DESC, id DESC";
         try (Connection conn = getConnection();
              PreparedStatement ps = conn.prepareStatement(sql)) {
@@ -1168,13 +1737,163 @@ public class DatabaseManager {
         return sb.toString();
     }
 
+    public static class BookRecord {
+        public int bookCode;
+        public String studentId;
+        public String borrowerName;
+        public String bookTitle;
+        public String author;
+        public boolean borrowed;
+        public long timestampSeconds;
+        public long dueTimestampSeconds;
+        public String rsaSignatureHex;
+        public boolean verifiedByServer;
+    }
+
+    public static synchronized BookRecord getBookByCode(int bookCode) {
+        String sql = "SELECT b.book_code, b.student_id, COALESCE(c.full_name, '') AS borrower_name, "
+                + "b.book_title, b.author, b.borrowed, b.timestamp_seconds, "
+                + "COALESCE(b.due_timestamp_seconds, 0) AS due_timestamp_seconds, "
+                + "COALESCE(b.rsa_signature_hex, '') AS rsa_signature_hex, "
+                + "COALESCE(b.verified_by_server, 0) AS verified_by_server "
+                + "FROM book_loans b LEFT JOIN cards c ON b.student_id = c.student_id "
+                + "WHERE b.book_code = ?";
+        try (Connection conn = getConnection();
+             PreparedStatement ps = conn.prepareStatement(sql)) {
+            ps.setInt(1, bookCode);
+            try (ResultSet rs = ps.executeQuery()) {
+                if (rs.next()) {
+                    BookRecord r = new BookRecord();
+                    r.bookCode = rs.getInt("book_code");
+                    r.studentId = rs.getString("student_id") != null ? rs.getString("student_id") : "";
+                    r.borrowerName = rs.getString("borrower_name") != null ? rs.getString("borrower_name") : "";
+                    r.bookTitle = rs.getString("book_title");
+                    r.author = rs.getString("author");
+                    r.borrowed = rs.getInt("borrowed") != 0;
+                    r.timestampSeconds = rs.getLong("timestamp_seconds");
+                    r.dueTimestampSeconds = rs.getLong("due_timestamp_seconds");
+                    r.rsaSignatureHex = rs.getString("rsa_signature_hex");
+                    r.verifiedByServer = rs.getInt("verified_by_server") != 0;
+                    return r;
+                }
+            }
+        } catch (Exception e) {
+            System.err.println("[SQLite DB] Error reading book " + bookCode + ": " + e.getMessage());
+        }
+        return null;
+    }
+
+    public static synchronized List<Integer> getBorrowedBookCodesForStudent(String studentId) {
+        List<Integer> codes = new ArrayList<>();
+        if (studentId == null || studentId.trim().isEmpty()) {
+            return codes;
+        }
+        String sql = "SELECT book_code FROM book_loans WHERE student_id = ? AND borrowed = 1 "
+                + "ORDER BY timestamp_seconds ASC, book_code ASC LIMIT 5";
+        try (Connection conn = getConnection();
+             PreparedStatement ps = conn.prepareStatement(sql)) {
+            ps.setString(1, studentId.trim());
+            try (ResultSet rs = ps.executeQuery()) {
+                while (rs.next()) {
+                    codes.add(rs.getInt("book_code"));
+                }
+            }
+        } catch (Exception e) {
+            System.err.println("[SQLite DB] Error reading borrowed books for " + studentId + ": " + e.getMessage());
+        }
+        return codes;
+    }
+
+    public static synchronized boolean markPinChanged(String studentId) {
+        return markPinChanged(studentId, "");
+    }
+
+    public static synchronized boolean markPinChanged(String studentId, String rsaSignatureHex) {
+        if (studentId == null || studentId.trim().isEmpty()) return false;
+        String sid = studentId.trim();
+        String sql = "UPDATE cards SET must_change_pin = 0, updated_at = CURRENT_TIMESTAMP WHERE LOWER(student_id) = LOWER(?)";
+        try (Connection conn = getConnection()) {
+            conn.setAutoCommit(false);
+            int updated;
+            try (PreparedStatement ps = conn.prepareStatement(sql)) {
+                ps.setString(1, sid);
+                updated = ps.executeUpdate();
+            }
+            if (updated > 0) {
+                insertAuditLogInternal(conn, sid, "STUDENT_PIN_CHANGED", 0x0011,
+                        "Sinh viên xác nhận đổi mã PIN trên thẻ chip",
+                        rsaSignatureHex != null ? rsaSignatureHex : "");
+            }
+            conn.commit();
+            return updated > 0;
+        } catch (Exception e) {
+            return false;
+        }
+    }
+
+    public static synchronized String getCardPinStatusJson(String studentId) {
+        if (studentId == null || studentId.trim().isEmpty()) return null;
+        String sql = "SELECT student_id, card_locked, COALESCE(card_status,'ACTIVE') AS card_status, "
+                + "COALESCE(expires_at,0) AS expires_at, COALESCE(must_change_pin,0) AS must_change_pin "
+                + "FROM cards WHERE LOWER(student_id) = LOWER(?) LIMIT 1";
+        try (Connection conn = getConnection();
+             PreparedStatement ps = conn.prepareStatement(sql)) {
+            ps.setString(1, studentId.trim());
+            try (ResultSet rs = ps.executeQuery()) {
+                if (!rs.next()) return null;
+                boolean locked = rs.getInt("card_locked") != 0;
+                long exp = rs.getLong("expires_at");
+                String raw = rs.getString("card_status");
+                String eff = (raw != null && !raw.trim().isEmpty())
+                        ? raw.trim().toUpperCase(java.util.Locale.ROOT)
+                        : (locked ? "PIN_LOCKED" : "ACTIVE");
+                long now = System.currentTimeMillis() / 1000L;
+                if ("ACTIVE".equals(eff) && exp > 0 && now > exp) eff = "EXPIRED";
+                if ("ACTIVE".equals(eff) && locked) eff = "PIN_LOCKED";
+                boolean mustChange = rs.getInt("must_change_pin") != 0;
+                return "{\"studentId\":\"" + esc(rs.getString("student_id")) + "\","
+                        + "\"mustChangePin\":" + mustChange + ","
+                        + "\"cardStatus\":\"" + esc(eff) + "\"}";
+            }
+        } catch (Exception e) {
+            return null;
+        }
+    }
+
+    public static synchronized String getCardDefaultPin(String studentId) {
+        if (studentId == null || studentId.trim().isEmpty()) {
+            return "123456";
+        }
+        String sql = "SELECT default_pin FROM cards WHERE LOWER(student_id) = LOWER(?)";
+        try (Connection conn = getConnection();
+             PreparedStatement ps = conn.prepareStatement(sql)) {
+            ps.setString(1, studentId.trim());
+            try (ResultSet rs = ps.executeQuery()) {
+                if (rs.next()) {
+                    String pin = rs.getString("default_pin");
+                    if (pin != null && !pin.trim().isEmpty()) {
+                        return pin.trim();
+                    }
+                }
+            }
+        } catch (Exception e) {
+            System.err.println("[SQLite DB] Error reading default PIN for " + studentId + ": " + e.getMessage());
+        }
+        return "123456";
+    }
+
     /**
      * Queries all library books and their borrowing status from `book_loans`.
      */
     public static synchronized String getAllBooksJson() {
         StringBuilder sb = new StringBuilder("[");
-        String sql = "SELECT book_code, student_id, book_title, author, borrowed, "
-                + "timestamp_seconds, rsa_signature_hex FROM book_loans ORDER BY book_code ASC";
+        String sql = "SELECT b.book_code, b.student_id, COALESCE(c.full_name, '') AS borrower_name, "
+                + "b.book_title, b.author, b.borrowed, b.timestamp_seconds, "
+                + "COALESCE(b.due_timestamp_seconds, 0) AS due_timestamp_seconds, "
+                + "COALESCE(b.rsa_signature_hex, '') AS rsa_signature_hex, "
+                + "COALESCE(b.verified_by_server, 0) AS verified_by_server "
+                + "FROM book_loans b LEFT JOIN cards c ON b.student_id = c.student_id "
+                + "ORDER BY b.book_code ASC";
         try (Connection conn = getConnection();
              PreparedStatement ps = conn.prepareStatement(sql);
              ResultSet rs = ps.executeQuery()) {
@@ -1185,11 +1904,14 @@ public class DatabaseManager {
                 sb.append("{")
                         .append("\"bookCode\":").append(rs.getInt("book_code")).append(",")
                         .append("\"studentId\":\"").append(esc(rs.getString("student_id"))).append("\",")
+                        .append("\"borrowerName\":\"").append(esc(rs.getString("borrower_name"))).append("\",")
                         .append("\"bookTitle\":\"").append(esc(rs.getString("book_title"))).append("\",")
                         .append("\"author\":\"").append(esc(rs.getString("author"))).append("\",")
                         .append("\"borrowed\":").append(rs.getInt("borrowed") != 0).append(",")
                         .append("\"timestampSeconds\":").append(rs.getLong("timestamp_seconds")).append(",")
-                        .append("\"rsaSignatureHex\":\"").append(esc(rs.getString("rsa_signature_hex"))).append("\"")
+                        .append("\"dueTimestampSeconds\":").append(rs.getLong("due_timestamp_seconds")).append(",")
+                        .append("\"rsaSignatureHex\":\"").append(esc(rs.getString("rsa_signature_hex"))).append("\",")
+                        .append("\"verifiedByServer\":").append(rs.getInt("verified_by_server") != 0)
                         .append("}");
             }
         } catch (Exception e) {
@@ -1206,6 +1928,17 @@ public class DatabaseManager {
                                                       String author, boolean borrowed,
                                                       long timestampSeconds, String rsaSignatureHex) {
         long ts = timestampSeconds > 0 ? timestampSeconds : (System.currentTimeMillis() / 1000L);
+        long dueTs = borrowed ? (ts + 14L * 86400L) : 0L;
+        boolean verified = rsaSignatureHex != null && rsaSignatureHex.trim().length() >= 64;
+        return updateBookLoan(bookCode, studentId, bookTitle, author, borrowed, ts, dueTs, rsaSignatureHex, verified);
+    }
+
+    public static synchronized boolean updateBookLoan(int bookCode, String studentId, String bookTitle,
+                                                      String author, boolean borrowed,
+                                                      long timestampSeconds, long dueTimestampSeconds,
+                                                      String rsaSignatureHex, boolean verifiedByServer) {
+        long ts = timestampSeconds > 0 ? timestampSeconds : (System.currentTimeMillis() / 1000L);
+        long dueTs = borrowed ? (dueTimestampSeconds > 0 ? dueTimestampSeconds : (ts + 14L * 86400L)) : 0L;
         try (Connection conn = getConnection()) {
             conn.setAutoCommit(false);
             if (studentId != null && !studentId.isEmpty()) {
@@ -1213,12 +1946,15 @@ public class DatabaseManager {
             }
 
             String sql = "INSERT INTO book_loans (book_code, student_id, book_title, author, "
-                    + "borrowed, timestamp_seconds, rsa_signature_hex) VALUES (?, ?, ?, ?, ?, ?, ?) "
+                    + "borrowed, timestamp_seconds, due_timestamp_seconds, rsa_signature_hex, verified_by_server) "
+                    + "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) "
                     + "ON CONFLICT(book_code) DO UPDATE SET "
                     + "student_id = excluded.student_id, "
                     + "borrowed = excluded.borrowed, "
                     + "timestamp_seconds = excluded.timestamp_seconds, "
-                    + "rsa_signature_hex = excluded.rsa_signature_hex";
+                    + "due_timestamp_seconds = excluded.due_timestamp_seconds, "
+                    + "rsa_signature_hex = excluded.rsa_signature_hex, "
+                    + "verified_by_server = excluded.verified_by_server";
             try (PreparedStatement ps = conn.prepareStatement(sql)) {
                 ps.setInt(1, bookCode);
                 ps.setString(2, borrowed ? studentId : null);
@@ -1226,7 +1962,9 @@ public class DatabaseManager {
                 ps.setString(4, (author != null && !author.isEmpty()) ? author : "Thư viện Học viện");
                 ps.setInt(5, borrowed ? 1 : 0);
                 ps.setLong(6, ts);
-                ps.setString(7, rsaSignatureHex != null ? rsaSignatureHex : "");
+                ps.setLong(7, dueTs);
+                ps.setString(8, rsaSignatureHex != null ? rsaSignatureHex : "");
+                ps.setInt(9, verifiedByServer ? 1 : 0);
                 ps.executeUpdate();
             }
 
@@ -1291,7 +2029,7 @@ public class DatabaseManager {
      */
     public static synchronized AdminUser authenticateAdmin(String username, String password) {
         if (username == null || password == null) return null;
-        String sql = "SELECT id, username, password_hash, salt, full_name, role, last_login FROM admin_accounts WHERE username = ?";
+        String sql = "SELECT id, username, password_hash, salt, full_name, role, last_login FROM admin_accounts WHERE LOWER(username) = LOWER(?)";
         try (Connection conn = getConnection();
              PreparedStatement ps = conn.prepareStatement(sql)) {
             ps.setString(1, username.trim());
@@ -1315,10 +2053,10 @@ public class DatabaseManager {
                             updatePs.executeUpdate();
                         }
 
-                        // Audit log for admin login
+                        // Audit log for admin login into admin_audit_logs (no FK constraint on cards)
                         try {
-                            insertAuditLogInternal(conn, "ADMIN", "ADMIN_LOGIN", user.id,
-                                    "Quản trị viên đăng nhập thành công: " + user.username + " (" + user.fullName + ")", "");
+                            insertAdminAuditLogInternal(conn, user.username, user.role, "ADMIN_LOGIN", "",
+                                    "Đăng nhập quản trị thành công: " + user.username + " (" + user.fullName + ")");
                         } catch (Exception ignored) {
                         }
 
@@ -1360,6 +2098,351 @@ public class DatabaseManager {
         return sb.toString();
     }
 
+    public static synchronized String createAdminAccount(String username, String password,
+                                                         String fullName, String role,
+                                                         String actorUsername, String actorRole) {
+        String u = username != null ? username.trim().toLowerCase(java.util.Locale.ROOT) : "";
+        String p = password != null ? password : "";
+        String name = fullName != null ? fullName.trim() : "";
+        String r = role != null ? role.trim().toUpperCase(java.util.Locale.ROOT) : "";
+
+        if (!u.matches("^[a-z0-9_.-]{3,32}$")) {
+            return "{\"created\":false,\"message\":\"Tên đăng nhập phải dài 3-32 ký tự (chữ thường, số, ., _, -).\"}";
+        }
+        if (p.length() < 6) {
+            return "{\"created\":false,\"message\":\"Mật khẩu phải có ít nhất 6 ký tự.\"}";
+        }
+        if (name.length() < 2) {
+            return "{\"created\":false,\"message\":\"Vui lòng nhập họ tên đầy đủ.\"}";
+        }
+        if (!"SUPER_ADMIN".equals(r) && !"CARD_ADMIN".equals(r) && !"LECTURER".equals(r) && !"LIBRARIAN".equals(r)) {
+            return "{\"created\":false,\"message\":\"Vai trò không hợp lệ (SUPER_ADMIN, CARD_ADMIN, LECTURER, LIBRARIAN).\"}";
+        }
+
+        try (Connection conn = getConnection()) {
+            try (PreparedStatement chk = conn.prepareStatement("SELECT 1 FROM admin_accounts WHERE username = ?")) {
+                chk.setString(1, u);
+                try (ResultSet rs = chk.executeQuery()) {
+                    if (rs.next()) {
+                        return "{\"created\":false,\"message\":\"Tên đăng nhập đã tồn tại.\"}";
+                    }
+                }
+            }
+
+            conn.setAutoCommit(false);
+            String salt = generateSalt();
+            String hash = hashPassword(p, salt);
+            try (PreparedStatement ins = conn.prepareStatement(
+                    "INSERT INTO admin_accounts (username, password_hash, salt, full_name, role) VALUES (?, ?, ?, ?, ?)")) {
+                ins.setString(1, u);
+                ins.setString(2, hash);
+                ins.setString(3, salt);
+                ins.setString(4, name);
+                ins.setString(5, r);
+                ins.executeUpdate();
+            }
+            insertAdminAuditLogInternal(conn, actorUsername, actorRole, "CREATE_ADMIN_ACCOUNT", "",
+                    "Tạo tài khoản nhân sự: " + u + " (" + r + ")");
+            conn.commit();
+            return "{\"created\":true,\"username\":\"" + esc(u) + "\",\"role\":\"" + esc(r) + "\"}";
+        } catch (Exception e) {
+            return "{\"created\":false,\"message\":\"Lỗi tạo tài khoản: " + esc(e.getMessage()) + "\"}";
+        }
+    }
+
+    public static synchronized String changeAdminPassword(String username, String oldPassword, String newPassword) {
+        String u = username != null ? username.trim() : "";
+        if (u.isEmpty() || oldPassword == null || newPassword == null || newPassword.length() < 6) {
+            return "{\"changed\":false,\"message\":\"Mật khẩu mới phải có ít nhất 6 ký tự.\"}";
+        }
+        try (Connection conn = getConnection()) {
+            String storedHash = "";
+            String salt = "";
+            String role = "";
+            try (PreparedStatement ps = conn.prepareStatement(
+                    "SELECT password_hash, salt, role FROM admin_accounts WHERE username = ?")) {
+                ps.setString(1, u);
+                try (ResultSet rs = ps.executeQuery()) {
+                    if (!rs.next()) {
+                        return "{\"changed\":false,\"message\":\"Không tìm thấy tài khoản.\"}";
+                    }
+                    storedHash = rs.getString("password_hash");
+                    salt = rs.getString("salt");
+                    role = rs.getString("role");
+                }
+            }
+            if (!storedHash.equalsIgnoreCase(hashPassword(oldPassword, salt))) {
+                return "{\"changed\":false,\"message\":\"Mật khẩu hiện tại không chính xác.\"}";
+            }
+
+            conn.setAutoCommit(false);
+            String newSalt = generateSalt();
+            String newHash = hashPassword(newPassword, newSalt);
+            try (PreparedStatement upd = conn.prepareStatement(
+                    "UPDATE admin_accounts SET password_hash = ?, salt = ? WHERE username = ?")) {
+                upd.setString(1, newHash);
+                upd.setString(2, newSalt);
+                upd.setString(3, u);
+                upd.executeUpdate();
+            }
+            insertAdminAuditLogInternal(conn, u, role, "CHANGE_ADMIN_PASSWORD", "",
+                    "Đổi mật khẩu tài khoản quản trị: " + u);
+            conn.commit();
+            return "{\"changed\":true,\"message\":\"Đổi mật khẩu thành công.\"}";
+        } catch (Exception e) {
+            return "{\"changed\":false,\"message\":\"Lỗi đổi mật khẩu: " + esc(e.getMessage()) + "\"}";
+        }
+    }
+
+    public static synchronized void insertAdminAuditLog(String adminUsername, String adminRole,
+                                                        String actionType, String targetStudentId,
+                                                        String description) {
+        try (Connection conn = getConnection()) {
+            conn.setAutoCommit(false);
+            insertAdminAuditLogInternal(conn, adminUsername, adminRole, actionType, targetStudentId, description);
+            conn.commit();
+        } catch (Exception ignored) {
+        }
+    }
+
+    private static void insertAdminAuditLogInternal(Connection conn, String adminUsername, String adminRole,
+                                                    String actionType, String targetStudentId,
+                                                    String description) throws SQLException {
+        String sql = "INSERT INTO admin_audit_logs (admin_username, admin_role, action_type, target_student_id, "
+                + "description, timestamp_seconds) VALUES (?, ?, ?, ?, ?, ?)";
+        try (PreparedStatement ps = conn.prepareStatement(sql)) {
+            ps.setString(1, adminUsername != null && !adminUsername.isEmpty() ? adminUsername : "system");
+            ps.setString(2, adminRole != null ? adminRole : "");
+            ps.setString(3, actionType != null ? actionType : "ADMIN_ACTION");
+            ps.setString(4, targetStudentId != null ? targetStudentId : "");
+            ps.setString(5, description != null ? description : "");
+            ps.setLong(6, System.currentTimeMillis() / 1000L);
+            ps.executeUpdate();
+        }
+    }
+
+    public static synchronized String getAuditLogsJson(String studentIdFilter, int limit) {
+        int safeLimit = Math.max(1, Math.min(200, limit > 0 ? limit : 50));
+        boolean hasFilter = studentIdFilter != null && !studentIdFilter.trim().isEmpty();
+        String sid = hasFilter ? studentIdFilter.trim() : "";
+        String sql = "SELECT source, id, actor, actor_role, student_id, action_type, item_code, description, "
+                + "rsa_signature_hex, timestamp_seconds FROM ("
+                + "SELECT 'CARD' AS source, id, student_id AS actor, 'CARD' AS actor_role, student_id, action_type, "
+                + "item_code, COALESCE(description,'') AS description, COALESCE(rsa_signature_hex,'') AS rsa_signature_hex, "
+                + "timestamp_seconds FROM card_audit_logs "
+                + (hasFilter ? "WHERE LOWER(student_id) = LOWER(?) " : "")
+                + "UNION ALL "
+                + "SELECT 'ADMIN' AS source, id, admin_username AS actor, COALESCE(admin_role,'') AS actor_role, "
+                + "COALESCE(target_student_id,'') AS student_id, action_type, 0 AS item_code, "
+                + "COALESCE(description,'') AS description, '' AS rsa_signature_hex, "
+                + "timestamp_seconds FROM admin_audit_logs "
+                + (hasFilter ? "WHERE LOWER(target_student_id) = LOWER(?) " : "")
+                + ") ORDER BY timestamp_seconds DESC, id DESC LIMIT ?";
+        StringBuilder sb = new StringBuilder("[");
+        try (Connection conn = getConnection();
+             PreparedStatement ps = conn.prepareStatement(sql)) {
+            int idx = 1;
+            if (hasFilter) {
+                ps.setString(idx++, sid);
+                ps.setString(idx++, sid);
+            }
+            ps.setInt(idx, safeLimit);
+            try (ResultSet rs = ps.executeQuery()) {
+                boolean first = true;
+                while (rs.next()) {
+                    if (!first) sb.append(",");
+                    first = false;
+                    sb.append("{")
+                            .append("\"source\":\"").append(esc(rs.getString("source"))).append("\",")
+                            .append("\"id\":").append(rs.getLong("id")).append(",")
+                            .append("\"actor\":\"").append(esc(rs.getString("actor"))).append("\",")
+                            .append("\"actorRole\":\"").append(esc(rs.getString("actor_role"))).append("\",")
+                            .append("\"studentId\":\"").append(esc(rs.getString("student_id"))).append("\",")
+                            .append("\"actionType\":\"").append(esc(rs.getString("action_type"))).append("\",")
+                            .append("\"itemCode\":").append(rs.getInt("item_code")).append(",")
+                            .append("\"description\":\"").append(esc(rs.getString("description"))).append("\",")
+                            .append("\"rsaSignatureHex\":\"").append(esc(rs.getString("rsa_signature_hex"))).append("\",")
+                            .append("\"timestampSeconds\":").append(rs.getLong("timestamp_seconds"))
+                            .append("}");
+                }
+            }
+        } catch (Exception e) {
+            System.err.println("[SQLite DB] Error querying audit logs: " + e.getMessage());
+        }
+        sb.append("]");
+        return sb.toString();
+    }
+
+    public static synchronized String getCardDetailJson(String studentId) {
+        if (studentId == null || studentId.trim().isEmpty()) return null;
+        String cardJson = getCardByIdJson(studentId.trim());
+        if (cardJson == null) return null;
+
+        String canonicalId = studentId.trim();
+        StringBuilder walletSb = new StringBuilder("[");
+        StringBuilder booksSb = new StringBuilder("[");
+        StringBuilder attSb = new StringBuilder("[");
+
+        try (Connection conn = getConnection()) {
+            try (PreparedStatement idPs = conn.prepareStatement(
+                    "SELECT student_id FROM cards WHERE LOWER(student_id) = LOWER(?) LIMIT 1")) {
+                idPs.setString(1, studentId.trim());
+                try (ResultSet irs = idPs.executeQuery()) {
+                    if (irs.next()) canonicalId = irs.getString("student_id");
+                }
+            }
+            try (PreparedStatement wPs = conn.prepareStatement(
+                    "SELECT id, tx_type, amount, balance_before, balance_after, tx_ref, counterparty, "
+                            + "description, timestamp_seconds, verified_by_server "
+                            + "FROM wallet_transactions WHERE LOWER(student_id) = LOWER(?) "
+                            + "ORDER BY timestamp_seconds DESC, id DESC LIMIT 20")) {
+                wPs.setString(1, canonicalId);
+                try (ResultSet rs = wPs.executeQuery()) {
+                    boolean first = true;
+                    while (rs.next()) {
+                        if (!first) walletSb.append(",");
+                        first = false;
+                        walletSb.append("{")
+                                .append("\"id\":").append(rs.getLong("id")).append(",")
+                                .append("\"txType\":\"").append(esc(rs.getString("tx_type"))).append("\",")
+                                .append("\"amount\":").append(rs.getInt("amount")).append(",")
+                                .append("\"balanceBefore\":").append(rs.getInt("balance_before")).append(",")
+                                .append("\"balanceAfter\":").append(rs.getInt("balance_after")).append(",")
+                                .append("\"txRef\":\"").append(esc(rs.getString("tx_ref"))).append("\",")
+                                .append("\"counterparty\":\"").append(esc(rs.getString("counterparty"))).append("\",")
+                                .append("\"description\":\"").append(esc(rs.getString("description"))).append("\",")
+                                .append("\"timestampSeconds\":").append(rs.getLong("timestamp_seconds")).append(",")
+                                .append("\"verifiedByServer\":").append(rs.getInt("verified_by_server") != 0)
+                                .append("}");
+                    }
+                }
+            }
+            try (PreparedStatement bPs = conn.prepareStatement(
+                    "SELECT book_code, book_title, author, borrowed, timestamp_seconds "
+                            + "FROM book_loans WHERE LOWER(student_id) = LOWER(?) "
+                            + "ORDER BY borrowed DESC, timestamp_seconds DESC")) {
+                bPs.setString(1, canonicalId);
+                try (ResultSet rs = bPs.executeQuery()) {
+                    boolean first = true;
+                    while (rs.next()) {
+                        if (!first) booksSb.append(",");
+                        first = false;
+                        booksSb.append("{")
+                                .append("\"bookCode\":").append(rs.getInt("book_code")).append(",")
+                                .append("\"bookTitle\":\"").append(esc(rs.getString("book_title"))).append("\",")
+                                .append("\"author\":\"").append(esc(rs.getString("author"))).append("\",")
+                                .append("\"borrowed\":").append(rs.getInt("borrowed") != 0).append(",")
+                                .append("\"timestampSeconds\":").append(rs.getLong("timestamp_seconds"))
+                                .append("}");
+                    }
+                }
+            }
+            try (PreparedStatement aPs = conn.prepareStatement(
+                    "SELECT course_code, course_name, timestamp_seconds, COALESCE(checkin_method, 'CARD_READER') AS checkin_method, "
+                            + "verified_by_server FROM attendance_logs WHERE LOWER(student_id) = LOWER(?) "
+                            + "ORDER BY timestamp_seconds DESC, id DESC LIMIT 20")) {
+                aPs.setString(1, canonicalId);
+                try (ResultSet rs = aPs.executeQuery()) {
+                    boolean first = true;
+                    while (rs.next()) {
+                        if (!first) attSb.append(",");
+                        first = false;
+                        attSb.append("{")
+                                .append("\"courseCode\":\"").append(esc(rs.getString("course_code"))).append("\",")
+                                .append("\"courseName\":\"").append(esc(rs.getString("course_name"))).append("\",")
+                                .append("\"timestampSeconds\":").append(rs.getLong("timestamp_seconds")).append(",")
+                                .append("\"checkinMethod\":\"").append(esc(rs.getString("checkin_method"))).append("\",")
+                                .append("\"verifiedByServer\":").append(rs.getInt("verified_by_server") != 0)
+                                .append("}");
+                    }
+                }
+            }
+        } catch (Exception e) {
+            System.err.println("[SQLite DB] Error querying card detail: " + e.getMessage());
+        }
+        walletSb.append("]");
+        booksSb.append("]");
+        attSb.append("]");
+        String auditJson = getAuditLogsJson(canonicalId, 20);
+
+        return "{\"card\":" + cardJson
+                + ",\"walletTransactions\":" + walletSb
+                + ",\"bookLoans\":" + booksSb
+                + ",\"attendanceLogs\":" + attSb
+                + ",\"auditLogs\":" + auditJson + "}";
+    }
+
+    public static class CardVerifyMeta {
+        public final String studentId;
+        public final String fullName;
+        public final String className;
+        public final String department;
+        public final String cardSerial;
+        public final String effectiveStatus;
+        public final String revokeReason;
+        public final int walletBalance;
+        public final int trainingScore;
+        public final int attendanceCount;
+        public final boolean labAccessGranted;
+
+        CardVerifyMeta(String studentId, String fullName, String className, String department,
+                       String cardSerial, String effectiveStatus, String revokeReason,
+                       int walletBalance, int trainingScore, int attendanceCount, boolean labAccessGranted) {
+            this.studentId = studentId;
+            this.fullName = fullName;
+            this.className = className;
+            this.department = department;
+            this.cardSerial = cardSerial;
+            this.effectiveStatus = effectiveStatus;
+            this.revokeReason = revokeReason;
+            this.walletBalance = walletBalance;
+            this.trainingScore = trainingScore;
+            this.attendanceCount = attendanceCount;
+            this.labAccessGranted = labAccessGranted;
+        }
+    }
+
+    public static synchronized CardVerifyMeta getCardVerifyMeta(String studentId) {
+        if (studentId == null || studentId.trim().isEmpty()) return null;
+        String sql = "SELECT student_id, full_name, class_name, department, COALESCE(card_serial,'') AS card_serial, "
+                + "card_locked, COALESCE(card_status,'ACTIVE') AS card_status, COALESCE(expires_at,0) AS expires_at, "
+                + "COALESCE(revoke_reason,'') AS revoke_reason, COALESCE(wallet_balance,0) AS wallet_balance, "
+                + "training_score, attendance_count, lab_access_granted "
+                + "FROM cards WHERE LOWER(student_id) = LOWER(?) LIMIT 1";
+        try (Connection conn = getConnection();
+             PreparedStatement ps = conn.prepareStatement(sql)) {
+            ps.setString(1, studentId.trim());
+            try (ResultSet rs = ps.executeQuery()) {
+                if (!rs.next()) return null;
+                boolean locked = rs.getInt("card_locked") != 0;
+                long exp = rs.getLong("expires_at");
+                String raw = rs.getString("card_status");
+                String eff = (raw != null && !raw.trim().isEmpty())
+                        ? raw.trim().toUpperCase(java.util.Locale.ROOT)
+                        : (locked ? "PIN_LOCKED" : "ACTIVE");
+                long now = System.currentTimeMillis() / 1000L;
+                if ("ACTIVE".equals(eff) && exp > 0 && now > exp) eff = "EXPIRED";
+                if ("ACTIVE".equals(eff) && locked) eff = "PIN_LOCKED";
+                return new CardVerifyMeta(
+                        rs.getString("student_id"),
+                        rs.getString("full_name"),
+                        rs.getString("class_name"),
+                        rs.getString("department"),
+                        rs.getString("card_serial"),
+                        eff,
+                        rs.getString("revoke_reason"),
+                        rs.getInt("wallet_balance"),
+                        rs.getInt("training_score"),
+                        rs.getInt("attendance_count"),
+                        rs.getInt("lab_access_granted") != 0
+                );
+            }
+        } catch (Exception e) {
+            System.err.println("[SQLite DB] Error querying verify meta: " + e.getMessage());
+            return new CardVerifyMeta("", "", "", "", "", "DB_ERROR", "", 0, 0, 0, false);
+        }
+    }
+
     /**
      * Records an on-card APDU action (attendance, borrow, return, lab door access) directly into SQLite.
      */
@@ -1379,6 +2462,10 @@ public class DatabaseManager {
      * Returns a comprehensive JSON summary of all relational tables in `smartcard.db`.
      */
     public static synchronized String getDatabaseSummaryJson() {
+        return getDatabaseSummaryJson(true);
+    }
+
+    public static synchronized String getDatabaseSummaryJson(boolean includeAdmins) {
         int totalCards = 0;
         int lockedCards = 0;
         int totalAttendance = 0;
@@ -1400,7 +2487,8 @@ public class DatabaseManager {
             try (ResultSet rs = stmt.executeQuery("SELECT COUNT(*) FROM book_loans WHERE borrowed = 1")) {
                 if (rs.next()) borrowedBooks = rs.getInt(1);
             }
-            try (ResultSet rs = stmt.executeQuery("SELECT COUNT(*) FROM card_audit_logs")) {
+            try (ResultSet rs = stmt.executeQuery(
+                    "SELECT (SELECT COUNT(*) FROM card_audit_logs) + (SELECT COUNT(*) FROM admin_audit_logs)")) {
                 if (rs.next()) totalAuditLogs = rs.getInt(1);
             }
             try (ResultSet rs = stmt.executeQuery("SELECT COUNT(*) FROM admin_accounts")) {
@@ -1414,16 +2502,47 @@ public class DatabaseManager {
                         + "\"totalAttendance\":%d,\"borrowedBooks\":%d,\"totalAuditLogs\":%d,\"totalAdmins\":%d,"
                         + "\"cards\":%s,\"attendance\":%s,\"books\":%s,\"admins\":%s}",
                 esc(DB_FILE.getPath()), totalCards, lockedCards, totalAttendance, borrowedBooks, totalAuditLogs, totalAdmins,
-                getAllCardsJson(), getAllAttendanceJson(), getAllBooksJson(), getAllAdminAccountsJson()
+                getAllCardsJson(), getAllAttendanceJson(), getAllBooksJson(),
+                includeAdmins ? getAllAdminAccountsJson() : "[]"
         );
     }
 
+    public static synchronized String resolveCanonicalStudentId(String studentId) {
+        if (studentId == null || studentId.trim().isEmpty()) return null;
+        String sql = "SELECT student_id FROM cards WHERE LOWER(student_id) = LOWER(?) LIMIT 1";
+        try (Connection conn = getConnection();
+             PreparedStatement ps = conn.prepareStatement(sql)) {
+            ps.setString(1, studentId.trim());
+            try (ResultSet rs = ps.executeQuery()) {
+                if (rs.next()) {
+                    return rs.getString("student_id");
+                }
+            }
+        } catch (Exception ignored) {
+        }
+        return null;
+    }
+
     private static void ensureCardExists(Connection conn, String studentId) throws SQLException {
-        String sql = "INSERT OR IGNORE INTO cards (student_id, full_name, dob, class_name, department) "
-                + "VALUES (?, ?, '01/01/2003', 'CT7C', 'An toàn Thông tin')";
+        if (studentId == null || studentId.trim().isEmpty()) return;
+        try (PreparedStatement chk = conn.prepareStatement(
+                "SELECT 1 FROM cards WHERE LOWER(student_id) = LOWER(?) LIMIT 1")) {
+            chk.setString(1, studentId.trim());
+            try (ResultSet rs = chk.executeQuery()) {
+                if (rs.next()) return;
+            }
+        }
+        long nowSec = System.currentTimeMillis() / 1000L;
+        long expiresAt = nowSec + 4L * 365L * 86400L;
+        String sql = "INSERT OR IGNORE INTO cards (student_id, full_name, dob, class_name, department, "
+                + "card_serial, card_status, issued_at, expires_at) "
+                + "VALUES (?, ?, '01/01/2003', 'CT7C', 'An toàn Thông tin', ?, 'ACTIVE', ?, ?)";
         try (PreparedStatement ps = conn.prepareStatement(sql)) {
-            ps.setString(1, studentId);
-            ps.setString(2, "Sinh viên " + studentId);
+            ps.setString(1, studentId.trim());
+            ps.setString(2, "Sinh viên " + studentId.trim());
+            ps.setString(3, generateCardSerial(studentId.trim()));
+            ps.setLong(4, nowSec);
+            ps.setLong(5, expiresAt);
             ps.executeUpdate();
         }
     }
@@ -1499,7 +2618,7 @@ public class DatabaseManager {
 
     public static synchronized CardPublicKeyRecord getCardPublicKey(String studentId) {
         if (studentId == null || studentId.trim().isEmpty()) return null;
-        String sql = "SELECT public_key_modulus_hex, public_key_exponent_hex FROM cards WHERE student_id = ?";
+        String sql = "SELECT public_key_modulus_hex, public_key_exponent_hex FROM cards WHERE LOWER(student_id) = LOWER(?)";
         try (Connection conn = getConnection();
              PreparedStatement ps = conn.prepareStatement(sql)) {
             ps.setString(1, studentId.trim());
@@ -1524,7 +2643,7 @@ public class DatabaseManager {
             return false;
         }
         String sql = "UPDATE cards SET public_key_modulus_hex = ?, public_key_exponent_hex = ?, "
-                + "updated_at = CURRENT_TIMESTAMP WHERE student_id = ?";
+                + "updated_at = CURRENT_TIMESTAMP WHERE LOWER(student_id) = LOWER(?)";
         try (Connection conn = getConnection();
              PreparedStatement ps = conn.prepareStatement(sql)) {
             ps.setString(1, modulusHex.trim());
@@ -1539,7 +2658,7 @@ public class DatabaseManager {
 
     public static synchronized CardPublicKeyRecord getWalletPublicKey(String studentId) {
         if (studentId == null || studentId.trim().isEmpty()) return null;
-        String sql = "SELECT wallet_public_key_modulus_hex, wallet_public_key_exponent_hex FROM cards WHERE student_id = ?";
+        String sql = "SELECT wallet_public_key_modulus_hex, wallet_public_key_exponent_hex FROM cards WHERE LOWER(student_id) = LOWER(?)";
         try (Connection conn = getConnection();
              PreparedStatement ps = conn.prepareStatement(sql)) {
             ps.setString(1, studentId.trim());
@@ -1557,6 +2676,26 @@ public class DatabaseManager {
         return null;
     }
 
+    public static synchronized int[] getCardAcademicFlags(String studentId) {
+        if (studentId == null || studentId.trim().isEmpty()) return null;
+        String sql = "SELECT training_score, attendance_count, lab_access_granted FROM cards WHERE LOWER(student_id) = LOWER(?) LIMIT 1";
+        try (Connection conn = getConnection();
+             PreparedStatement ps = conn.prepareStatement(sql)) {
+            ps.setString(1, studentId.trim());
+            try (ResultSet rs = ps.executeQuery()) {
+                if (rs.next()) {
+                    return new int[]{
+                            rs.getInt("training_score"),
+                            rs.getInt("attendance_count"),
+                            rs.getInt("lab_access_granted")
+                    };
+                }
+            }
+        } catch (Exception ignored) {
+        }
+        return null;
+    }
+
     public static synchronized boolean updateWalletPublicKey(String studentId, String modulusHex, String exponentHex) {
         if (studentId == null || studentId.trim().isEmpty()
                 || modulusHex == null || modulusHex.trim().isEmpty()
@@ -1564,7 +2703,7 @@ public class DatabaseManager {
             return false;
         }
         String sql = "UPDATE cards SET wallet_public_key_modulus_hex = ?, wallet_public_key_exponent_hex = ?, "
-                + "updated_at = CURRENT_TIMESTAMP WHERE student_id = ?";
+                + "updated_at = CURRENT_TIMESTAMP WHERE LOWER(student_id) = LOWER(?)";
         try (Connection conn = getConnection();
              PreparedStatement ps = conn.prepareStatement(sql)) {
             ps.setString(1, modulusHex.trim());
@@ -1622,7 +2761,7 @@ public class DatabaseManager {
                 + " WHERE a.student_id = e.student_id AND a.course_code = c.course_code) AS last_attended_at "
                 + "FROM enrollments e "
                 + "JOIN courses c ON c.course_code = e.course_code "
-                + "WHERE e.student_id = ? "
+                + "WHERE LOWER(e.student_id) = LOWER(?) "
                 + "ORDER BY c.course_code ASC";
         try (Connection conn = getConnection();
              PreparedStatement ps = conn.prepareStatement(sql)) {
@@ -1657,7 +2796,7 @@ public class DatabaseManager {
                 || courseCode == null || courseCode.trim().isEmpty()) {
             return false;
         }
-        String sql = "SELECT 1 FROM enrollments WHERE student_id = ? AND course_code = ? LIMIT 1";
+        String sql = "SELECT 1 FROM enrollments WHERE LOWER(student_id) = LOWER(?) AND LOWER(course_code) = LOWER(?) LIMIT 1";
         try (Connection conn = getConnection();
              PreparedStatement ps = conn.prepareStatement(sql)) {
             ps.setString(1, studentId.trim());

@@ -19,7 +19,13 @@ public class StudentCardRecord {
     private String walletPublicKeyModulusHex;
     private String walletPublicKeyExponentHex;
     private String rawAesCiphertextHex;
-    private int walletBalance = 500000;
+    private int walletBalance = 0;
+    private String cardSerial;
+    private String cardStatus;
+    private long issuedAt;
+    private long expiresAt;
+    private String revokeReason;
+    private boolean mustChangePin;
 
     public StudentCardRecord() {
     }
@@ -197,5 +203,60 @@ public class StudentCardRecord {
 
     public void setWalletBalance(int walletBalance) {
         this.walletBalance = walletBalance;
+    }
+
+    public String getCardSerial() {
+        return cardSerial;
+    }
+
+    public void setCardSerial(String cardSerial) {
+        this.cardSerial = cardSerial;
+    }
+
+    public String getCardStatus() {
+        return cardStatus;
+    }
+
+    public void setCardStatus(String cardStatus) {
+        this.cardStatus = cardStatus;
+    }
+
+    public long getIssuedAt() {
+        return issuedAt;
+    }
+
+    public void setIssuedAt(long issuedAt) {
+        this.issuedAt = issuedAt;
+    }
+
+    public long getExpiresAt() {
+        return expiresAt;
+    }
+
+    public void setExpiresAt(long expiresAt) {
+        this.expiresAt = expiresAt;
+    }
+
+    public String getRevokeReason() {
+        return revokeReason;
+    }
+
+    public void setRevokeReason(String revokeReason) {
+        this.revokeReason = revokeReason;
+    }
+
+    public boolean isMustChangePin() {
+        return mustChangePin;
+    }
+
+    public void setMustChangePin(boolean mustChangePin) {
+        this.mustChangePin = mustChangePin;
+    }
+
+    public String getEffectiveStatus() {
+        if (cardStatus != null && !cardStatus.trim().isEmpty()) {
+            return cardStatus.trim().toUpperCase(java.util.Locale.ROOT);
+        }
+        return cardLocked ? "PIN_LOCKED" : "ACTIVE";
     }
 }

@@ -1,0 +1,12 @@
+<JavaCardConfiguration name="smartstudent">
+    <Config activeconfig="Debug">
+        <ConfigItem name="Debug" chipPack="JAVACOS">
+            <InstallConfig>
+                <PKG project_name="smartstudent" pkg_name="smartstudent" aid="A0 00 00 00 62 03 01 0C 06" major="1" minor="0">
+                    <APPLET aid="A0 00 00 00 62 03 01 0C 06 01" authority="" instanceaid="" parameter="" privileges="" index="-5200" name="SmartCampusApplet" />
+                </PKG>
+            </InstallConfig>
+            <ScriptConfig before_build="" after_build="" />
+        </ConfigItem>
+    </Config>
+</JavaCardConfiguration>

@@ -43,9 +43,14 @@ public class AdminLoginActivity extends BaseSecureActivity {
         applySafeAreaPadding(findViewById(R.id.adminLoginRoot), true, true);
 
         // If already logged in with an active admin session, go directly to Dashboard
-        if (AdminSessionManager.getInstance(this).isLoggedIn()) {
+        AdminSessionManager sessionManager = AdminSessionManager.getInstance(this);
+        if (sessionManager.isLoggedIn() && sessionManager.hasRole("SUPER_ADMIN", "CARD_ADMIN")) {
+            ApduClient.getInstance().setAdminAuthToken(sessionManager.getToken());
             openDashboardAndFinish();
             return;
+        } else if (sessionManager.isLoggedIn()) {
+            sessionManager.clearSession();
+            ApduClient.getInstance().clearAdminAuthToken();
         }
 
         bindViews();
@@ -87,12 +92,20 @@ public class AdminLoginActivity extends BaseSecureActivity {
             mainHandler.post(() -> {
                 setLoading(false);
                 if (result.success) {
+                    String role = result.role != null ? result.role : "SUPER_ADMIN";
+                    if (!"SUPER_ADMIN".equalsIgnoreCase(role) && !"CARD_ADMIN".equalsIgnoreCase(role)) {
+                        ApduClient.getInstance().setAdminAuthToken(result.token);
+                        executor.execute(() -> ApduClient.getInstance().logoutAdmin());
+                        showError("Tài khoản (" + role + ") chỉ dùng trên Cổng PC Web (Giảng viên / Thủ thư). Vui lòng dùng tài khoản Quản trị hoặc Phòng Đào tạo.");
+                        return;
+                    }
                     AdminSessionManager.getInstance(this).saveAdminSession(
                             result.token,
                             result.username != null ? result.username : username,
                             result.fullName != null ? result.fullName : "Quản trị viên",
-                            result.role != null ? result.role : "SUPER_ADMIN"
+                            role
                     );
+                    ApduClient.getInstance().setAdminAuthToken(result.token);
                     Toast.makeText(this, "Đăng nhập thành công: " + (result.fullName != null ? result.fullName : username), Toast.LENGTH_SHORT).show();
                     openDashboardAndFinish();
                 } else {

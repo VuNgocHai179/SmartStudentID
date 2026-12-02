@@ -20,6 +20,7 @@ final class ApduConstants {
     // Group 2: RSA-1024 asymmetric cryptography
     static final byte INS_GET_PUBLIC_KEY = (byte) 0x13;
     static final byte INS_SIGN_CHALLENGE = (byte) 0x14;
+    static final byte INS_RSA_DECRYPT = (byte) 0x15;
 
     // Group 3: Encrypted student profile & WebP avatar
     static final byte INS_SET_STUDENT_INFO = (byte) 0x20;
@@ -36,6 +37,7 @@ final class ApduConstants {
     // P1 sub-commands
     static final byte P1_PUK_UNBLOCK = (byte) 0x00;
     static final byte P1_PUK_LOCK = (byte) 0x01;
+    static final byte P1_PUK_ADMIN_SESSION = (byte) 0x02;
 
     static final byte P1_RSA_GEN_AND_GET_MOD = (byte) 0x00;
     static final byte P1_RSA_GET_MOD = (byte) 0x01;
@@ -58,6 +60,7 @@ final class ApduConstants {
 
     // PIN, PUK & cryptographic sizing
     static final byte PIN_TRY_LIMIT = (byte) 3;
+    static final byte PUK_TRY_LIMIT = (byte) 5;
     static final byte MIN_PIN_SIZE = (byte) 4;
     static final byte MAX_PIN_SIZE = (byte) 8;
     static final byte PUK_SIZE = (byte) 8;
@@ -65,6 +68,7 @@ final class ApduConstants {
     static final short AES_BLOCK_SIZE = (short) 16;
     static final short AES_KEY_SIZE = (short) 16;
     static final short SHA1_DIGEST_SIZE = (short) 20;
+    static final short RSA_1024_BLOCK_SIZE = (short) 128;
 
     // EEPROM & transient RAM buffer sizing
     static final short MAX_INFO_SIZE = (short) 256;
@@ -79,4 +83,5 @@ final class ApduConstants {
     static final short SW_PIN_TRIES_PREFIX = (short) 0x63C0;
     static final short SW_WRONG_PUK = (short) 0x6300;
     static final short SW_AUTH_BLOCKED = (short) 0x6983;
+    static final short SW_PUK_BLOCKED = (short) 0x6984;
 }
