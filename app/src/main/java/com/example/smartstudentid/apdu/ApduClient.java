@@ -24,6 +24,7 @@ import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
 import java.security.KeyPair;
 import java.security.KeyPairGenerator;
+import java.security.MessageDigest;
 import java.security.Signature;
 import java.security.interfaces.RSAPublicKey;
 import java.util.ArrayList;
@@ -31,6 +32,7 @@ import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
 import javax.crypto.Cipher;
+import javax.crypto.spec.IvParameterSpec;
 import javax.crypto.spec.SecretKeySpec;
 
 /**
@@ -54,6 +56,7 @@ public class ApduClient {
     };
 
     private volatile String serverBaseUrl = "http://127.0.0.1:8080";
+    private volatile String adminAuthToken = "";
     private volatile String activeSelectedAidHex = "";
     private volatile String transientWalletPin = null;
     private volatile boolean autoWalletPinSyncBlocked = false;
@@ -87,6 +90,18 @@ public class ApduClient {
 
     public String getServerBaseUrl() {
         return serverBaseUrl;
+    }
+
+    public void setAdminAuthToken(String token) {
+        this.adminAuthToken = token != null ? token.trim() : "";
+    }
+
+    public String getAdminAuthToken() {
+        return adminAuthToken;
+    }
+
+    public void clearAdminAuthToken() {
+        this.adminAuthToken = "";
     }
 
     /**
@@ -289,13 +304,43 @@ public class ApduClient {
      * Switches the active virtual card on both the PC Bridge Server and local fallback engine.
      */
     public void activateVirtualCard(String studentId, String pipeDelimitedInfo, String pin) {
+        activateVirtualCardWithResult(studentId, pipeDelimitedInfo, pin);
+    }
+
+    public HttpJsonResult activateVirtualCardWithResult(String studentId, String pipeDelimitedInfo, String pin) {
         activeSelectedAidHex = "";
         transientWalletPin = null;
         autoWalletPinSyncBlocked = false;
         localFallback.loadSnapshot(studentId, pipeDelimitedInfo, pin);
         String json = String.format("{\"studentId\":\"%s\",\"studentInfo\":\"%s\",\"pin\":\"%s\"}",
                 escapeJsonString(studentId), escapeJsonString(pipeDelimitedInfo), escapeJsonString(pin));
-        postJsonSilently("/api/activate-card", json);
+        return postJsonWithResult("/api/activate-card", json);
+    }
+
+    public HttpJsonResult activateVirtualCardForNewIssue(String studentId, String pipeDelimitedInfo, String pin) {
+        activeSelectedAidHex = "";
+        transientWalletPin = null;
+        autoWalletPinSyncBlocked = false;
+        String json = String.format("{\"studentId\":\"%s\",\"studentInfo\":\"%s\",\"pin\":\"%s\",\"prepareNewCard\":true}",
+                escapeJsonString(studentId), escapeJsonString(pipeDelimitedInfo), escapeJsonString(pin));
+        HttpJsonResult res = postJsonWithResult("/api/activate-card", json);
+        if (res.isOk() || res.isNetworkError()) {
+            localFallback.loadSnapshot(studentId, pipeDelimitedInfo, pin);
+        }
+        return res;
+    }
+
+    public HttpJsonResult activateBlankCardForReissue(String studentId, String pipeDelimitedInfo, String pin) {
+        activeSelectedAidHex = "";
+        transientWalletPin = null;
+        autoWalletPinSyncBlocked = false;
+        String json = String.format("{\"studentId\":\"%s\",\"studentInfo\":\"%s\",\"pin\":\"%s\",\"freshBlankCard\":true}",
+                escapeJsonString(studentId), escapeJsonString(pipeDelimitedInfo), escapeJsonString(pin));
+        HttpJsonResult res = postJsonWithResult("/api/activate-card", json);
+        if (res.isOk() || res.isNetworkError()) {
+            localFallback.loadSnapshot(studentId, pipeDelimitedInfo, pin);
+        }
+        return res;
     }
 
     // =========================================================================
@@ -305,6 +350,71 @@ public class ApduClient {
     public void syncCardToServerDb(StudentCardRecord card) {
         if (card == null) return;
         postJsonSilently("/api/cards", gson.toJson(card));
+    }
+
+    public HttpJsonResult syncCardToServerDbWithResult(StudentCardRecord card) {
+        return syncCardToServerDbWithResult(card, false);
+    }
+
+    public HttpJsonResult syncCardToServerDbWithResult(StudentCardRecord card, boolean createOnly) {
+        return syncCardToServerDbWithResult(card, createOnly, card != null ? card.getWalletBalance() : 0);
+    }
+
+    public HttpJsonResult syncCardToServerDbWithResult(StudentCardRecord card, boolean createOnly, int initialBalance) {
+        if (card == null) return new HttpJsonResult(400, "{\"message\":\"Dữ liệu thẻ không hợp lệ\"}");
+        JsonObject payload = gson.toJsonTree(card).getAsJsonObject();
+        if (createOnly) {
+            payload.addProperty("createOnly", true);
+            payload.addProperty("initialBalance", Math.max(0, initialBalance));
+        }
+        HttpJsonResult res = postJsonWithResult("/api/cards", payload.toString());
+        if (createOnly && res.isOk()) {
+            localFallback.syncFallbackBalance(card.getStudentId(), Math.max(0, initialBalance));
+        }
+        return res;
+    }
+
+    public HttpJsonResult topUpCardOnServer(String studentId, int amount, String note) {
+        JsonObject obj = new JsonObject();
+        obj.addProperty("studentId", studentId != null ? studentId : "");
+        obj.addProperty("amount", amount);
+        obj.addProperty("note", note != null ? note : "");
+        HttpJsonResult res = postJsonWithResult("/api/cards/topup", obj.toString());
+        if (res.isOk() && studentId != null) {
+            try {
+                JsonObject body = com.google.gson.JsonParser.parseString(res.body).getAsJsonObject();
+                if (body.has("balanceAfter")) {
+                    localFallback.syncFallbackBalance(studentId, body.get("balanceAfter").getAsInt());
+                }
+            } catch (Exception ignored) {
+            }
+        }
+        return res;
+    }
+
+    public HttpJsonResult revokeCardOnServer(String studentId, String reason) {
+        JsonObject obj = new JsonObject();
+        obj.addProperty("studentId", studentId != null ? studentId : "");
+        obj.addProperty("reason", reason != null ? reason : "");
+        return postJsonWithResult("/api/cards/revoke", obj.toString());
+    }
+
+    public HttpJsonResult reissueCardOnServer(String studentId, String campusModHex, String campusExpHex,
+                                              String walletModHex, String walletExpHex) {
+        JsonObject obj = new JsonObject();
+        obj.addProperty("studentId", studentId != null ? studentId : "");
+        obj.addProperty("publicKeyModulusHex", campusModHex != null ? campusModHex : "");
+        obj.addProperty("publicKeyExponentHex", campusExpHex != null ? campusExpHex : "");
+        obj.addProperty("walletPublicKeyModulusHex", walletModHex != null ? walletModHex : "");
+        obj.addProperty("walletPublicKeyExponentHex", walletExpHex != null ? walletExpHex : "");
+        return postJsonWithResult("/api/cards/reissue", obj.toString());
+    }
+
+    public HttpJsonResult syncPukLockStateOnServer(String studentId, boolean locked) {
+        JsonObject obj = new JsonObject();
+        obj.addProperty("studentId", studentId != null ? studentId : "");
+        obj.addProperty("locked", locked);
+        return postJsonWithResult("/api/cards/lock-state", obj.toString());
     }
 
     public List<StudentCardRecord> fetchCardsFromServerDb() {
@@ -332,6 +442,104 @@ public class ApduClient {
                 lock ? ApduCommands.P1_PUK_LOCK : ApduCommands.P1_PUK_UNBLOCK,
                 (byte) 0x00,
                 puk != null ? puk.getBytes(StandardCharsets.UTF_8) : new byte[0]);
+    }
+
+    /**
+     * Opens a transient PUK-authorized admin session (INS 0x12 P1=0x02) on SmartCampusApplet
+     * without knowing or resetting the student's PIN.
+     */
+    public CardResponse openPukAdminSession(String puk) {
+        return sendApdu(ApduCommands.CLA_SMART_STUDENT,
+                ApduCommands.INS_UNBLOCK_CARD_PUK,
+                ApduCommands.P1_PUK_ADMIN_SESSION,
+                (byte) 0x00,
+                puk != null ? puk.getBytes(StandardCharsets.UTF_8) : new byte[0]);
+    }
+
+    /**
+     * Unlocks only BankWalletApplet using the Admin PUK without resetting SmartCampusApplet PIN.
+     */
+    public CardResponse unlockWalletOnlyWithPuk(String puk) {
+        CardResponse selWallet = selectWalletApplet();
+        if (!selWallet.isSuccess()) {
+            return selWallet;
+        }
+        CardResponse walletResp = sendPukAdminAction(puk, false);
+        selectCampusApplet();
+        return walletResp;
+    }
+
+    public HttpJsonResult fetchCardPinStatus(String studentId) {
+        String enc = "";
+        try {
+            enc = studentId != null ? URLEncoder.encode(studentId.trim(), "UTF-8") : "";
+        } catch (Exception ignored) {
+        }
+        return getJsonWithResult("/api/cards/pin-status?studentId=" + enc);
+    }
+
+    public HttpJsonResult notifyPinChangedOnServer(String studentId) {
+        String sid = studentId != null ? studentId.trim() : "";
+        long tsSec = System.currentTimeMillis() / 1000L;
+        String canonical = "PIN_CHANGED|" + sid + "|" + tsSec;
+        CardResponse sigResp = sendApdu(
+                ApduCommands.CLA_SMART_STUDENT,
+                ApduCommands.INS_SIGN_CHALLENGE,
+                (byte) 0x00,
+                (byte) 0x00,
+                canonical.getBytes(StandardCharsets.UTF_8)
+        );
+        String sigHex = (sigResp != null && sigResp.isSuccess() && sigResp.getData() != null)
+                ? ApduCommands.bytesToHexCompact(sigResp.getData())
+                : "";
+        JsonObject obj = new JsonObject();
+        obj.addProperty("studentId", sid);
+        obj.addProperty("timestampSeconds", tsSec);
+        obj.addProperty("rsaSignatureHex", sigHex);
+        return postJsonWithResult("/api/cards/pin-changed", obj.toString());
+    }
+
+    /**
+     * Flow 2: Requests a single-use 16-byte random authentication challenge from BridgeServer (Auth Server + ID DB).
+     */
+    public HttpJsonResult requestServerAuthChallenge(String studentId) {
+        JsonObject obj = new JsonObject();
+        obj.addProperty("studentId", studentId != null ? studentId.trim() : "");
+        return postJsonWithResult("/api/auth/challenge", obj.toString());
+    }
+
+    /**
+     * Flow 2: Submits the card chip's RSA-1024 signature to BridgeServer for verification against ID Database K_pub.
+     */
+    public HttpJsonResult verifyServerAuthChallenge(String challengeId, String studentId, String signatureHex) {
+        JsonObject obj = new JsonObject();
+        obj.addProperty("challengeId", challengeId != null ? challengeId.trim() : "");
+        obj.addProperty("studentId", studentId != null ? studentId.trim() : "");
+        obj.addProperty("signatureHex", signatureHex != null ? signatureHex.trim() : "");
+        return postJsonWithResult("/api/auth/verify-challenge", obj.toString());
+    }
+
+    /**
+     * Flow 3: Encrypts plaintext using the card's stored RSA-1024 Public Key (K_pub) on BridgeServer.
+     */
+    public HttpJsonResult encryptPlaintextWithServerPublicKey(String studentId, String plaintext) {
+        JsonObject obj = new JsonObject();
+        obj.addProperty("studentId", studentId != null ? studentId.trim() : "");
+        obj.addProperty("plaintext", plaintext != null ? plaintext : "");
+        return postJsonWithResult("/api/crypto/rsa-encrypt", obj.toString());
+    }
+
+    /**
+     * Flow 3: Sends a 128-byte RSA-1024 PKCS#1 ciphertext to the card for decryption by K_priv (INS 0x15).
+     */
+    public CardResponse decryptWithCardRsaPrivateKey(byte[] ciphertext128) {
+        return sendApdu(
+                ApduCommands.CLA_SMART_STUDENT,
+                ApduCommands.INS_RSA_DECRYPT,
+                (byte) 0x00,
+                (byte) 0x00,
+                ciphertext128 != null ? ciphertext128 : new byte[0]
+        );
     }
 
     public void syncUnblockAllCardsOnServerDb() {
@@ -614,6 +822,187 @@ public class ApduClient {
         }
     }
 
+    public void logoutAdmin() {
+        String token = this.adminAuthToken;
+        if (token != null && !token.isEmpty()) {
+            postJsonWithResult("/api/auth/admin-logout", "{}");
+        }
+        this.adminAuthToken = "";
+    }
+
+    public HttpJsonResult fetchAdminAccounts() {
+        return getJsonWithResult("/api/admin/accounts");
+    }
+
+    public HttpJsonResult createAdminAccount(String username, String password, String fullName, String role) {
+        JsonObject obj = new JsonObject();
+        obj.addProperty("username", username != null ? username : "");
+        obj.addProperty("password", password != null ? password : "");
+        obj.addProperty("fullName", fullName != null ? fullName : "");
+        obj.addProperty("role", role != null ? role : "");
+        return postJsonWithResult("/api/admin/accounts", obj.toString());
+    }
+
+    public HttpJsonResult changeAdminPassword(String oldPassword, String newPassword) {
+        JsonObject obj = new JsonObject();
+        obj.addProperty("oldPassword", oldPassword != null ? oldPassword : "");
+        obj.addProperty("newPassword", newPassword != null ? newPassword : "");
+        return postJsonWithResult("/api/admin/change-password", obj.toString());
+    }
+
+    public HttpJsonResult fetchAuditLogs(String studentId, int limit) {
+        StringBuilder path = new StringBuilder("/api/audit-logs?limit=").append(limit > 0 ? limit : 50);
+        if (studentId != null && !studentId.trim().isEmpty()) {
+            try {
+                path.append("&studentId=").append(URLEncoder.encode(studentId.trim(), "UTF-8"));
+            } catch (Exception ignored) {
+            }
+        }
+        return getJsonWithResult(path.toString());
+    }
+
+    public HttpJsonResult fetchCardsWithResult() {
+        return getJsonWithResult("/api/cards");
+    }
+
+    public HttpJsonResult fetchCardDetail(String studentId) {
+        String encoded = "";
+        try {
+            encoded = studentId != null ? URLEncoder.encode(studentId.trim(), "UTF-8") : "";
+        } catch (Exception ignored) {
+        }
+        return getJsonWithResult("/api/cards/detail?studentId=" + encoded);
+    }
+
+    public HttpJsonResult verifyIdentityQrOnServer(String qrPayload) {
+        JsonObject obj = new JsonObject();
+        obj.addProperty("qrPayload", qrPayload != null ? qrPayload : "");
+        return postJsonWithResult("/api/identity/verify-qr", obj.toString());
+    }
+
+    public String fetchActiveReaderStudentId() {
+        String resp = getJsonSilently("/api/status");
+        if (resp != null && !resp.isEmpty()) {
+            try {
+                JsonObject obj = JsonParser.parseString(resp).getAsJsonObject();
+                if (obj.has("activeStudentId") && !obj.get("activeStudentId").isJsonNull()) {
+                    return obj.get("activeStudentId").getAsString();
+                }
+            } catch (Exception ignored) {
+            }
+        }
+        return "";
+    }
+
+    public List<StudentCardRecord> parseCardsList(String jsonBody) {
+        if (jsonBody == null || jsonBody.trim().isEmpty()) return null;
+        try {
+            Type type = new TypeToken<ArrayList<StudentCardRecord>>() {}.getType();
+            return gson.fromJson(jsonBody, type);
+        } catch (Exception e) {
+            return null;
+        }
+    }
+
+    public static class HttpJsonResult {
+        public final int statusCode;
+        public final String body;
+
+        public HttpJsonResult(int statusCode, String body) {
+            this.statusCode = statusCode;
+            this.body = body != null ? body : "";
+        }
+
+        public boolean isOk() {
+            return statusCode >= 200 && statusCode < 300;
+        }
+
+        public boolean isUnauthorized() {
+            return statusCode == 401;
+        }
+
+        public boolean isForbidden() {
+            return statusCode == 403;
+        }
+
+        public boolean isNetworkError() {
+            return statusCode <= 0;
+        }
+
+        public String extractMessage(String fallback) {
+            try {
+                if (!body.isEmpty()) {
+                    JsonObject obj = JsonParser.parseString(body).getAsJsonObject();
+                    if (obj.has("message") && !obj.get("message").isJsonNull()) {
+                        String msg = obj.get("message").getAsString();
+                        if (!msg.isEmpty()) return msg;
+                    }
+                }
+            } catch (Exception ignored) {
+            }
+            return fallback;
+        }
+    }
+
+    public HttpJsonResult getJsonWithResult(String path) {
+        return executeHttpWithResult("GET", path, null);
+    }
+
+    public HttpJsonResult postJsonWithResult(String path, String jsonBody) {
+        return executeHttpWithResult("POST", path, jsonBody != null ? jsonBody : "{}");
+    }
+
+    public HttpJsonResult deleteJsonWithResult(String path) {
+        return executeHttpWithResult("DELETE", path, null);
+    }
+
+    private HttpJsonResult executeHttpWithResult(String method, String path, String jsonBody) {
+        HttpJsonResult res = tryHttpWithResult(method, serverBaseUrl + path, jsonBody);
+        if (res != null) return res;
+
+        for (String candidate : CANDIDATE_BASE_URLS) {
+            if (candidate.equalsIgnoreCase(serverBaseUrl)) continue;
+            res = tryHttpWithResult(method, candidate + path, jsonBody);
+            if (res != null) {
+                this.serverBaseUrl = candidate;
+                return res;
+            }
+        }
+        return new HttpJsonResult(0, "");
+    }
+
+    private HttpJsonResult tryHttpWithResult(String method, String fullUrl, String jsonBody) {
+        try {
+            URL url = new URL(fullUrl);
+            HttpURLConnection conn = (HttpURLConnection) url.openConnection();
+            conn.setRequestMethod(method);
+            conn.setConnectTimeout(2200);
+            conn.setReadTimeout(4000);
+            String token = this.adminAuthToken;
+            if (token != null && !token.isEmpty()) {
+                conn.setRequestProperty("Authorization", "Bearer " + token);
+            }
+            if (jsonBody != null && ("POST".equals(method) || "PUT".equals(method))) {
+                conn.setRequestProperty("Content-Type", "application/json; charset=utf-8");
+                conn.setDoOutput(true);
+                try (OutputStream os = conn.getOutputStream()) {
+                    os.write(jsonBody.getBytes(StandardCharsets.UTF_8));
+                }
+            }
+            int code = conn.getResponseCode();
+            InputStream is = (code >= 200 && code < 300) ? conn.getInputStream() : conn.getErrorStream();
+            String respBody = "";
+            if (is != null) {
+                try (InputStream stream = is) {
+                    respBody = new String(stream.readAllBytes(), StandardCharsets.UTF_8);
+                }
+            }
+            return new HttpJsonResult(code, respBody);
+        } catch (Exception ignored) {
+            return null;
+        }
+    }
+
     private String escapeJsonString(String s) {
         if (s == null) return "";
         return s.replace("\\", "\\\\").replace("\"", "\\\"").replace("\n", "\\n").replace("\r", "");
@@ -639,6 +1028,10 @@ public class ApduClient {
             conn.setConnectTimeout(2000);
             conn.setReadTimeout(3500);
             conn.setRequestProperty("Content-Type", "application/json; charset=utf-8");
+            String token = this.adminAuthToken;
+            if (token != null && !token.isEmpty()) {
+                conn.setRequestProperty("Authorization", "Bearer " + token);
+            }
             conn.setDoOutput(true);
             try (OutputStream os = conn.getOutputStream()) {
                 os.write(jsonBody.getBytes(StandardCharsets.UTF_8));
@@ -671,6 +1064,10 @@ public class ApduClient {
             conn.setRequestMethod("GET");
             conn.setConnectTimeout(2000);
             conn.setReadTimeout(3500);
+            String token = this.adminAuthToken;
+            if (token != null && !token.isEmpty()) {
+                conn.setRequestProperty("Authorization", "Bearer " + token);
+            }
             if (conn.getResponseCode() == 200) {
                 try (InputStream is = conn.getInputStream()) {
                     return new String(is.readAllBytes(), StandardCharsets.UTF_8);
@@ -729,7 +1126,11 @@ public class ApduClient {
             String studentInfo = obj.has("activeStudentInfo") ? obj.get("activeStudentInfo").getAsString() : "";
 
             if (!studentInfo.isEmpty() && studentInfo.contains("|")) {
-                localFallback.loadSnapshot(studentId, studentInfo, "123456");
+                boolean cardChanged = !studentId.isEmpty() && !studentId.equalsIgnoreCase(localFallback.activeCardId);
+                boolean newTapEvent = (lastSeenTapEventId != -1L && remoteTapId > 0L && remoteTapId != lastSeenTapEventId);
+                if (cardChanged || newTapEvent) {
+                    localFallback.loadSnapshot(studentId, studentInfo, "");
+                }
             }
 
             if (lastSeenTapEventId == -1L) {
@@ -748,12 +1149,14 @@ public class ApduClient {
     private static class LocalFallbackCardEngine {
         boolean walletAppletSelected = false;
 
-        String activeInfoUtf8 = "CT070315|Vũ Ngọc Hải|15/08/2003|CT7C|An toàn Thông tin";
-        String activeCardId = "CT070315";
+        String activeInfoUtf8 = "CT070318|Vũ Ngọc Hải|15/08/2003|CT7C|Công nghệ thông tin";
+        String activeCardId = "CT070318";
         String currentPin = "123456";
         final String adminPuk = "88888888";
         int pinTriesRemaining = 3;
+        int pukTriesRemaining = 5;
         boolean pinValidated = false;
+        boolean adminSessionValidated = false;
         boolean adminLocked = false;
 
         byte[] encryptedInfo = new byte[0];
@@ -773,12 +1176,21 @@ public class ApduClient {
         byte logCount = 0;
 
         KeyPair rsaKeyPair;
-        final SecretKeySpec aesKey = new SecretKeySpec("SMART_STUDENT_ID".getBytes(StandardCharsets.UTF_8), "AES");
+        private final java.util.Map<String, String> perCardPins = new java.util.HashMap<>();
+        private final java.util.Map<String, Integer> perCardPinTries = new java.util.HashMap<>();
+        private final java.util.Map<String, Boolean> perCardAdminLocked = new java.util.HashMap<>();
+        private final java.util.Map<String, Integer> perCardPukTries = new java.util.HashMap<>();
+        private final java.util.Map<String, String> perCardWalletPins = new java.util.HashMap<>();
+        private final java.util.Map<String, Integer> perCardWalletPinTries = new java.util.HashMap<>();
+        private final java.util.Map<String, Boolean> perCardWalletAdminLocked = new java.util.HashMap<>();
+        private final java.util.Map<String, Integer> perCardWalletPukTries = new java.util.HashMap<>();
 
         // Independent BankWalletApplet fallback state
         String walletPin = "123456";
         int walletPinTries = 3;
+        int walletPukTries = 5;
         boolean walletPinValidated = false;
+        boolean walletAdminSessionValidated = false;
         boolean walletAdminLocked = false;
         int walletBalance = 500000;
         private final java.util.Map<String, Integer> perCardBalances = new java.util.HashMap<>();
@@ -793,28 +1205,45 @@ public class ApduClient {
                 kpg.initialize(1024);
                 rsaKeyPair = kpg.generateKeyPair();
                 walletRsaKeyPair = kpg.generateKeyPair();
-                loadSnapshot("CT070315", "CT070315|Vũ Ngọc Hải|15/08/2003|CT7C|An toàn Thông tin", "123456");
+                loadSnapshot("CT070318", "CT070318|Vũ Ngọc Hải|15/08/2003|CT7C|Công nghệ thông tin", "123456");
             } catch (Exception ignored) {
+            }
+        }
+
+        private SecretKeySpec deriveAesKeyFromPin(String pin) throws Exception {
+            byte[] sha1 = MessageDigest.getInstance("SHA-1").digest(pin.getBytes(StandardCharsets.UTF_8));
+            return new SecretKeySpec(Arrays.copyOf(sha1, 16), "AES");
+        }
+
+        private void saveCurrentCardRuntimeState() {
+            if (activeCardId == null || activeCardId.trim().isEmpty()) return;
+            String key = activeCardId.trim().toUpperCase(java.util.Locale.US);
+            perCardPins.put(key, currentPin != null ? currentPin : "123456");
+            perCardPinTries.put(key, pinTriesRemaining);
+            perCardAdminLocked.put(key, adminLocked);
+            perCardPukTries.put(key, pukTriesRemaining);
+            perCardWalletPins.put(key, walletPin != null ? walletPin : "123456");
+            perCardWalletPinTries.put(key, walletPinTries);
+            perCardWalletAdminLocked.put(key, walletAdminLocked);
+            perCardWalletPukTries.put(key, walletPukTries);
+            perCardBalances.put(key, this.walletBalance);
+            if (this.avatarLength > 0) {
+                perCardAvatars.put(key, Arrays.copyOf(avatarBuffer, avatarLength));
             }
         }
 
         void loadSnapshot(String cardId, String infoUtf8, String pin) {
             boolean sameCard = cardId != null && cardId.equalsIgnoreCase(this.activeCardId);
             if (!sameCard && this.activeCardId != null) {
-                perCardBalances.put(this.activeCardId.toUpperCase(java.util.Locale.US), this.walletBalance);
-                if (this.avatarLength > 0) {
-                    perCardAvatars.put(this.activeCardId.toUpperCase(java.util.Locale.US),
-                            Arrays.copyOf(avatarBuffer, avatarLength));
-                }
+                saveCurrentCardRuntimeState();
             }
             this.activeCardId = cardId;
             this.activeInfoUtf8 = infoUtf8;
+            String key = cardId != null ? cardId.trim().toUpperCase(java.util.Locale.US) : "";
             if (!sameCard) {
-                Integer savedBalance = cardId != null
-                        ? perCardBalances.get(cardId.toUpperCase(java.util.Locale.US))
-                        : null;
-                this.walletBalance = savedBalance != null ? savedBalance : 500000;
-                byte[] saved = cardId != null ? perCardAvatars.get(cardId.toUpperCase(java.util.Locale.US)) : null;
+                Integer savedBalance = !key.isEmpty() ? perCardBalances.get(key) : null;
+                this.walletBalance = savedBalance != null ? savedBalance : 0;
+                byte[] saved = !key.isEmpty() ? perCardAvatars.get(key) : null;
                 if (saved != null && saved.length <= avatarBuffer.length) {
                     System.arraycopy(saved, 0, avatarBuffer, 0, saved.length);
                     this.avatarLength = saved.length;
@@ -822,15 +1251,34 @@ public class ApduClient {
                     this.avatarLength = 0;
                 }
             }
-            this.currentPin = (pin != null && !pin.isEmpty()) ? pin : "123456";
-            this.pinTriesRemaining = 3;
-            this.pinValidated = true;
-            this.adminLocked = false;
-            this.walletPin = (pin != null && !pin.isEmpty()) ? pin : "123456";
-            this.walletPinTries = 3;
+            boolean explicitPin = pin != null && !pin.trim().isEmpty();
+            this.pinValidated = false;
+            this.adminSessionValidated = false;
             this.walletPinValidated = false;
-            this.walletAdminLocked = false;
+            this.walletAdminSessionValidated = false;
+            if (!sameCard || explicitPin) {
+                String resolvedPin = explicitPin ? pin.trim()
+                        : perCardPins.getOrDefault(key, "123456");
+                this.currentPin = resolvedPin;
+                this.pukTriesRemaining = perCardPukTries.getOrDefault(key, 5);
+                this.adminLocked = perCardAdminLocked.getOrDefault(key, false);
+                this.pinTriesRemaining = this.adminLocked ? 0 : perCardPinTries.getOrDefault(key, 3);
+                this.walletPin = explicitPin ? pin.trim()
+                        : perCardWalletPins.getOrDefault(key, resolvedPin);
+                this.walletPukTries = perCardWalletPukTries.getOrDefault(key, 5);
+                this.walletAdminLocked = perCardWalletAdminLocked.getOrDefault(key, false);
+                this.walletPinTries = this.walletAdminLocked ? 0 : perCardWalletPinTries.getOrDefault(key, 3);
+                saveCurrentCardRuntimeState();
+            }
             encryptAndStoreInfo(infoUtf8.getBytes(StandardCharsets.UTF_8));
+        }
+
+        void syncFallbackBalance(String studentId, int balance) {
+            if (studentId == null || studentId.trim().isEmpty()) return;
+            perCardBalances.put(studentId.trim().toUpperCase(java.util.Locale.US), Math.max(0, balance));
+            if (studentId.equalsIgnoreCase(this.activeCardId)) {
+                this.walletBalance = Math.max(0, balance);
+            }
         }
 
         private void encryptAndStoreInfo(byte[] plain) {
@@ -841,8 +1289,8 @@ public class ApduClient {
                 byte[] padded = Arrays.copyOf(plain, paddedLen);
                 Arrays.fill(padded, plain.length, paddedLen, padVal);
 
-                Cipher cipher = Cipher.getInstance("AES/ECB/NoPadding");
-                cipher.init(Cipher.ENCRYPT_MODE, aesKey);
+                Cipher cipher = Cipher.getInstance("AES/CBC/NoPadding");
+                cipher.init(Cipher.ENCRYPT_MODE, deriveAesKeyFromPin(currentPin), new IvParameterSpec(new byte[16]));
                 encryptedInfo = cipher.doFinal(padded);
             } catch (Exception ignored) {
             }
@@ -862,7 +1310,9 @@ public class ApduClient {
             if (cla == 0x00 && ins == 0xA4) {
                 String aidHex = ApduCommands.bytesToHexCompact(cdata);
                 pinValidated = false;
+                adminSessionValidated = false;
                 walletPinValidated = false;
+                walletAdminSessionValidated = false;
                 if (ApduCommands.WALLET_APPLET_AID_HEX.equalsIgnoreCase(aidHex)) {
                     walletAppletSelected = true;
                     return withSw(new byte[]{
@@ -889,40 +1339,88 @@ public class ApduClient {
                         if (currentPin.equals(inputPin)) {
                             pinTriesRemaining = 3;
                             pinValidated = true;
+                            saveCurrentCardRuntimeState();
                             return swOnly(0x9000);
                         } else {
                             pinTriesRemaining--;
                             pinValidated = false;
+                            if (pinTriesRemaining == 0) adminLocked = true;
+                            saveCurrentCardRuntimeState();
                             return swOnly(pinTriesRemaining == 0 ? 0x6983 : (0x63C0 | pinTriesRemaining));
                         }
                     }
                     case 0x11: {
-                        if (!pinValidated) return swOnly(0x6982);
+                        if (adminLocked || !pinValidated) return swOnly(0x6982);
+                        if (cdata.length < 2) return swOnly(0x6700);
                         int oldLen = cdata[0] & 0xFF;
+                        if (1 + oldLen >= cdata.length) return swOnly(0x6700);
+                        int newLen = cdata[1 + oldLen] & 0xFF;
+                        if (2 + oldLen + newLen > cdata.length || newLen < 4 || newLen > 8) return swOnly(0x6700);
                         String oldPin = new String(cdata, 1, oldLen, StandardCharsets.UTF_8);
                         if (!currentPin.equals(oldPin)) {
+                            pinValidated = false;
                             pinTriesRemaining = Math.max(0, pinTriesRemaining - 1);
+                            if (pinTriesRemaining == 0) adminLocked = true;
+                            saveCurrentCardRuntimeState();
                             return swOnly(pinTriesRemaining == 0 ? 0x6983 : (0x63C0 | pinTriesRemaining));
                         }
-                        int newLen = cdata[1 + oldLen] & 0xFF;
+                        byte[] plainSnapshot = null;
+                        if (encryptedInfo != null && encryptedInfo.length > 0 && plainInfoLen > 0) {
+                            Cipher decCipher = Cipher.getInstance("AES/CBC/NoPadding");
+                            decCipher.init(Cipher.DECRYPT_MODE, deriveAesKeyFromPin(currentPin), new IvParameterSpec(new byte[16]));
+                            plainSnapshot = Arrays.copyOf(decCipher.doFinal(encryptedInfo), plainInfoLen);
+                        }
                         currentPin = new String(cdata, 2 + oldLen, newLen, StandardCharsets.UTF_8);
+                        saveCurrentCardRuntimeState();
+                        if (plainSnapshot != null) {
+                            encryptAndStoreInfo(plainSnapshot);
+                        }
                         return swOnly(0x9000);
                     }
                     case 0x12: {
+                        if (p1 != 0x00 && p1 != 0x01 && p1 != 0x02) {
+                            return swOnly(0x6A86);
+                        }
+                        if (pukTriesRemaining <= 0) {
+                            adminSessionValidated = false;
+                            return swOnly(0x6984);
+                        }
                         String puk = new String(cdata, StandardCharsets.UTF_8);
-                        if (!adminPuk.equals(puk)) return swOnly(0x6300);
+                        if (puk.length() != 8 || !adminPuk.equals(puk)) {
+                            adminSessionValidated = false;
+                            pukTriesRemaining = Math.max(0, pukTriesRemaining - 1);
+                            saveCurrentCardRuntimeState();
+                            return swOnly(pukTriesRemaining == 0 ? 0x6984 : (0x63C0 | pukTriesRemaining));
+                        }
+                        pukTriesRemaining = 5;
+                        if (p1 == 0x02) {
+                            adminSessionValidated = true;
+                            saveCurrentCardRuntimeState();
+                            return swOnly(0x9000);
+                        }
+                        adminSessionValidated = false;
                         if (p1 == 0x01) {
                             // P1=01: Admin PUK locks the card (all PIN operations rejected)
                             adminLocked = true;
                             pinTriesRemaining = 0;
                             pinValidated = false;
                         } else {
-                            // P1=00: Admin PUK unblocks and restores the default PIN
+                            // P1=00: Admin PUK unblocks and restores the default PIN (matching JavaCard resetAndUnblock)
+                            byte[] plainSnapshot = null;
+                            if (encryptedInfo != null && encryptedInfo.length > 0 && plainInfoLen > 0) {
+                                Cipher decCipher = Cipher.getInstance("AES/CBC/NoPadding");
+                                decCipher.init(Cipher.DECRYPT_MODE, deriveAesKeyFromPin(currentPin), new IvParameterSpec(new byte[16]));
+                                plainSnapshot = Arrays.copyOf(decCipher.doFinal(encryptedInfo), plainInfoLen);
+                            }
                             adminLocked = false;
                             pinTriesRemaining = 3;
                             currentPin = "123456";
-                            pinValidated = true;
+                            pinValidated = false;
+                            if (plainSnapshot != null) {
+                                encryptAndStoreInfo(plainSnapshot);
+                            }
                         }
+                        saveCurrentCardRuntimeState();
                         return swOnly(0x9000);
                     }
                     case 0x13: {
@@ -947,21 +1445,33 @@ public class ApduClient {
                         sig.update(cdata);
                         return withSw(sig.sign(), 0x9000);
                     }
+                    case 0x15: {
+                        if (!pinValidated || adminLocked) return swOnly(0x6982);
+                        if (cdata.length != 128) return swOnly(0x6700);
+                        try {
+                            Cipher rsaDec = Cipher.getInstance("RSA/ECB/PKCS1Padding");
+                            rsaDec.init(Cipher.DECRYPT_MODE, rsaKeyPair.getPrivate());
+                            byte[] plain = rsaDec.doFinal(cdata);
+                            return withSw(plain, 0x9000);
+                        } catch (Exception e) {
+                            return swOnly(0x6984);
+                        }
+                    }
                     case 0x20: {
-                        if (!pinValidated) return swOnly(0x6982);
+                        if (adminLocked || (!pinValidated && !adminSessionValidated)) return swOnly(0x6982);
                         encryptAndStoreInfo(cdata);
                         return swOnly(0x9000);
                     }
                     case 0x21: {
                         if (p1 == 0x01) return withSw(encryptedInfo, 0x9000);
-                        if (!pinValidated) return swOnly(0x6982);
-                        Cipher cipher = Cipher.getInstance("AES/ECB/NoPadding");
-                        cipher.init(Cipher.DECRYPT_MODE, aesKey);
+                        if (!pinValidated || adminLocked) return swOnly(0x6982);
+                        Cipher cipher = Cipher.getInstance("AES/CBC/NoPadding");
+                        cipher.init(Cipher.DECRYPT_MODE, deriveAesKeyFromPin(currentPin), new IvParameterSpec(new byte[16]));
                         byte[] dec = cipher.doFinal(encryptedInfo);
                         return withSw(Arrays.copyOf(dec, plainInfoLen), 0x9000);
                     }
                     case 0x22: {
-                        if (!pinValidated) return swOnly(0x6982);
+                        if (adminLocked || (!pinValidated && !adminSessionValidated)) return swOnly(0x6982);
                         int offset = (p1 << 8) | p2;
                         if (offset + cdata.length <= avatarBuffer.length) {
                             System.arraycopy(cdata, 0, avatarBuffer, offset, cdata.length);
@@ -982,7 +1492,7 @@ public class ApduClient {
                         return withSw(Arrays.copyOfRange(avatarBuffer, offset, offset + len), 0x9000);
                     }
                     case 0x30: {
-                        if (!pinValidated) return swOnly(0x6982);
+                        if (!pinValidated || adminLocked) return swOnly(0x6982);
                         ByteArrayOutputStream bos = new ByteArrayOutputStream();
                         bos.write((trainingScore >> 8) & 0xFF);
                         bos.write(trainingScore & 0xFF);
@@ -998,7 +1508,7 @@ public class ApduClient {
                     }
                     case 0x31:
                     case 0x32: {
-                        if (!pinValidated) return swOnly(0x6982);
+                        if (!pinValidated || adminLocked) return swOnly(0x6982);
                         if (ins == 0x31 && p1 == 0x01) {
                             attendanceCount++;
                             if (trainingScore < 100) trainingScore++;
@@ -1019,7 +1529,7 @@ public class ApduClient {
                         return withSw(sig.sign(), 0x9000);
                     }
                     case 0x33: {
-                        if (!pinValidated) return swOnly(0x6982);
+                        if (!pinValidated || adminLocked) return swOnly(0x6982);
                         ByteArrayOutputStream bos = new ByteArrayOutputStream();
                         bos.write(logCount);
                         for (int i = 0; i < logCount; i++) {
@@ -1044,28 +1554,52 @@ public class ApduClient {
                     if (walletPin.equals(inputPin)) {
                         walletPinTries = 3;
                         walletPinValidated = true;
+                        saveCurrentCardRuntimeState();
                         return swOnly(0x9000);
                     } else {
                         walletPinTries--;
                         walletPinValidated = false;
+                        if (walletPinTries == 0) walletAdminLocked = true;
+                        saveCurrentCardRuntimeState();
                         return swOnly(walletPinTries == 0 ? 0x6983 : (0x63C0 | walletPinTries));
                     }
                 }
                 case 0x11: {
                     if (!walletPinValidated || walletAdminLocked) return swOnly(0x6982);
+                    if (cdata.length < 2) return swOnly(0x6700);
                     int oldLen = cdata[0] & 0xFF;
+                    if (1 + oldLen >= cdata.length) return swOnly(0x6700);
+                    int newLen = cdata[1 + oldLen] & 0xFF;
+                    if (2 + oldLen + newLen > cdata.length || newLen < 4 || newLen > 8) return swOnly(0x6700);
                     String oldPin = new String(cdata, 1, oldLen, StandardCharsets.UTF_8);
                     if (!walletPin.equals(oldPin)) {
+                        walletPinValidated = false;
                         walletPinTries = Math.max(0, walletPinTries - 1);
+                        if (walletPinTries == 0) walletAdminLocked = true;
+                        saveCurrentCardRuntimeState();
                         return swOnly(walletPinTries == 0 ? 0x6983 : (0x63C0 | walletPinTries));
                     }
-                    int newLen = cdata[1 + oldLen] & 0xFF;
                     walletPin = new String(cdata, 2 + oldLen, newLen, StandardCharsets.UTF_8);
+                    saveCurrentCardRuntimeState();
                     return swOnly(0x9000);
                 }
                 case 0x12: {
+                    if (p1 != 0x00 && p1 != 0x01) {
+                        return swOnly(0x6A86);
+                    }
+                    if (walletPukTries <= 0) {
+                        walletAdminSessionValidated = false;
+                        return swOnly(0x6984);
+                    }
                     String puk = new String(cdata, StandardCharsets.UTF_8);
-                    if (!adminPuk.equals(puk)) return swOnly(0x6300);
+                    if (puk.length() != 8 || !adminPuk.equals(puk)) {
+                        walletAdminSessionValidated = false;
+                        walletPukTries = Math.max(0, walletPukTries - 1);
+                        saveCurrentCardRuntimeState();
+                        return swOnly(walletPukTries == 0 ? 0x6984 : (0x63C0 | walletPukTries));
+                    }
+                    walletPukTries = 5;
+                    walletAdminSessionValidated = false;
                     if (p1 == 0x01) {
                         walletAdminLocked = true;
                         walletPinTries = 0;
@@ -1076,6 +1610,7 @@ public class ApduClient {
                         walletPin = "123456";
                         walletPinValidated = false;
                     }
+                    saveCurrentCardRuntimeState();
                     return swOnly(0x9000);
                 }
                 case 0x13: {

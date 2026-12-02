@@ -7,9 +7,7 @@ import android.util.Base64;
 import androidx.security.crypto.EncryptedSharedPreferences;
 import androidx.security.crypto.MasterKey;
 
-import com.example.smartstudentid.apdu.ApduClient;
 import com.example.smartstudentid.model.StudentCardRecord;
-import com.example.smartstudentid.optimization.ApduThreadPool;
 import com.google.gson.Gson;
 
 /**
@@ -67,22 +65,18 @@ public class EncryptedCacheManager {
     }
 
     /**
-     * Caches ONLY the currently logged-in student's profile for the active session
-     * and synchronizes it with the central Server SQLite database (`smartcard.db`).
+     * Caches ONLY the currently logged-in student's profile for the active session.
+     * Central SQLite database writes are reserved for authenticated Admin operations.
      */
     public void saveStudentProfile(StudentCardRecord record) {
         if (record == null) return;
-        // Never persist/sync a blank or partial record: locking a card makes GET INFO fail,
-        // and an empty payload must not overwrite the owner profile in cache or SQLite.
+        // Never persist a blank or partial record: locking a card makes GET INFO fail,
+        // and an empty payload must not overwrite the owner profile in cache.
         if (record.getStudentId() == null || record.getStudentId().trim().isEmpty()
                 || record.getFullName() == null || record.getFullName().trim().isEmpty()) {
             return;
         }
         securePrefs.edit().putString(KEY_STUDENT_PROFILE_SESSION, gson.toJson(record)).apply();
-        ApduThreadPool.getInstance().execute(() -> {
-            ApduClient.getInstance().syncCardToServerDb(record);
-            return true;
-        }, null);
     }
 
     public StudentCardRecord getStudentProfile() {

@@ -37,6 +37,7 @@ public final class ApduCommands {
     public static final byte INS_UNBLOCK_CARD_PUK = (byte) 0x12;
     public static final byte P1_PUK_UNBLOCK = (byte) 0x00;
     public static final byte P1_PUK_LOCK = (byte) 0x01;
+    public static final byte P1_PUK_ADMIN_SESSION = (byte) 0x02;
 
     // 3. RSA-1024 Asymmetric Cryptography - SC-04 & SEC-03
     public static final byte INS_GET_PUBLIC_KEY = (byte) 0x13;
@@ -45,6 +46,7 @@ public final class ApduCommands {
     public static final byte P1_GET_EXPONENT = (byte) 0x02;
 
     public static final byte INS_SIGN_CHALLENGE = (byte) 0x14;
+    public static final byte INS_RSA_DECRYPT = (byte) 0x15;
 
     // 4. Student Profile Storage (AES-128 CBC) - SC-04 & SEC-01
     public static final byte INS_SET_STUDENT_INFO = (byte) 0x20;
@@ -82,7 +84,8 @@ public final class ApduCommands {
     public static final int SW_CONDITIONS_NOT_SATISFIED = 0x6985; // Insufficient wallet balance
     public static final int SW_FILE_FULL = 0x6A84; // Wallet balance cap exceeded (50,000,000 VND)
     public static final int SW_WRONG_PUK = 0x6300;
-    public static final int SW_PIN_TRIES_PREFIX = 0x63C0; // 63CX: X remaining PIN attempts
+    public static final int SW_PUK_BLOCKED = 0x6984;
+    public static final int SW_PIN_TRIES_PREFIX = 0x63C0; // 63CX: X remaining PIN/PUK attempts
 
     /**
      * Builds the canonical 13-byte EMV e-Purse receipt payload signed by RSA-1024 on the chip:

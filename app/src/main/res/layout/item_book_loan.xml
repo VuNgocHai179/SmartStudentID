@@ -30,6 +30,23 @@
                 android:contentDescription="Bìa sách"
                 android:src="@drawable/ic_book"
                 app:tint="@color/white" />
+
+            <TextView
+                android:id="@+id/tvBookCodeBadge"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_gravity="top|end"
+                android:layout_margin="6dp"
+                android:background="@drawable/bg_glass_pill"
+                android:fontFamily="monospace"
+                android:paddingStart="6dp"
+                android:paddingTop="2dp"
+                android:paddingEnd="6dp"
+                android:paddingBottom="2dp"
+                android:text="0x0102"
+                android:textColor="@color/white"
+                android:textSize="9sp"
+                android:textStyle="bold" />
         </FrameLayout>
 
         <TextView
@@ -38,8 +55,8 @@
             android:layout_height="wrap_content"
             android:layout_marginTop="10dp"
             android:ellipsize="end"
-            android:minLines="2"
             android:maxLines="2"
+            android:minLines="2"
             android:text="Java Card Technology for Smart Cards"
             android:textColor="@color/slate_900"
             android:textSize="12sp"
@@ -61,13 +78,13 @@
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
             android:layout_marginTop="6dp"
-            android:background="@drawable/bg_pill_blue"
+            android:background="@drawable/bg_pill_green"
             android:paddingStart="8dp"
             android:paddingTop="3dp"
             android:paddingEnd="8dp"
             android:paddingBottom="3dp"
-            android:text="Đang mượn"
-            android:textColor="@color/brand_600"
+            android:text="Có sẵn tại quầy"
+            android:textColor="@color/emerald_600"
             android:textSize="10sp"
             android:textStyle="bold" />
 
@@ -78,7 +95,7 @@
             android:layout_height="36dp"
             android:layout_marginTop="8dp"
             android:minHeight="0dp"
-            android:text="Trả sách"
+            android:text="Quẹt tại quầy"
             android:textSize="11sp"
             app:cornerRadius="12dp" />
     </LinearLayout>

@@ -7,6 +7,7 @@ import javacard.framework.JCSystem;
 import javacard.framework.OwnerPIN;
 import javacard.framework.Util;
 import javacard.security.AESKey;
+import javacard.security.CryptoException;
 import javacard.security.KeyBuilder;
 import javacard.security.KeyPair;
 import javacard.security.MessageDigest;
@@ -26,6 +27,8 @@ class PinCryptoManager {
     private final byte[] adminPuk;
     private final byte[] pinHash;
     private boolean adminLocked;
+    private byte pukTriesRemaining;
+    private final boolean[] adminSessionValidated;
 
     private final MessageDigest pinDigest;
     private final byte[] keyHashBuffer;
@@ -36,11 +39,15 @@ class PinCryptoManager {
     private RSAPrivateKey rsaPrivateKey;
     private RSAPublicKey rsaPublicKey;
     private final Signature rsaSigner;
+    private final Cipher rsaCipher;
 
     PinCryptoManager() {
         defaultPin = new byte[]{'1', '2', '3', '4', '5', '6'};
         adminPuk = new byte[]{'8', '8', '8', '8', '8', '8', '8', '8'};
         adminLocked = false;
+        pukTriesRemaining = ApduConstants.PUK_TRY_LIMIT;
+        adminSessionValidated = JCSystem.makeTransientBooleanArray(
+                (short) 1, JCSystem.CLEAR_ON_DESELECT);
 
         pin = new OwnerPIN(ApduConstants.PIN_TRY_LIMIT, ApduConstants.MAX_PIN_SIZE);
         pin.update(defaultPin, (short) 0, (byte) defaultPin.length);
@@ -63,6 +70,7 @@ class PinCryptoManager {
         rsaPrivateKey = (RSAPrivateKey) rsaKeyPair.getPrivate();
         rsaPublicKey = (RSAPublicKey) rsaKeyPair.getPublic();
         rsaSigner = Signature.getInstance(Signature.ALG_RSA_SHA_PKCS1, false);
+        rsaCipher = Cipher.getInstance(Cipher.ALG_RSA_PKCS1, false);
     }
 
     private void derivePinHashToScratch(byte[] pinBuf, short pinOff, short pinLen) {
@@ -72,6 +80,7 @@ class PinCryptoManager {
 
     void resetPinSession() {
         pin.reset();
+        adminSessionValidated[0] = false;
     }
 
     byte getRemainingTriesForSelect() {
@@ -84,15 +93,25 @@ class PinCryptoManager {
         }
     }
 
+    void requirePinOrAdminSession() {
+        if ((!adminLocked && pin.isValidated()) || (!adminLocked && adminSessionValidated[0])) {
+            return;
+        }
+        ISOException.throwIt(ISO7816.SW_SECURITY_STATUS_NOT_SATISFIED);
+    }
+
     void handleVerifyPin(APDU apdu) {
         byte[] buffer = apdu.getBuffer();
-        byte len = (byte) apdu.setIncomingAndReceive();
+        short len = apdu.setIncomingAndReceive();
 
         if (adminLocked || pin.getTriesRemaining() == (byte) 0) {
             ISOException.throwIt(ApduConstants.SW_AUTH_BLOCKED);
         }
+        if (len < (short) ApduConstants.MIN_PIN_SIZE || len > (short) ApduConstants.MAX_PIN_SIZE) {
+            ISOException.throwIt(ISO7816.SW_WRONG_LENGTH);
+        }
 
-        if (!pin.check(buffer, ISO7816.OFFSET_CDATA, len)) {
+        if (!pin.check(buffer, ISO7816.OFFSET_CDATA, (byte) len)) {
             byte triesLeft = pin.getTriesRemaining();
             if (triesLeft == (byte) 0) {
                 ISOException.throwIt(ApduConstants.SW_AUTH_BLOCKED);
@@ -161,15 +180,38 @@ class PinCryptoManager {
     void handleUnblockByPuk(APDU apdu, StudentProfileStore profileStore, byte[] transientBuffer) {
         byte[] buffer = apdu.getBuffer();
         byte p1 = buffer[ISO7816.OFFSET_P1];
+        if (p1 != ApduConstants.P1_PUK_UNBLOCK
+                && p1 != ApduConstants.P1_PUK_LOCK
+                && p1 != ApduConstants.P1_PUK_ADMIN_SESSION) {
+            ISOException.throwIt(ISO7816.SW_INCORRECT_P1P2);
+        }
         short len = apdu.setIncomingAndReceive();
-        if (len != ApduConstants.PUK_SIZE) {
-            ISOException.throwIt(ApduConstants.SW_WRONG_PUK);
+
+        if (pukTriesRemaining == (byte) 0) {
+            adminSessionValidated[0] = false;
+            ISOException.throwIt(ApduConstants.SW_PUK_BLOCKED);
         }
 
-        if (Util.arrayCompare(buffer, ISO7816.OFFSET_CDATA, adminPuk, (short) 0, ApduConstants.PUK_SIZE) != 0) {
-            ISOException.throwIt(ApduConstants.SW_WRONG_PUK);
+        if (len != ApduConstants.PUK_SIZE
+                || Util.arrayCompare(buffer, ISO7816.OFFSET_CDATA, adminPuk, (short) 0, ApduConstants.PUK_SIZE) != 0) {
+            adminSessionValidated[0] = false;
+            if (pukTriesRemaining > (byte) 0) {
+                pukTriesRemaining--;
+            }
+            if (pukTriesRemaining == (byte) 0) {
+                ISOException.throwIt(ApduConstants.SW_PUK_BLOCKED);
+            }
+            ISOException.throwIt((short) (ApduConstants.SW_PIN_TRIES_PREFIX | pukTriesRemaining));
         }
 
+        pukTriesRemaining = ApduConstants.PUK_TRY_LIMIT;
+
+        if (p1 == ApduConstants.P1_PUK_ADMIN_SESSION) {
+            adminSessionValidated[0] = true;
+            return;
+        }
+
+        adminSessionValidated[0] = false;
         if (p1 == ApduConstants.P1_PUK_LOCK) {
             JCSystem.beginTransaction();
             adminLocked = true;
@@ -178,27 +220,29 @@ class PinCryptoManager {
             return;
         }
 
-        derivePinHashToScratch(defaultPin, (short) 0, (short) defaultPin.length);
+        try {
+            derivePinHashToScratch(defaultPin, (short) 0, (short) defaultPin.length);
 
-        boolean hasProfile = profileStore.hasEncryptedInfo();
-        if (hasProfile) {
-            // Decrypt using the previous PIN-derived AES key before restoring default PIN key
-            profileStore.decryptToTransient(this, transientBuffer);
+            boolean hasProfile = profileStore.hasEncryptedInfo();
+            if (hasProfile) {
+                // Decrypt using the previous PIN-derived AES key before restoring default PIN key
+                profileStore.decryptToTransient(this, transientBuffer);
+            }
+
+            JCSystem.beginTransaction();
+            adminLocked = false;
+            pin.resetAndUnblock();
+            pin.update(defaultPin, (short) 0, (byte) defaultPin.length);
+            Util.arrayCopy(keyHashBuffer, (short) 0, pinHash, (short) 0, ApduConstants.SHA1_DIGEST_SIZE);
+            aesKey.setKey(keyHashBuffer, (short) 0);
+            if (hasProfile) {
+                profileStore.reEncryptFromTransientInTransaction(this, transientBuffer);
+            }
+            JCSystem.commitTransaction();
+        } finally {
+            Util.arrayFillNonAtomic(keyHashBuffer, (short) 0, ApduConstants.SHA1_DIGEST_SIZE, (byte) 0);
+            Util.arrayFillNonAtomic(transientBuffer, (short) 0, ApduConstants.TRANSIENT_BUFFER_SIZE, (byte) 0);
         }
-
-        JCSystem.beginTransaction();
-        adminLocked = false;
-        pin.resetAndUnblock();
-        pin.update(defaultPin, (short) 0, (byte) defaultPin.length);
-        Util.arrayCopy(keyHashBuffer, (short) 0, pinHash, (short) 0, ApduConstants.SHA1_DIGEST_SIZE);
-        aesKey.setKey(keyHashBuffer, (short) 0);
-        if (hasProfile) {
-            profileStore.reEncryptFromTransientInTransaction(this, transientBuffer);
-        }
-        JCSystem.commitTransaction();
-
-        Util.arrayFillNonAtomic(keyHashBuffer, (short) 0, ApduConstants.SHA1_DIGEST_SIZE, (byte) 0);
-        Util.arrayFillNonAtomic(transientBuffer, (short) 0, ApduConstants.TRANSIENT_BUFFER_SIZE, (byte) 0);
     }
 
     void encryptAesCbc(byte[] inBuf, short inOff, short len, byte[] outBuf, short outOff) {
@@ -242,5 +286,27 @@ class PinCryptoManager {
     short signRsa(byte[] inBuf, short inOff, short inLen, byte[] outBuf, short outOff) {
         rsaSigner.init(rsaPrivateKey, Signature.MODE_SIGN);
         return rsaSigner.sign(inBuf, inOff, inLen, outBuf, outOff);
+    }
+
+    /**
+     * Decrypts a 128-byte RSA-1024 PKCS#1 v1.5 ciphertext using the on-chip RSA Private Key.
+     */
+    void handleRsaDecrypt(APDU apdu, byte[] transientBuffer) {
+        byte[] buffer = apdu.getBuffer();
+        short dataLen = apdu.setIncomingAndReceive();
+        if (dataLen != ApduConstants.RSA_1024_BLOCK_SIZE) {
+            ISOException.throwIt(ISO7816.SW_WRONG_LENGTH);
+        }
+        try {
+            rsaCipher.init(rsaPrivateKey, Cipher.MODE_DECRYPT);
+            short plainLen = rsaCipher.doFinal(buffer, ISO7816.OFFSET_CDATA, dataLen,
+                    transientBuffer, (short) 0);
+            Util.arrayCopyNonAtomic(transientBuffer, (short) 0, buffer, (short) 0, plainLen);
+            apdu.setOutgoingAndSend((short) 0, plainLen);
+        } catch (CryptoException e) {
+            ISOException.throwIt(ISO7816.SW_DATA_INVALID);
+        } finally {
+            Util.arrayFillNonAtomic(transientBuffer, (short) 0, ApduConstants.TRANSIENT_BUFFER_SIZE, (byte) 0);
+        }
     }
 }

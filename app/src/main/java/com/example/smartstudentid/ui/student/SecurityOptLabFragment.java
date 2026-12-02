@@ -104,7 +104,7 @@ public class SecurityOptLabFragment extends Fragment {
     private String selectedMerchant = "Căng-tin Học viện Khu A";
     private String activeFilter = FILTER_ALL;
     private boolean balanceMasked = false;
-    private int currentLiveBalance = 500_000;
+    private int currentLiveBalance = 0;
     private WalletTransactionRecord lastCompletedTx = null;
     private boolean isProcessing = false;
 
@@ -196,7 +196,12 @@ public class SecurityOptLabFragment extends Fragment {
         btnSourceVcb.setOnClickListener(v -> selectFundingSource(btnSourceVcb, "Vietcombank • *8829"));
         btnSourceBidv.setOnClickListener(v -> selectFundingSource(btnSourceBidv, "BIDV • *4510"));
         btnSourceMb.setOnClickListener(v -> selectFundingSource(btnSourceMb, "MB Bank • *1902"));
-        btnSourceCounter.setOnClickListener(v -> selectFundingSource(btnSourceCounter, "Quầy Tài vụ Học viện KMA"));
+        if (btnSourceCounter != null) {
+            btnSourceCounter.setVisibility(View.GONE);
+            btnSourceCounter.setOnClickListener(v -> Toast.makeText(requireContext(),
+                    "Nạp tiền mặt tại quầy được thực hiện bởi Quản trị viên tại Quầy giao dịch.",
+                    Toast.LENGTH_LONG).show());
+        }
 
         view.findViewById(R.id.btnQuickCredit50k).setOnClickListener(v -> setCreditPreset(50_000));
         view.findViewById(R.id.btnQuickCredit100k).setOnClickListener(v -> setCreditPreset(100_000));
@@ -276,7 +281,7 @@ public class SecurityOptLabFragment extends Fragment {
         StudentCardRecord rec = encryptedCacheManager.getStudentProfile();
         return (rec != null && rec.getStudentId() != null && !rec.getStudentId().isEmpty())
                 ? rec.getStudentId()
-                : "CT070315";
+                : "CT070318";
     }
 
     private void bindCachedHeader() {
@@ -285,7 +290,7 @@ public class SecurityOptLabFragment extends Fragment {
         String name = (rec != null && rec.getFullName() != null && !rec.getFullName().isEmpty())
                 ? rec.getFullName()
                 : "Vũ Ngọc Hải";
-        currentLiveBalance = (rec != null) ? rec.getWalletBalance() : 500_000;
+        currentLiveBalance = (rec != null) ? rec.getWalletBalance() : 0;
 
         tvWalletAccountNumber.setText("Số tài khoản: " + id);
         tvWalletOwnerInfo.setText("Chủ ví: " + name);
@@ -312,6 +317,13 @@ public class SecurityOptLabFragment extends Fragment {
         }
 
         if (isCredit) {
+            if (selectedFundingSource != null && (selectedFundingSource.contains("Quầy")
+                    || selectedFundingSource.contains("Tài vụ"))) {
+                Toast.makeText(requireContext(),
+                        "Nạp tiền mặt tại quầy chỉ được thực hiện bởi Quản trị viên trên cổng Admin.",
+                        Toast.LENGTH_LONG).show();
+                return;
+            }
             if (rawAmount < MIN_CREDIT_VND || rawAmount > MAX_CREDIT_VND) {
                 Toast.makeText(requireContext(),
                         "Hạn mức nạp từ 10.000 đ đến 20.000.000 đ cho mỗi giao dịch.",
@@ -514,8 +526,9 @@ public class SecurityOptLabFragment extends Fragment {
                     apduPayload
             );
             if (opResp.getSw() == ApduCommands.SW_CONDITIONS_NOT_SATISFIED) {
-                return WalletOpResult.failure("Số dư trong ví không đủ để thanh toán "
-                        + formatVnd(amount) + ".");
+                return WalletOpResult.failure(isCredit
+                        ? "Thẻ đã bị thu hồi hoặc hết hạn, không thể thực hiện giao dịch ví."
+                        : "Số dư trong ví không đủ để thanh toán " + formatVnd(amount) + ".");
             }
             if (opResp.getSw() == ApduCommands.SW_FILE_FULL) {
                 return WalletOpResult.failure("Số dư ví vượt quá hạn mức tối đa 50.000.000 đ.");

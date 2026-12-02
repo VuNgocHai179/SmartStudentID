@@ -23,6 +23,7 @@ final class WalletConstants {
 
     static final byte P1_PUK_UNBLOCK = (byte) 0x00;
     static final byte P1_PUK_LOCK = (byte) 0x01;
+    static final byte P1_PUK_ADMIN_SESSION = (byte) 0x02;
 
     static final byte P1_RSA_GEN_AND_GET_MOD = (byte) 0x00;
     static final byte P1_RSA_GET_MOD = (byte) 0x01;
@@ -34,6 +35,7 @@ final class WalletConstants {
     static final byte LOG_ENTRY_SIZE = (byte) 7;
 
     static final byte PIN_TRY_LIMIT = (byte) 3;
+    static final byte PUK_TRY_LIMIT = (byte) 5;
     static final byte MIN_PIN_SIZE = (byte) 4;
     static final byte MAX_PIN_SIZE = (byte) 8;
     static final byte PUK_SIZE = (byte) 8;
@@ -43,4 +45,5 @@ final class WalletConstants {
     static final short SW_PIN_TRIES_PREFIX = (short) 0x63C0;
     static final short SW_WRONG_PUK = (short) 0x6300;
     static final short SW_AUTH_BLOCKED = (short) 0x6983;
+    static final short SW_PUK_BLOCKED = (short) 0x6984;
 }
