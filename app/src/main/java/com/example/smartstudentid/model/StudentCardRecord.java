@@ -16,6 +16,8 @@ public class StudentCardRecord {
     private boolean labAccessGranted;
     private String publicKeyModulusHex;
     private String publicKeyExponentHex;
+    private String walletPublicKeyModulusHex;
+    private String walletPublicKeyExponentHex;
     private String rawAesCiphertextHex;
     private int walletBalance = 500000;
 
@@ -163,6 +165,22 @@ public class StudentCardRecord {
 
     public void setPublicKeyExponentHex(String publicKeyExponentHex) {
         this.publicKeyExponentHex = publicKeyExponentHex;
+    }
+
+    public String getWalletPublicKeyModulusHex() {
+        return walletPublicKeyModulusHex;
+    }
+
+    public void setWalletPublicKeyModulusHex(String walletPublicKeyModulusHex) {
+        this.walletPublicKeyModulusHex = walletPublicKeyModulusHex;
+    }
+
+    public String getWalletPublicKeyExponentHex() {
+        return walletPublicKeyExponentHex;
+    }
+
+    public void setWalletPublicKeyExponentHex(String walletPublicKeyExponentHex) {
+        this.walletPublicKeyExponentHex = walletPublicKeyExponentHex;
     }
 
     public String getRawAesCiphertextHex() {
