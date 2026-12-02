@@ -69,6 +69,7 @@ public class SecurityOptLabFragment extends Fragment {
     private TextView tvWalletTotalDebit;
     private MaterialButton btnToggleBalanceMask;
     private MaterialButton btnSyncWalletBalance;
+    private MaterialButton btnChangeWalletPin;
 
     private MaterialCardView cardWalletLastReceipt;
     private TextView tvWalletLastReceiptTitle;
@@ -148,6 +149,7 @@ public class SecurityOptLabFragment extends Fragment {
         tvWalletTotalDebit = view.findViewById(R.id.tvWalletTotalDebit);
         btnToggleBalanceMask = view.findViewById(R.id.btnToggleBalanceMask);
         btnSyncWalletBalance = view.findViewById(R.id.btnSyncWalletBalance);
+        btnChangeWalletPin = view.findViewById(R.id.btnChangeWalletPin);
 
         cardWalletLastReceipt = view.findViewById(R.id.cardWalletLastReceipt);
         tvWalletLastReceiptTitle = view.findViewById(R.id.tvWalletLastReceiptTitle);
@@ -183,6 +185,7 @@ public class SecurityOptLabFragment extends Fragment {
         });
 
         btnSyncWalletBalance.setOnClickListener(v -> syncBalanceFromCard(true));
+        btnChangeWalletPin.setOnClickListener(v -> showChangeWalletPinDialog());
 
         cardWalletLastReceipt.setOnClickListener(v -> {
             if (lastCompletedTx != null) {
@@ -463,7 +466,8 @@ public class SecurityOptLabFragment extends Fragment {
             long startMs = System.currentTimeMillis();
             ApduClient client = ApduClient.getInstance();
 
-            // 1. Verify OwnerPIN on Java Card (INS 0x10)
+            // 1. Select BankWalletApplet (AID ...07 01) and verify independent Wallet PIN (INS 0x10)
+            client.selectWalletApplet();
             CardResponse pinResp = client.sendApdu(
                     ApduCommands.CLA_SMART_STUDENT,
                     ApduCommands.INS_VERIFY_PIN,
@@ -473,14 +477,15 @@ public class SecurityOptLabFragment extends Fragment {
             );
             if (!pinResp.isSuccess()) {
                 if (pinResp.isCardLocked()) {
-                    return WalletOpResult.failure("Thẻ đã bị khóa do nhập sai mã PIN quá số lần quy định.");
+                    return WalletOpResult.failure("Ví điện tử đã bị khóa do nhập sai mã PIN Ví quá số lần quy định.");
                 }
                 int tries = pinResp.getRemainingPinTries();
                 if (tries >= 0) {
-                    return WalletOpResult.failure("Mã PIN không đúng! Bạn còn " + tries + " lần thử.");
+                    return WalletOpResult.failure("Mã PIN Ví không đúng! Bạn còn " + tries + " lần thử.");
                 }
-                return WalletOpResult.failure("Xác thực mã PIN thất bại.");
+                return WalletOpResult.failure("Xác thực mã PIN Ví thất bại.");
             }
+            client.setTransientWalletPin(pin);
 
             // 2. Capture balanceBefore right from card (INS 0x42) before mutation
             StudentCardRecord cached = encryptedCacheManager.getStudentProfile();
@@ -648,8 +653,34 @@ public class SecurityOptLabFragment extends Fragment {
 
     private void syncBalanceFromCard(boolean showToast) {
         tvWalletSyncBadge.setText("⏳ Đang cập nhật...");
+        String campusSessionPin = new com.example.smartstudentid.security.PinSessionManager(requireContext())
+                .getTransientVerifiedPin();
         ApduThreadPool.getInstance().execute(() -> {
-            CardResponse resp = ApduClient.getInstance().sendApdu(
+            ApduClient client = ApduClient.getInstance();
+            String candidatePin = client.getTransientWalletPin();
+            if (candidatePin == null && !client.isAutoWalletPinSyncBlocked()) {
+                candidatePin = campusSessionPin;
+            }
+            if (candidatePin == null || candidatePin.isEmpty()) {
+                return null;
+            }
+
+            client.selectWalletApplet();
+            CardResponse pinResp = client.sendApdu(
+                    ApduCommands.CLA_SMART_STUDENT,
+                    ApduCommands.INS_VERIFY_PIN,
+                    (byte) 0x00,
+                    (byte) 0x00,
+                    candidatePin.getBytes(StandardCharsets.UTF_8)
+            );
+            if (!pinResp.isSuccess()) {
+                client.setTransientWalletPin(null);
+                client.setAutoWalletPinSyncBlocked(true);
+                return null;
+            }
+            client.setTransientWalletPin(candidatePin);
+
+            CardResponse resp = client.sendApdu(
                     ApduCommands.CLA_SMART_STUDENT,
                     ApduCommands.INS_WALLET_GET_BALANCE,
                     (byte) 0x00,
@@ -675,16 +706,115 @@ public class SecurityOptLabFragment extends Fragment {
                 tvWalletStatus.setVisibility(View.GONE);
                 if (showToast) {
                     Toast.makeText(requireContext(),
-                            "Đã cập nhật số dư mới nhất",
+                            "Đã cập nhật số dư mới nhất từ Applet Ví",
                             Toast.LENGTH_SHORT).show();
                 }
             } else {
-                tvWalletSyncBadge.setText("● Chế độ ngoại tuyến");
+                tvWalletSyncBadge.setText(ApduClient.getInstance().isAutoWalletPinSyncBlocked()
+                        ? "● Cần nhập PIN Ví riêng"
+                        : "● Chế độ ngoại tuyến");
                 if (showToast) {
                     Toast.makeText(requireContext(),
-                            "Đang hiển thị số dư lưu gần nhất",
+                            ApduClient.getInstance().isAutoWalletPinSyncBlocked()
+                                    ? "PIN Ví khác PIN Thẻ SV. Hãy nạp/thanh toán hoặc Đổi PIN Ví để xác thực PIN mới."
+                                    : "Đang hiển thị số dư lưu gần nhất",
                             Toast.LENGTH_SHORT).show();
                 }
+            }
+        });
+    }
+
+    private void showChangeWalletPinDialog() {
+        float density = getResources().getDisplayMetrics().density;
+        LinearLayout container = new LinearLayout(requireContext());
+        container.setOrientation(LinearLayout.VERTICAL);
+        int pad = (int) (20 * density);
+        container.setPadding(pad, (int) (12 * density), pad, 0);
+
+        TextView tvNote = new TextView(requireContext());
+        tvNote.setText("Mã PIN Ví thuộc Applet Ngân hàng độc lập, tách biệt với mã PIN Thẻ sinh viên.");
+        tvNote.setTextSize(12f);
+        tvNote.setTextColor(ContextCompat.getColor(requireContext(), R.color.slate_600));
+        tvNote.setPadding(0, 0, 0, (int) (10 * density));
+        container.addView(tvNote);
+
+        EditText etOldPin = new EditText(requireContext());
+        etOldPin.setHint("Mã PIN Ví hiện tại (mặc định 123456)");
+        etOldPin.setInputType(InputType.TYPE_CLASS_NUMBER | InputType.TYPE_NUMBER_VARIATION_PASSWORD);
+        container.addView(etOldPin);
+
+        EditText etNewPin = new EditText(requireContext());
+        etNewPin.setHint("Mã PIN Ví mới (4-8 chữ số)");
+        etNewPin.setInputType(InputType.TYPE_CLASS_NUMBER | InputType.TYPE_NUMBER_VARIATION_PASSWORD);
+        container.addView(etNewPin);
+
+        new AlertDialog.Builder(requireContext())
+                .setTitle("Đổi mã PIN Ví ngân hàng")
+                .setView(container)
+                .setPositiveButton("Đổi PIN Ví", (dialog, which) -> {
+                    String oldPin = etOldPin.getText().toString().trim();
+                    String newPin = etNewPin.getText().toString().trim();
+                    if (oldPin.length() < 4 || oldPin.length() > 8 || newPin.length() < 4 || newPin.length() > 8) {
+                        Toast.makeText(requireContext(),
+                                "Mã PIN Ví phải gồm từ 4 đến 8 chữ số!",
+                                Toast.LENGTH_SHORT).show();
+                        return;
+                    }
+                    executeChangeWalletPin(oldPin, newPin);
+                })
+                .setNegativeButton("Hủy", null)
+                .show();
+    }
+
+    private void executeChangeWalletPin(String oldPin, String newPin) {
+        setProcessingState(true, null);
+        ApduThreadPool.getInstance().execute(() -> {
+            ApduClient client = ApduClient.getInstance();
+            client.selectWalletApplet();
+
+            CardResponse pinResp = client.sendApdu(
+                    ApduCommands.CLA_SMART_STUDENT,
+                    ApduCommands.INS_VERIFY_PIN,
+                    (byte) 0x00,
+                    (byte) 0x00,
+                    oldPin.getBytes(StandardCharsets.UTF_8)
+            );
+            if (!pinResp.isSuccess()) {
+                return pinResp;
+            }
+
+            byte[] oldBytes = oldPin.getBytes(StandardCharsets.UTF_8);
+            byte[] newBytes = newPin.getBytes(StandardCharsets.UTF_8);
+            byte[] payload = new byte[2 + oldBytes.length + newBytes.length];
+            payload[0] = (byte) oldBytes.length;
+            System.arraycopy(oldBytes, 0, payload, 1, oldBytes.length);
+            payload[1 + oldBytes.length] = (byte) newBytes.length;
+            System.arraycopy(newBytes, 0, payload, 2 + oldBytes.length, newBytes.length);
+
+            return client.sendApdu(
+                    ApduCommands.CLA_SMART_STUDENT,
+                    ApduCommands.INS_CHANGE_PIN,
+                    (byte) 0x00,
+                    (byte) 0x00,
+                    payload
+            );
+        }, (resp, mainBlockedMs, totalMs) -> {
+            if (!isAdded()) return;
+            setProcessingState(false, null);
+            if (resp != null && resp.isSuccess()) {
+                ApduClient.getInstance().setTransientWalletPin(newPin);
+                tvWalletSyncBadge.setText("● Đang hoạt động");
+                Toast.makeText(requireContext(),
+                        "Đã đổi mã PIN Ví ngân hàng độc lập thành công!",
+                        Toast.LENGTH_SHORT).show();
+            } else if (resp != null && resp.isCardLocked()) {
+                Toast.makeText(requireContext(),
+                        "Ví đã bị khóa do nhập sai PIN quá số lần quy định!",
+                        Toast.LENGTH_LONG).show();
+            } else {
+                Toast.makeText(requireContext(),
+                        "Mã PIN Ví hiện tại không chính xác!",
+                        Toast.LENGTH_SHORT).show();
             }
         });
     }

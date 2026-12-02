@@ -496,7 +496,8 @@ public class DynamicQrFragment extends Fragment {
                 return precheck;
             }
 
-            // 2. Re-assert card PIN state when available so INS 0x31 never hits 0x6982 after server restarts
+            // 2. Ensure SmartCampusApplet is selected & re-assert card PIN state before INS 0x31
+            client.selectCampusApplet();
             if (verifiedPin != null && !verifiedPin.isEmpty()) {
                 CardResponse pinResp = client.sendApdu(
                         ApduCommands.CLA_SMART_STUDENT,

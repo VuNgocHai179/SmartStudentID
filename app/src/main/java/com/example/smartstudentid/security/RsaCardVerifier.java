@@ -30,6 +30,7 @@ public class RsaCardVerifier {
      * 4. Verifies the returned signature using SHA1withRSA.
      */
     public VerificationResult performChallengeResponse() {
+        apduClient.selectCampusApplet();
         // Fetch Modulus N (128 bytes)
         CardResponse modResp = apduClient.sendApdu(
                 ApduCommands.CLA_SMART_STUDENT,

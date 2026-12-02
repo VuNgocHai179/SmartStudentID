@@ -293,7 +293,8 @@ public class CardProfileFragment extends Fragment {
             if (webpBytes == null) {
                 return new AvatarUpdateResult(null, 0);
             }
-            // Re-assert the card PIN state before writing to EEPROM (INS 0x22 requires a verified PIN).
+            // Re-assert SmartCampusApplet selection & PIN state before writing to EEPROM (INS 0x22).
+            ApduClient.getInstance().selectCampusApplet();
             String verifiedPin = pinSessionManager.getTransientVerifiedPin();
             if (verifiedPin != null && !verifiedPin.isEmpty()) {
                 ApduClient.getInstance().sendApdu(ApduCommands.CLA_SMART_STUDENT,
@@ -424,6 +425,7 @@ public class CardProfileFragment extends Fragment {
         tvProfileSyncStatus.setText("Đang lưu thông tin...");
         ApduThreadPool.getInstance().execute(() -> {
             ApduClient client = ApduClient.getInstance();
+            client.ensureCampusAppletSelected(pinSessionManager.getTransientVerifiedPin());
             byte[] utf8 = updated.toPipeDelimitedString().getBytes(StandardCharsets.UTF_8);
             client.sendApdu(ApduCommands.CLA_SMART_STUDENT, ApduCommands.INS_SET_STUDENT_INFO,
                     (byte) 0x00, (byte) 0x00, utf8);
@@ -487,6 +489,7 @@ public class CardProfileFragment extends Fragment {
 
     private void executeChangePinOnCard(String oldPin, String newPin) {
         ApduThreadPool.getInstance().execute(() -> {
+            ApduClient.getInstance().ensureCampusAppletSelected(oldPin);
             byte[] oldBytes = oldPin.getBytes(StandardCharsets.UTF_8);
             byte[] newBytes = newPin.getBytes(StandardCharsets.UTF_8);
             byte[] payload = new byte[2 + oldBytes.length + newBytes.length];
@@ -601,6 +604,7 @@ public class CardProfileFragment extends Fragment {
     private void refreshIdentityQrBitmap(Dialog dialog, ImageView targetView,
                                          String studentId, String className, long windowEpoch) {
         ApduThreadPool.getInstance().execute(() -> {
+            ApduClient.getInstance().ensureCampusAppletSelected(pinSessionManager.getTransientVerifiedPin());
             byte[] payload = new byte[]{
                     0x01, 0x01,
                     (byte) ((windowEpoch >> 24) & 0xFF),

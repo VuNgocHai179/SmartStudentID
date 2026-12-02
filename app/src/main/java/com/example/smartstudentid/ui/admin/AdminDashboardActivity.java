@@ -478,10 +478,9 @@ public class AdminDashboardActivity extends BaseSecureActivity {
         ApduThreadPool.getInstance().execute(() -> {
             ApduClient client = ApduClient.getInstance();
 
-            // 1. Activate card slot and verify default PIN
+            // 1. Activate card slot, select SmartCampusApplet, and verify default PIN
             client.activateVirtualCard(studentId, newCard.toPipeDelimitedString(), "123456");
-            client.sendApdu(ApduCommands.CLA_ISO, ApduCommands.INS_SELECT,
-                    (byte) 0x04, (byte) 0x00, ApduCommands.APPLET_AID);
+            client.selectCampusApplet();
             client.sendApdu(ApduCommands.CLA_SMART_STUDENT, ApduCommands.INS_VERIFY_PIN,
                     (byte) 0x00, (byte) 0x00, "123456".getBytes(StandardCharsets.UTF_8));
 
@@ -490,7 +489,7 @@ public class AdminDashboardActivity extends BaseSecureActivity {
             client.sendApdu(ApduCommands.CLA_SMART_STUDENT, ApduCommands.INS_SET_STUDENT_INFO,
                     (byte) 0x00, (byte) 0x00, utf8Info);
 
-            // 3. Generate a new on-card RSA-1024 key pair and export Public Key Modulus N & Exponent E (INS 0x13)
+            // 3. Generate a new on-card RSA-1024 key pair on SmartCampusApplet (INS 0x13)
             CardResponse modResp = client.sendApdu(ApduCommands.CLA_SMART_STUDENT,
                     ApduCommands.INS_GET_PUBLIC_KEY, ApduCommands.P1_GEN_RSA_KEYPAIR, (byte) 0x00, null);
             CardResponse expResp = client.sendApdu(ApduCommands.CLA_SMART_STUDENT,
@@ -509,7 +508,17 @@ public class AdminDashboardActivity extends BaseSecureActivity {
             }
             int packets = client.uploadAvatarInChunks(webpBytes);
 
-            // 5. Persist new card record into Server SQLite (`smartcard.db`)
+            // 5. Generate independent RSA-1024 key pair on BankWalletApplet (AID ...07 01)
+            client.selectWalletApplet();
+            CardResponse walletModResp = client.sendApdu(ApduCommands.CLA_SMART_STUDENT,
+                    ApduCommands.INS_GET_PUBLIC_KEY, ApduCommands.P1_GEN_RSA_KEYPAIR, (byte) 0x00, null);
+            CardResponse walletExpResp = client.sendApdu(ApduCommands.CLA_SMART_STUDENT,
+                    ApduCommands.INS_GET_PUBLIC_KEY, ApduCommands.P1_GET_EXPONENT, (byte) 0x00, null);
+            newCard.setWalletPublicKeyModulusHex(ApduCommands.bytesToHex(walletModResp.getData()));
+            newCard.setWalletPublicKeyExponentHex(ApduCommands.bytesToHex(walletExpResp.getData()));
+            client.selectCampusApplet();
+
+            // 6. Persist new card record into Server SQLite (`smartcard.db`)
             client.syncCardToServerDb(newCard);
 
             return "Modulus(" + modResp.getData().length + "B) | WebP("
@@ -676,8 +685,7 @@ public class AdminDashboardActivity extends BaseSecureActivity {
             ApduClient client = ApduClient.getInstance();
             // "Gắn thẻ" is implicit: mount the selected card before writing to its EEPROM.
             client.activateVirtualCard(original.getStudentId(), original.toPipeDelimitedString(), pin);
-            client.sendApdu(ApduCommands.CLA_ISO, ApduCommands.INS_SELECT,
-                    (byte) 0x04, (byte) 0x00, ApduCommands.APPLET_AID);
+            client.selectCampusApplet();
 
             CardResponse verify = client.sendApdu(ApduCommands.CLA_SMART_STUDENT,
                     ApduCommands.INS_VERIFY_PIN, (byte) 0x00, (byte) 0x00,
@@ -778,11 +786,15 @@ public class AdminDashboardActivity extends BaseSecureActivity {
             }
 
             client.activateVirtualCard(item.getStudentId(), item.toPipeDelimitedString(), pin);
-            client.sendApdu(ApduCommands.CLA_ISO, ApduCommands.INS_SELECT,
-                    (byte) 0x04, (byte) 0x00, ApduCommands.APPLET_AID);
+            client.selectCampusApplet();
 
             CardResponse resp = client.sendPukAdminAction(puk, lock);
             if (resp.isSuccess()) {
+                // Apply PUK lock/unlock symmetrically to the independent BankWalletApplet
+                client.selectWalletApplet();
+                client.sendPukAdminAction(puk, lock);
+                client.selectCampusApplet();
+
                 // Sync the FULL card record (not a partial lock-only payload): this keeps the
                 // owner profile intact even when an older BridgeServer is still running.
                 item.setCardLocked(lock);

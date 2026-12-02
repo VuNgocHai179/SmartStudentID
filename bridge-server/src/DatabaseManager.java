@@ -68,6 +68,8 @@ public class DatabaseManager {
                         + "lab_access_granted INTEGER DEFAULT 1, "
                         + "public_key_modulus_hex TEXT, "
                         + "public_key_exponent_hex TEXT, "
+                        + "wallet_public_key_modulus_hex TEXT, "
+                        + "wallet_public_key_exponent_hex TEXT, "
                         + "raw_aes_ciphertext_hex TEXT, "
                         + "avatar_webp_base64 TEXT, "
                         + "wallet_balance INTEGER DEFAULT 500000, "
@@ -193,6 +195,7 @@ public class DatabaseManager {
             ensureWalletTxColumnsExists(conn);
             ensureAttendanceSessionColumnsExists(conn);
             ensureCourseTotalSessionsColumnExists(conn);
+            ensureWalletPublicKeyColumnsExists(conn);
             seedDefaultDataIfEmpty(conn);
             seedCoursesAndEnrollmentsIfEmpty(conn);
             conn.commit();
@@ -326,6 +329,29 @@ public class DatabaseManager {
                 stmt.executeUpdate("UPDATE courses SET total_sessions = 15 WHERE total_sessions IS NULL OR total_sessions <= 0");
                 stmt.executeUpdate("UPDATE courses SET total_sessions = 12 WHERE course_code = 'AT19N03' AND total_sessions = 15");
                 System.out.println("[SQLite DB] Migrated `courses`: added column `total_sessions`.");
+            }
+        }
+    }
+
+    private static void ensureWalletPublicKeyColumnsExists(Connection conn) throws SQLException {
+        boolean hasWalletMod = false;
+        boolean hasWalletExp = false;
+        try (Statement stmt = conn.createStatement();
+             ResultSet rs = stmt.executeQuery("PRAGMA table_info(cards)")) {
+            while (rs.next()) {
+                String col = rs.getString("name");
+                if ("wallet_public_key_modulus_hex".equalsIgnoreCase(col)) hasWalletMod = true;
+                else if ("wallet_public_key_exponent_hex".equalsIgnoreCase(col)) hasWalletExp = true;
+            }
+        }
+        try (Statement stmt = conn.createStatement()) {
+            if (!hasWalletMod) {
+                stmt.execute("ALTER TABLE cards ADD COLUMN wallet_public_key_modulus_hex TEXT");
+                System.out.println("[SQLite DB] Migrated `cards`: added column `wallet_public_key_modulus_hex`.");
+            }
+            if (!hasWalletExp) {
+                stmt.execute("ALTER TABLE cards ADD COLUMN wallet_public_key_exponent_hex TEXT");
+                System.out.println("[SQLite DB] Migrated `cards`: added column `wallet_public_key_exponent_hex`.");
             }
         }
     }
@@ -594,7 +620,9 @@ public class DatabaseManager {
         StringBuilder sb = new StringBuilder("[");
         String sql = "SELECT student_id, full_name, dob, class_name, department, default_pin, "
                 + "card_locked, training_score, attendance_count, lab_access_granted, "
-                + "public_key_modulus_hex, public_key_exponent_hex, raw_aes_ciphertext_hex, "
+                + "public_key_modulus_hex, public_key_exponent_hex, "
+                + "wallet_public_key_modulus_hex, wallet_public_key_exponent_hex, "
+                + "raw_aes_ciphertext_hex, "
                 + "COALESCE(wallet_balance, 500000) AS wallet_balance "
                 + "FROM cards ORDER BY created_at DESC, student_id ASC";
         try (Connection conn = getConnection();
@@ -617,6 +645,8 @@ public class DatabaseManager {
                         .append("\"labAccessGranted\":").append(rs.getInt("lab_access_granted") != 0).append(",")
                         .append("\"publicKeyModulusHex\":\"").append(esc(rs.getString("public_key_modulus_hex"))).append("\",")
                         .append("\"publicKeyExponentHex\":\"").append(esc(rs.getString("public_key_exponent_hex"))).append("\",")
+                        .append("\"walletPublicKeyModulusHex\":\"").append(esc(rs.getString("wallet_public_key_modulus_hex"))).append("\",")
+                        .append("\"walletPublicKeyExponentHex\":\"").append(esc(rs.getString("wallet_public_key_exponent_hex"))).append("\",")
                         .append("\"rawAesCiphertextHex\":\"").append(esc(rs.getString("raw_aes_ciphertext_hex"))).append("\",")
                         .append("\"walletBalance\":").append(rs.getInt("wallet_balance"))
                         .append("}");
@@ -1503,6 +1533,46 @@ public class DatabaseManager {
             return ps.executeUpdate() > 0;
         } catch (Exception e) {
             System.err.println("[SQLite DB] Error updating card public key: " + e.getMessage());
+            return false;
+        }
+    }
+
+    public static synchronized CardPublicKeyRecord getWalletPublicKey(String studentId) {
+        if (studentId == null || studentId.trim().isEmpty()) return null;
+        String sql = "SELECT wallet_public_key_modulus_hex, wallet_public_key_exponent_hex FROM cards WHERE student_id = ?";
+        try (Connection conn = getConnection();
+             PreparedStatement ps = conn.prepareStatement(sql)) {
+            ps.setString(1, studentId.trim());
+            try (ResultSet rs = ps.executeQuery()) {
+                if (rs.next()) {
+                    return new CardPublicKeyRecord(
+                            rs.getString("wallet_public_key_modulus_hex"),
+                            rs.getString("wallet_public_key_exponent_hex")
+                    );
+                }
+            }
+        } catch (Exception e) {
+            System.err.println("[SQLite DB] Error reading wallet public key: " + e.getMessage());
+        }
+        return null;
+    }
+
+    public static synchronized boolean updateWalletPublicKey(String studentId, String modulusHex, String exponentHex) {
+        if (studentId == null || studentId.trim().isEmpty()
+                || modulusHex == null || modulusHex.trim().isEmpty()
+                || exponentHex == null || exponentHex.trim().isEmpty()) {
+            return false;
+        }
+        String sql = "UPDATE cards SET wallet_public_key_modulus_hex = ?, wallet_public_key_exponent_hex = ?, "
+                + "updated_at = CURRENT_TIMESTAMP WHERE student_id = ?";
+        try (Connection conn = getConnection();
+             PreparedStatement ps = conn.prepareStatement(sql)) {
+            ps.setString(1, modulusHex.trim());
+            ps.setString(2, exponentHex.trim());
+            ps.setString(3, studentId.trim());
+            return ps.executeUpdate() > 0;
+        } catch (Exception e) {
+            System.err.println("[SQLite DB] Error updating wallet public key: " + e.getMessage());
             return false;
         }
     }

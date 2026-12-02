@@ -197,17 +197,39 @@
                     </LinearLayout>
                 </LinearLayout>
 
-                <com.google.android.material.button.MaterialButton
-                    android:id="@+id/btnSyncWalletBalance"
-                    style="@style/Widget.SmartID.Button.Pill"
+                <LinearLayout
                     android:layout_width="match_parent"
-                    android:layout_height="42dp"
+                    android:layout_height="wrap_content"
                     android:layout_marginTop="14dp"
-                    android:text="Làm mới số dư"
-                    android:textColor="@color/emerald_700"
-                    app:backgroundTint="@color/white"
-                    app:icon="@drawable/ic_refresh"
-                    app:iconTint="@color/emerald_700" />
+                    android:orientation="horizontal">
+
+                    <com.google.android.material.button.MaterialButton
+                        android:id="@+id/btnSyncWalletBalance"
+                        style="@style/Widget.SmartID.Button.Pill"
+                        android:layout_width="0dp"
+                        android:layout_height="42dp"
+                        android:layout_weight="1"
+                        android:text="Làm mới số dư"
+                        android:textColor="@color/emerald_700"
+                        android:textSize="12sp"
+                        app:backgroundTint="@color/white"
+                        app:icon="@drawable/ic_refresh"
+                        app:iconTint="@color/emerald_700" />
+
+                    <com.google.android.material.button.MaterialButton
+                        android:id="@+id/btnChangeWalletPin"
+                        style="@style/Widget.SmartID.Button.Pill"
+                        android:layout_width="0dp"
+                        android:layout_height="42dp"
+                        android:layout_marginStart="8dp"
+                        android:layout_weight="1"
+                        android:text="Đổi PIN Ví"
+                        android:textColor="@color/white"
+                        android:textSize="12sp"
+                        app:backgroundTint="@color/glass_white"
+                        app:icon="@drawable/ic_lock"
+                        app:iconTint="@color/white" />
+                </LinearLayout>
 
                 <TextView
                     android:id="@+id/tvWalletStatus"

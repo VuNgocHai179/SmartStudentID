@@ -73,6 +73,7 @@ public class BridgeServer {
         virtualCard.reloadAvatarFromDatabase();
         virtualCard.reloadWalletBalanceFromDatabase();
         syncVirtualCardPublicKeyToDb(false);
+        syncVirtualWalletPublicKeyToDb(false);
 
         tryConnectPcscReader();
         startJcideMonitorThread();
@@ -96,7 +97,8 @@ public class BridgeServer {
         // 1. Endpoint for checking Bridge & Card Reader connection status + tapEventId for phone auto-popup
         server.createContext("/api/status", exchange -> {
             String json = String.format(
-                    "{\"status\":\"ONLINE\",\"apiVersion\":3,\"dbEngine\":\"SQLite (smartcard.db)\",\"reader\":\"%s\","
+                    "{\"status\":\"ONLINE\",\"apiVersion\":4,\"applets\":[\"SmartCampusApplet\",\"BankWalletApplet\"],"
+                            + "\"dbEngine\":\"SQLite (smartcard.db)\",\"reader\":\"%s\","
                             + "\"activeStudentId\":\"%s\",\"activeStudentInfo\":\"%s\",\"pinTries\":%d,\"tapEventId\":%d}",
                     escapeJson(activeReaderName),
                     escapeJson(virtualCard.activeCardId),
@@ -200,11 +202,16 @@ public class BridgeServer {
                 int attendanceCount = extractJsonInt(body, "attendanceCount", 0);
                 String modHex = extractJsonString(body, "publicKeyModulusHex");
                 String expHex = extractJsonString(body, "publicKeyExponentHex");
+                String walletModHex = extractJsonString(body, "walletPublicKeyModulusHex");
+                String walletExpHex = extractJsonString(body, "walletPublicKeyExponentHex");
                 String cipherHex = extractJsonString(body, "rawAesCiphertextHex");
 
                 boolean ok = DatabaseManager.upsertCard(studentId, fullName, dob, className,
                         department, defaultPin, cardLocked, trainingScore, attendanceCount,
                         modHex, expHex, cipherHex);
+                if (ok && !walletModHex.isEmpty() && !walletExpHex.isEmpty()) {
+                    DatabaseManager.updateWalletPublicKey(studentId, walletModHex, walletExpHex);
+                }
                 sendJson(exchange, 200, "{\"saved\":" + ok + ",\"db\":\"smartcard.db\"}");
             } else if ("DELETE".equalsIgnoreCase(exchange.getRequestMethod())) {
                 String query = exchange.getRequestURI().getQuery();
@@ -596,11 +603,12 @@ public class BridgeServer {
                 long ts = extractJsonLong(body, "timestampSeconds", System.currentTimeMillis() / 1000L);
                 String sigHex = extractJsonString(body, "rsaSignatureHex");
 
+                String resolvedStudentId = studentId.isEmpty() ? virtualCard.activeCardId : studentId;
                 boolean isCredit = !"DEBIT".equalsIgnoreCase(txType);
-                boolean rsaVerified = verifyWalletReceiptOnServer(isCredit, amount, balanceAfter, ts, sigHex);
+                boolean rsaVerified = verifyWalletReceiptOnServer(resolvedStudentId, isCredit, amount, balanceAfter, ts, sigHex);
 
                 boolean ok = DatabaseManager.recordWalletTransaction(
-                        studentId.isEmpty() ? virtualCard.activeCardId : studentId,
+                        resolvedStudentId,
                         txType, amount, balanceAfter, description, ts, sigHex, rsaVerified,
                         txRef, balanceBefore, counterparty);
                 sendJson(exchange, 200, "{\"saved\":" + ok + ",\"verifiedByServer\":" + rsaVerified + ",\"db\":\"smartcard.db\"}");
@@ -704,6 +712,7 @@ public class BridgeServer {
                     "", "", bytesToHex(virtualCard.encryptedInfo));
             virtualCard.persistAvatarIfNeeded();
             syncVirtualCardPublicKeyToDb(false);
+            syncVirtualWalletPublicKeyToDb(false);
         }
     }
 
@@ -744,31 +753,15 @@ public class BridgeServer {
     }
 
     /**
-     * Monitors the PC/SC reader so if the user runs a .scr script directly inside JCIDE,
-     * BridgeServer detects the new student profile on the chip and triggers tapEventId!
+     * Monitors PC/SC reader availability without spamming APDU logs on the JCIDE console.
      */
     private static void startJcideMonitorThread() {
         Thread monitor = new Thread(() -> {
             while (true) {
                 try {
-                    Thread.sleep(1200);
+                    Thread.sleep(2000);
                     if (pcscChannel == null) {
                         tryConnectPcscReader();
-                    }
-                    if (pcscChannel != null) {
-                        ResponseAPDU resp = pcscChannel.transmit(new CommandAPDU(new byte[]{(byte) 0x80, 0x21, 0x00, 0x00, 0x00}));
-                        if (resp.getSW() == 0x9000 && resp.getData().length > 5) {
-                            String info = new String(resp.getData(), StandardCharsets.UTF_8).trim();
-                            if (!info.isEmpty() && !info.equals(lastObservedJcideInfo) && info.contains("|")) {
-                                lastObservedJcideInfo = info;
-                                String[] parts = info.split("\\|");
-                                String sid = parts.length > 0 ? parts[0] : "CT070315";
-                                virtualCard.loadSnapshot(sid, info, "123456");
-                                syncActiveCardInfoToDatabase();
-                                tapEventId = System.currentTimeMillis();
-                                System.out.println("[JCIDE MONITOR] Detected new card loaded in JCIDE: " + info);
-                            }
-                        }
                     }
                 } catch (Exception ignored) {
                 }
@@ -778,14 +771,20 @@ public class BridgeServer {
         monitor.start();
     }
 
-    private static void tryConnectPcscReader() {
+    private static synchronized void tryConnectPcscReader() {
         try {
             TerminalFactory factory = TerminalFactory.getDefault();
             List<CardTerminal> terminals = factory.terminals().list();
             for (CardTerminal terminal : terminals) {
                 if (terminal.isCardPresent()) {
                     Card card = terminal.connect("*");
-                    pcscChannel = card.getBasicChannel();
+                    CardChannel ch = card.getBasicChannel();
+                    // Select default SmartCampusApplet AID upon attaching to PC/SC reader
+                    try {
+                        ch.transmit(new CommandAPDU(hexToBytes("00A404000AA00000006203010C060100")));
+                    } catch (Exception ignored) {
+                    }
+                    pcscChannel = ch;
                     activeReaderName = terminal.getName();
                     return;
                 }
@@ -1193,21 +1192,68 @@ public class BridgeServer {
         };
     }
 
-    private static boolean verifyWalletReceiptOnServer(boolean isCredit, int amount, int balanceAfter, long ts, String sigHex) {
-        if (sigHex == null || sigHex.trim().length() < 64 || virtualCard == null || virtualCard.rsaKeyPair == null) {
+    private static synchronized boolean verifyWalletReceiptOnServer(
+            String studentId, boolean isCredit, int amount, int balanceAfter, long ts, String sigHex) {
+        if (sigHex == null || sigHex.trim().length() < 64) {
             return false;
         }
+        String cleanSig = sigHex.replaceAll("[^0-9A-Fa-f]", "");
+        if (cleanSig.length() != 256) {
+            return false;
+        }
+        byte[] sigBytes = hexToBytes(cleanSig);
+        if (sigBytes.length != 128) {
+            return false;
+        }
+        byte[] canonicalPayload = buildCanonicalWalletReceipt(
+                (byte) (isCredit ? 0x40 : 0x41), amount, balanceAfter, (int) ts);
+
         try {
-            byte[] sigBytes = hexToBytes(sigHex.trim());
-            byte[] canonicalPayload = buildCanonicalWalletReceipt(
-                    (byte) (isCredit ? 0x40 : 0x41), amount, balanceAfter, (int) ts);
-            Signature verifier = Signature.getInstance("SHA1withRSA");
-            verifier.initVerify(virtualCard.rsaKeyPair.getPublic());
-            verifier.update(canonicalPayload);
-            return verifier.verify(sigBytes);
-        } catch (Exception e) {
-            return false;
+            DatabaseManager.CardPublicKeyRecord dbKey = DatabaseManager.getWalletPublicKey(studentId);
+            if (dbKey != null && verifyWithHexKey(dbKey.modulusHex, dbKey.exponentHex, canonicalPayload, sigBytes)) {
+                return true;
+            }
+        } catch (Exception ignored) {
         }
+
+        if (pcscChannel != null) {
+            try {
+                pcscChannel.transmit(new CommandAPDU(hexToBytes("00A404000AA00000006203010C070100")));
+                ResponseAPDU modResp = pcscChannel.transmit(new CommandAPDU(new byte[]{(byte) 0x80, 0x13, 0x01, 0x00, 0x00}));
+                ResponseAPDU expResp = pcscChannel.transmit(new CommandAPDU(new byte[]{(byte) 0x80, 0x13, 0x02, 0x00, 0x00}));
+                if (modResp.getSW() == 0x9000 && expResp.getSW() == 0x9000) {
+                    String modHex = bytesToHex(modResp.getData());
+                    String expHex = bytesToHex(expResp.getData());
+                    if (verifyWithHexKey(modHex, expHex, canonicalPayload, sigBytes)) {
+                        DatabaseManager.updateWalletPublicKey(studentId, modHex, expHex);
+                        return true;
+                    }
+                }
+            } catch (Exception ignored) {
+            }
+        }
+
+        if (virtualCard != null && virtualCard.walletRsaKeyPair != null
+                && (studentId == null || studentId.isEmpty() || studentId.equalsIgnoreCase(virtualCard.activeCardId))) {
+            try {
+                Signature verifier = Signature.getInstance("SHA1withRSA");
+                verifier.initVerify(virtualCard.walletRsaKeyPair.getPublic());
+                verifier.update(canonicalPayload);
+                if (verifier.verify(sigBytes)) {
+                    RSAPublicKey pub = (RSAPublicKey) virtualCard.walletRsaKeyPair.getPublic();
+                    if (studentId != null && !studentId.isEmpty()) {
+                        DatabaseManager.updateWalletPublicKey(
+                                studentId,
+                                bytesToHex(extractRsaModulusBytes(pub)),
+                                bytesToHex(pub.getPublicExponent().toByteArray()));
+                    }
+                    return true;
+                }
+            } catch (Exception ignored) {
+            }
+        }
+
+        return false;
     }
 
     private static String getQueryParam(String query, String key) {
@@ -1287,6 +1333,32 @@ public class BridgeServer {
             String modHex = bytesToHex(extractRsaModulusBytes(pub));
             String expHex = bytesToHex(pub.getPublicExponent().toByteArray());
             DatabaseManager.updateCardPublicKey(sid, modHex, expHex);
+        } catch (Exception ignored) {
+        }
+    }
+
+    private static void syncVirtualWalletPublicKeyToDb(boolean forceOverwrite) {
+        if (!dbInitialized || virtualCard == null || virtualCard.walletRsaKeyPair == null) return;
+        String sid = virtualCard.activeCardId;
+        if (sid == null || sid.trim().isEmpty()) return;
+        try {
+            if (!forceOverwrite && pcscChannel != null) {
+                return;
+            }
+            if (!forceOverwrite) {
+                DatabaseManager.CardPublicKeyRecord existing = DatabaseManager.getWalletPublicKey(sid);
+                if (existing != null) {
+                    String modClean = existing.modulusHex.replaceAll("[^0-9A-Fa-f]", "");
+                    if (!existing.modulusHex.contains("...") && modClean.length() >= 256
+                            && !existing.exponentHex.trim().isEmpty()) {
+                        return;
+                    }
+                }
+            }
+            RSAPublicKey pub = (RSAPublicKey) virtualCard.walletRsaKeyPair.getPublic();
+            String modHex = bytesToHex(extractRsaModulusBytes(pub));
+            String expHex = bytesToHex(pub.getPublicExponent().toByteArray());
+            DatabaseManager.updateWalletPublicKey(sid, modHex, expHex);
         } catch (Exception ignored) {
         }
     }
@@ -1574,6 +1646,12 @@ public class BridgeServer {
     }
 
     static class VirtualSmartCardEmulator {
+        static final String CAMPUS_AID_HEX = "A00000006203010C0601";
+        static final String WALLET_AID_HEX = "A00000006203010C0701";
+
+        boolean walletAppletSelected = false;
+
+        // Applet 1: SmartCampusApplet state
         String activeCardId = "CT070315";
         String activeInfoUtf8 = "CT070315|Vũ Ngọc Hải|15/08/2003|CT7C|An toàn Thông tin";
         String currentPin = "123456";
@@ -1593,23 +1671,38 @@ public class BridgeServer {
         byte labAccess = 1;
         short[] borrowedBooks = new short[]{0x0102, 0x0205, 0, 0, 0};
         byte borrowedCount = 2;
-        int walletBalance = 500000;
 
         final byte[] activityLogs = new byte[70];
         byte logHead = 0;
         byte logCount = 0;
 
         KeyPair rsaKeyPair;
-        final SecretKeySpec aesKey = new SecretKeySpec("SMART_STUDENT_ID".getBytes(StandardCharsets.UTF_8), "AES");
+
+        // Applet 2: BankWalletApplet state (isolated by Applet Firewall)
+        String walletPin = "123456";
+        int walletPinTries = 3;
+        boolean walletPinValidated = false;
+        boolean walletAdminLocked = false;
+        int walletBalance = 500000;
+        final byte[] walletLogs = new byte[70];
+        byte walletLogHead = 0;
+        byte walletLogCount = 0;
+        KeyPair walletRsaKeyPair;
 
         VirtualSmartCardEmulator() {
             try {
                 KeyPairGenerator kpg = KeyPairGenerator.getInstance("RSA");
                 kpg.initialize(1024);
                 rsaKeyPair = kpg.generateKeyPair();
+                walletRsaKeyPair = kpg.generateKeyPair();
                 loadSnapshot("CT070315", "CT070315|Vũ Ngọc Hải|15/08/2003|CT7C|An toàn Thông tin", "123456");
             } catch (Exception ignored) {
             }
+        }
+
+        private SecretKeySpec deriveAesKeyFromPin(String pin) throws Exception {
+            byte[] sha1 = MessageDigest.getInstance("SHA-1").digest(pin.getBytes(StandardCharsets.UTF_8));
+            return new SecretKeySpec(Arrays.copyOf(sha1, 16), "AES");
         }
 
         void loadSnapshot(String cardId, String infoUtf8, String pin) {
@@ -1623,12 +1716,17 @@ public class BridgeServer {
             this.pinTriesRemaining = 3;
             this.pinValidated = true;
             this.adminLocked = false;
+            this.walletPin = (pin != null && !pin.isEmpty()) ? pin : "123456";
+            this.walletPinTries = 3;
+            this.walletPinValidated = false;
+            this.walletAdminLocked = false;
             encryptAndStoreInfo(infoUtf8.getBytes(StandardCharsets.UTF_8));
             if (!sameCard || this.avatarLength == 0) {
                 reloadAvatarFromDatabase();
             }
             reloadWalletBalanceFromDatabase();
             syncVirtualCardPublicKeyToDb(false);
+            syncVirtualWalletPublicKeyToDb(false);
         }
 
         void reloadWalletBalanceFromDatabase() {
@@ -1705,8 +1803,9 @@ public class BridgeServer {
                 byte[] padded = Arrays.copyOf(plain, paddedLen);
                 Arrays.fill(padded, plain.length, paddedLen, padVal);
 
-                Cipher cipher = Cipher.getInstance("AES/ECB/NoPadding");
-                cipher.init(Cipher.ENCRYPT_MODE, aesKey);
+                Cipher cipher = Cipher.getInstance("AES/CBC/NoPadding");
+                cipher.init(Cipher.ENCRYPT_MODE, deriveAesKeyFromPin(currentPin),
+                        new javax.crypto.spec.IvParameterSpec(new byte[16]));
                 encryptedInfo = cipher.doFinal(padded);
             } catch (Exception ignored) {
             }
@@ -1726,14 +1825,124 @@ public class BridgeServer {
                     : new byte[0];
 
             if (cla == 0x00 && ins == 0xA4) {
-                return withSw(new byte[]{(byte) pinTriesRemaining, (byte) (plainInfoLen > 0 ? 1 : 0)}, 0x9000);
+                String aidHex = bytesToHex(cdata);
+                // Switching active applet resets PIN validation flags (Java Card deselect())
+                pinValidated = false;
+                walletPinValidated = false;
+                if (WALLET_AID_HEX.equalsIgnoreCase(aidHex)) {
+                    walletAppletSelected = true;
+                    return withSw(new byte[]{
+                            (byte) (walletAdminLocked ? 0 : walletPinTries),
+                            (byte) (walletAdminLocked ? 0 : 1)
+                    }, 0x9000);
+                }
+                walletAppletSelected = false;
+                return withSw(new byte[]{
+                        (byte) (adminLocked ? 0 : pinTriesRemaining),
+                        (byte) (plainInfoLen > 0 ? 1 : 0)
+                }, 0x9000);
             }
             if (cla != 0x80) {
                 return swOnly(0x6E00);
             }
 
             try {
-                switch (ins) {
+                if (walletAppletSelected) {
+                    return processWalletAppletApdu(ins, p1, p2, cdata);
+                }
+                return processCampusAppletApdu(ins, p1, p2, cdata);
+            } catch (Exception e) {
+                return swOnly(0x6F00);
+            }
+        }
+
+        private byte[] processWalletAppletApdu(int ins, int p1, int p2, byte[] cdata) throws Exception {
+            switch (ins) {
+                case 0x10: {
+                    if (walletAdminLocked || walletPinTries == 0) return swOnly(0x6983);
+                    String inputPin = new String(cdata, StandardCharsets.UTF_8);
+                    if (walletPin.equals(inputPin)) {
+                        walletPinTries = 3;
+                        walletPinValidated = true;
+                        return swOnly(0x9000);
+                    } else {
+                        walletPinTries--;
+                        walletPinValidated = false;
+                        return swOnly(walletPinTries == 0 ? 0x6983 : (0x63C0 | walletPinTries));
+                    }
+                }
+                case 0x11: {
+                    if (!walletPinValidated || walletAdminLocked) return swOnly(0x6982);
+                    int oldLen = cdata[0] & 0xFF;
+                    String oldPin = new String(cdata, 1, oldLen, StandardCharsets.UTF_8);
+                    if (!walletPin.equals(oldPin)) {
+                        walletPinTries = Math.max(0, walletPinTries - 1);
+                        return swOnly(walletPinTries == 0 ? 0x6983 : (0x63C0 | walletPinTries));
+                    }
+                    int newLen = cdata[1 + oldLen] & 0xFF;
+                    walletPin = new String(cdata, 2 + oldLen, newLen, StandardCharsets.UTF_8);
+                    return swOnly(0x9000);
+                }
+                case 0x12: {
+                    String puk = new String(cdata, StandardCharsets.UTF_8);
+                    if (!adminPuk.equals(puk)) return swOnly(0x6300);
+                    if (p1 == 0x01) {
+                        walletAdminLocked = true;
+                        walletPinTries = 0;
+                        walletPinValidated = false;
+                    } else {
+                        walletAdminLocked = false;
+                        walletPinTries = 3;
+                        walletPin = "123456";
+                        walletPinValidated = false;
+                    }
+                    return swOnly(0x9000);
+                }
+                case 0x13: {
+                    if (p1 == 0x00) {
+                        KeyPairGenerator kpg = KeyPairGenerator.getInstance("RSA");
+                        kpg.initialize(1024);
+                        walletRsaKeyPair = kpg.generateKeyPair();
+                        syncVirtualWalletPublicKeyToDb(true);
+                    } else {
+                        syncVirtualWalletPublicKeyToDb(false);
+                    }
+                    RSAPublicKey pub = (RSAPublicKey) walletRsaKeyPair.getPublic();
+                    if (p1 == 0x02) {
+                        return withSw(pub.getPublicExponent().toByteArray(), 0x9000);
+                    }
+                    return withSw(extractRsaModulusBytes(pub), 0x9000);
+                }
+                case 0x33: {
+                    if (!walletPinValidated || walletAdminLocked) return swOnly(0x6982);
+                    ByteArrayOutputStream bos = new ByteArrayOutputStream();
+                    bos.write(walletLogCount);
+                    for (int i = 0; i < walletLogCount; i++) {
+                        int idx = (walletLogHead - 1 - i + 10) % 10;
+                        bos.write(walletLogs, idx * 7, 7);
+                    }
+                    return withSw(bos.toByteArray(), 0x9000);
+                }
+                case 0x40:
+                    return handleWalletMutation(true, cdata);
+                case 0x41:
+                    return handleWalletMutation(false, cdata);
+                case 0x42: {
+                    if (!walletPinValidated || walletAdminLocked) return swOnly(0x6982);
+                    return withSw(new byte[]{
+                            (byte) ((walletBalance >> 24) & 0xFF),
+                            (byte) ((walletBalance >> 16) & 0xFF),
+                            (byte) ((walletBalance >> 8) & 0xFF),
+                            (byte) (walletBalance & 0xFF)
+                    }, 0x9000);
+                }
+                default:
+                    return swOnly(0x6D00);
+            }
+        }
+
+        private byte[] processCampusAppletApdu(int ins, int p1, int p2, byte[] cdata) throws Exception {
+            switch (ins) {
                     case 0x10: {
                         if (adminLocked || pinTriesRemaining == 0) return swOnly(0x6983);
                         String inputPin = new String(cdata, StandardCharsets.UTF_8);
@@ -1751,7 +1960,7 @@ public class BridgeServer {
                         }
                     }
                     case 0x11: {
-                        if (!pinValidated) return swOnly(0x6982);
+                        if (!pinValidated || adminLocked) return swOnly(0x6982);
                         int oldLen = cdata[0] & 0xFF;
                         String oldPin = new String(cdata, 1, oldLen, StandardCharsets.UTF_8);
                         if (!currentPin.equals(oldPin)) {
@@ -1761,25 +1970,44 @@ public class BridgeServer {
                             }
                             return swOnly(pinTriesRemaining == 0 ? 0x6983 : (0x63C0 | pinTriesRemaining));
                         }
+                        byte[] plainSnapshot = null;
+                        if (encryptedInfo != null && encryptedInfo.length > 0 && plainInfoLen > 0) {
+                            Cipher decCipher = Cipher.getInstance("AES/CBC/NoPadding");
+                            decCipher.init(Cipher.DECRYPT_MODE, deriveAesKeyFromPin(currentPin),
+                                    new javax.crypto.spec.IvParameterSpec(new byte[16]));
+                            plainSnapshot = Arrays.copyOf(decCipher.doFinal(encryptedInfo), plainInfoLen);
+                        }
                         int newLen = cdata[1 + oldLen] & 0xFF;
                         currentPin = new String(cdata, 2 + oldLen, newLen, StandardCharsets.UTF_8);
+                        if (plainSnapshot != null) {
+                            encryptAndStoreInfo(plainSnapshot);
+                            syncActiveCardInfoToDatabase();
+                        }
                         return swOnly(0x9000);
                     }
                     case 0x12: {
                         String puk = new String(cdata, StandardCharsets.UTF_8);
                         if (!adminPuk.equals(puk)) return swOnly(0x6300);
                         if (p1 == 0x01) {
-                            // P1=01: Admin PUK locks the card until a P1=00 unblock is sent
                             adminLocked = true;
                             pinTriesRemaining = 0;
                             pinValidated = false;
                             DatabaseManager.updateCardLockState(activeCardId, true);
                         } else {
-                            // P1=00: Admin PUK unblocks and restores the default PIN
+                            byte[] plainSnapshot = null;
+                            if (encryptedInfo != null && encryptedInfo.length > 0 && plainInfoLen > 0) {
+                                Cipher decCipher = Cipher.getInstance("AES/CBC/NoPadding");
+                                decCipher.init(Cipher.DECRYPT_MODE, deriveAesKeyFromPin(currentPin),
+                                        new javax.crypto.spec.IvParameterSpec(new byte[16]));
+                                plainSnapshot = Arrays.copyOf(decCipher.doFinal(encryptedInfo), plainInfoLen);
+                            }
                             adminLocked = false;
                             pinTriesRemaining = 3;
                             currentPin = "123456";
-                            pinValidated = true;
+                            pinValidated = false;
+                            if (plainSnapshot != null) {
+                                encryptAndStoreInfo(plainSnapshot);
+                            }
                             DatabaseManager.unblockCardByPuk(activeCardId);
                         }
                         return swOnly(0x9000);
@@ -1797,11 +2025,7 @@ public class BridgeServer {
                         if (p1 == 0x02) {
                             return withSw(pub.getPublicExponent().toByteArray(), 0x9000);
                         }
-                        byte[] mod = pub.getModulus().toByteArray();
-                        if (mod.length == 129 && mod[0] == 0) {
-                            mod = Arrays.copyOfRange(mod, 1, 129);
-                        }
-                        return withSw(mod, 0x9000);
+                        return withSw(extractRsaModulusBytes(pub), 0x9000);
                     }
                     case 0x14: {
                         Signature sig = Signature.getInstance("SHA1withRSA");
@@ -1820,14 +2044,15 @@ public class BridgeServer {
                         if (p1 == 0x01) {
                             return withSw(encryptedInfo, 0x9000);
                         }
-                        if (!pinValidated) return swOnly(0x6982);
-                        Cipher cipher = Cipher.getInstance("AES/ECB/NoPadding");
-                        cipher.init(Cipher.DECRYPT_MODE, aesKey);
+                        if (!pinValidated || adminLocked) return swOnly(0x6982);
+                        Cipher cipher = Cipher.getInstance("AES/CBC/NoPadding");
+                        cipher.init(Cipher.DECRYPT_MODE, deriveAesKeyFromPin(currentPin),
+                                new javax.crypto.spec.IvParameterSpec(new byte[16]));
                         byte[] dec = cipher.doFinal(encryptedInfo);
                         return withSw(Arrays.copyOf(dec, plainInfoLen), 0x9000);
                     }
                     case 0x22: {
-                        if (!pinValidated) return swOnly(0x6982);
+                        if (!pinValidated || adminLocked) return swOnly(0x6982);
                         int offset = (p1 << 8) | p2;
                         if (offset + cdata.length <= avatarBuffer.length) {
                             System.arraycopy(cdata, 0, avatarBuffer, offset, cdata.length);
@@ -1856,7 +2081,7 @@ public class BridgeServer {
                         return withSw(Arrays.copyOfRange(avatarBuffer, offset, offset + len), 0x9000);
                     }
                     case 0x30: {
-                        if (!pinValidated) return swOnly(0x6982);
+                        if (!pinValidated || adminLocked) return swOnly(0x6982);
                         ByteArrayOutputStream bos = new ByteArrayOutputStream();
                         bos.write((trainingScore >> 8) & 0xFF);
                         bos.write(trainingScore & 0xFF);
@@ -1868,15 +2093,11 @@ public class BridgeServer {
                             bos.write((borrowedBooks[i] >> 8) & 0xFF);
                             bos.write(borrowedBooks[i] & 0xFF);
                         }
-                        bos.write((walletBalance >> 24) & 0xFF);
-                        bos.write((walletBalance >> 16) & 0xFF);
-                        bos.write((walletBalance >> 8) & 0xFF);
-                        bos.write(walletBalance & 0xFF);
                         return withSw(bos.toByteArray(), 0x9000);
                     }
                     case 0x31:
                     case 0x32: {
-                        if (!pinValidated) return swOnly(0x6982);
+                        if (!pinValidated || adminLocked) return swOnly(0x6982);
                         Signature sig = Signature.getInstance("SHA1withRSA");
                         sig.initSign(rsaKeyPair.getPrivate());
                         sig.update(cdata);
@@ -1909,6 +2130,7 @@ public class BridgeServer {
                         return withSw(sigBytes, 0x9000);
                     }
                     case 0x33: {
+                        if (!pinValidated || adminLocked) return swOnly(0x6982);
                         ByteArrayOutputStream bos = new ByteArrayOutputStream();
                         bos.write(logCount);
                         for (int i = 0; i < logCount; i++) {
@@ -1917,31 +2139,15 @@ public class BridgeServer {
                         }
                         return withSw(bos.toByteArray(), 0x9000);
                     }
-                    case 0x40:
-                        return handleWalletMutation(true, cdata);
-                    case 0x41:
-                        return handleWalletMutation(false, cdata);
-                    case 0x42: {
-                        if (!pinValidated) return swOnly(0x6982);
-                        return withSw(new byte[]{
-                                (byte) ((walletBalance >> 24) & 0xFF),
-                                (byte) ((walletBalance >> 16) & 0xFF),
-                                (byte) ((walletBalance >> 8) & 0xFF),
-                                (byte) (walletBalance & 0xFF)
-                        }, 0x9000);
-                    }
                     default:
                         return swOnly(0x6D00);
-                }
-            } catch (Exception e) {
-                return swOnly(0x6F00);
             }
         }
 
         private static final int MAX_WALLET_BALANCE = 50_000_000;
 
         private byte[] handleWalletMutation(boolean isCredit, byte[] cdata) throws Exception {
-            if (!pinValidated) return swOnly(0x6982);
+            if (!walletPinValidated || walletAdminLocked) return swOnly(0x6982);
             if (cdata.length < 8) return swOnly(0x6700);
             int amount = ((cdata[0] & 0xFF) << 24)
                     | ((cdata[1] & 0xFF) << 16)
@@ -1966,13 +2172,13 @@ public class BridgeServer {
             byte logCode = (byte) (isCredit ? 0x40 : 0x41);
             byte[] receiptPayload = buildCanonicalWalletReceipt(logCode, amount, walletBalance, (int) ts);
             Signature sig = Signature.getInstance("SHA1withRSA");
-            sig.initSign(rsaKeyPair.getPrivate());
+            sig.initSign(walletRsaKeyPair.getPrivate());
             sig.update(receiptPayload);
             byte[] sigBytes = sig.sign();
             String sigHex = bytesToHex(sigBytes);
 
             byte logType = (byte) (isCredit ? 5 : 6);
-            addLog(logType, new byte[]{0x00, logCode, receiptPayload[9], receiptPayload[10], receiptPayload[11], receiptPayload[12]});
+            addWalletLog(logType, new byte[]{0x00, logCode, receiptPayload[9], receiptPayload[10], receiptPayload[11], receiptPayload[12]});
             String txRef = DatabaseManager.generateBankTxRef(ts, amount);
             DatabaseManager.recordWalletTransaction(
                     activeCardId,
@@ -1988,6 +2194,15 @@ public class BridgeServer {
                     isCredit ? "Vietcombank • *8829 (Napas 247)" : "POS Dịch vụ Smart Campus"
             );
             return withSw(sigBytes, 0x9000);
+        }
+
+        private void addWalletLog(byte type, byte[] cdata) {
+            int pos = walletLogHead * 7;
+            walletLogs[pos] = type;
+            int copyLen = Math.min(6, cdata.length);
+            System.arraycopy(cdata, 0, walletLogs, pos + 1, copyLen);
+            walletLogHead = (byte) ((walletLogHead + 1) % 10);
+            if (walletLogCount < 10) walletLogCount++;
         }
 
         private void addLog(byte type, byte[] cdata) {
