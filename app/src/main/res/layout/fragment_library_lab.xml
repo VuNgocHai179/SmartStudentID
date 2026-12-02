@@ -1,5 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- Tab 3: Library Book Borrowing, Lab Room Access & On-Chip Activity Log in spacious Light Mode -->
+<!-- Tab 3: Smart Library Companion -->
 <androidx.core.widget.NestedScrollView xmlns:android="http://schemas.android.com/apk/res/android"
     xmlns:app="http://schemas.android.com/apk/res-auto"
     android:layout_width="match_parent"
@@ -18,11 +18,34 @@
         android:paddingEnd="20dp"
         android:paddingBottom="24dp">
 
-        <TextView
-            android:layout_width="wrap_content"
+        <!-- Header -->
+        <LinearLayout
+            android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:text="Thư viện &amp; Phòng Lab"
-            android:textAppearance="@style/TextAppearance.SmartID.ScreenTitle" />
+            android:gravity="center_vertical"
+            android:orientation="horizontal">
+
+            <TextView
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_weight="1"
+                android:text="Thư viện"
+                android:textAppearance="@style/TextAppearance.SmartID.ScreenTitle" />
+
+            <TextView
+                android:id="@+id/tvLibrarySyncPill"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:background="@drawable/bg_pill_slate"
+                android:paddingStart="10dp"
+                android:paddingTop="5dp"
+                android:paddingEnd="10dp"
+                android:paddingBottom="5dp"
+                android:text="Đang đồng bộ..."
+                android:textColor="@color/slate_600"
+                android:textSize="11sp"
+                android:textStyle="bold" />
+        </LinearLayout>
 
         <!-- Library quota -->
         <com.google.android.material.card.MaterialCardView
@@ -58,27 +81,21 @@
                             app:tint="@color/brand_600" />
                     </LinearLayout>
 
-                    <LinearLayout
+                    <TextView
                         android:layout_width="0dp"
                         android:layout_height="wrap_content"
                         android:layout_marginStart="12dp"
                         android:layout_weight="1"
-                        android:orientation="vertical">
-
-                        <TextView
-                            android:layout_width="wrap_content"
-                            android:layout_height="wrap_content"
-                            android:text="Hạn mức mượn sách"
-                            android:textColor="@color/slate_900"
-                            android:textSize="14sp"
-                            android:textStyle="bold" />
-                    </LinearLayout>
+                        android:text="Hạn mức mượn sách"
+                        android:textColor="@color/slate_900"
+                        android:textSize="14sp"
+                        android:textStyle="bold" />
 
                     <TextView
                         android:id="@+id/tvBorrowedQuota"
                         android:layout_width="wrap_content"
                         android:layout_height="wrap_content"
-                        android:text="2 / 5 cuốn"
+                        android:text="0 / 5 cuốn"
                         android:textColor="@color/brand_600"
                         android:textSize="18sp"
                         android:textStyle="bold" />
@@ -91,89 +108,12 @@
                     android:layout_height="6dp"
                     android:layout_marginTop="14dp"
                     android:max="5"
-                    android:progress="2"
+                    android:progress="0"
                     android:progressDrawable="@drawable/progress_metric_blue" />
             </LinearLayout>
         </com.google.android.material.card.MaterialCardView>
 
-        <!-- Lab access -->
-        <com.google.android.material.card.MaterialCardView
-            style="@style/Widget.SmartID.Card"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="14dp"
-            app:cardCornerRadius="22dp">
-
-            <LinearLayout
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:orientation="vertical"
-                android:padding="18dp">
-
-                <LinearLayout
-                    android:layout_width="match_parent"
-                    android:layout_height="wrap_content"
-                    android:gravity="center_vertical"
-                    android:orientation="horizontal">
-
-                    <LinearLayout
-                        android:layout_width="38dp"
-                        android:layout_height="38dp"
-                        android:background="@drawable/bg_icon_tile_green"
-                        android:gravity="center">
-
-                        <ImageView
-                            android:layout_width="19dp"
-                            android:layout_height="19dp"
-                            android:contentDescription="Phòng Lab"
-                            android:src="@drawable/ic_lab"
-                            app:tint="@color/emerald_600" />
-                    </LinearLayout>
-
-                    <LinearLayout
-                        android:layout_width="0dp"
-                        android:layout_height="wrap_content"
-                        android:layout_marginStart="12dp"
-                        android:layout_weight="1"
-                        android:orientation="vertical">
-
-                        <TextView
-                            android:layout_width="wrap_content"
-                            android:layout_height="wrap_content"
-                            android:text="Cửa phòng Lab ATTT"
-                            android:textColor="@color/slate_900"
-                            android:textSize="14sp"
-                            android:textStyle="bold" />
-                    </LinearLayout>
-
-                    <TextView
-                        android:id="@+id/tvLabStatusPill"
-                        android:layout_width="wrap_content"
-                        android:layout_height="wrap_content"
-                        android:background="@drawable/bg_pill_green"
-                        android:paddingStart="10dp"
-                        android:paddingTop="5dp"
-                        android:paddingEnd="10dp"
-                        android:paddingBottom="5dp"
-                        android:text="Mở"
-                        android:textColor="@color/emerald_600"
-                        android:textSize="11sp"
-                        android:textStyle="bold" />
-                </LinearLayout>
-
-                <com.google.android.material.button.MaterialButton
-                    android:id="@+id/btnSwipeLabDoor"
-                    style="@style/Widget.SmartID.Button.Primary"
-                    android:layout_width="match_parent"
-                    android:layout_height="48dp"
-                    android:layout_marginTop="14dp"
-                    android:backgroundTint="@color/emerald_600"
-                    android:text="Quẹt thẻ mở cửa Phòng Lab"
-                    app:icon="@drawable/ic_login" />
-            </LinearLayout>
-        </com.google.android.material.card.MaterialCardView>
-
-        <!-- Books -->
+        <!-- Section 1: My Borrowed Books -->
         <LinearLayout
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
@@ -185,7 +125,55 @@
                 android:layout_width="0dp"
                 android:layout_height="wrap_content"
                 android:layout_weight="1"
-                android:text="Sách thư viện"
+                android:text="Sách bạn đang mượn"
+                android:textAppearance="@style/TextAppearance.SmartID.SectionTitle" />
+
+            <TextView
+                android:id="@+id/tvMyBorrowedCount"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:background="@drawable/bg_pill_blue"
+                android:paddingStart="10dp"
+                android:paddingTop="4dp"
+                android:paddingEnd="10dp"
+                android:paddingBottom="4dp"
+                android:text="0 cuốn"
+                android:textColor="@color/brand_600"
+                android:textSize="10sp"
+                android:textStyle="bold" />
+        </LinearLayout>
+
+        <LinearLayout
+            android:id="@+id/llMyBorrowedBooks"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="10dp"
+            android:orientation="vertical" />
+
+        <TextView
+            android:id="@+id/tvMyBorrowedEmpty"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="10dp"
+            android:background="@drawable/bg_soft_panel"
+            android:lineSpacingExtra="2dp"
+            android:padding="14dp"
+            android:text="Bạn chưa mượn cuốn sách nào. Hãy quẹt thẻ tại Đầu đọc Quầy Thư viện để mượn sách."
+            android:textAppearance="@style/TextAppearance.SmartID.Caption" />
+
+        <!-- Section 2: Library Catalog -->
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="20dp"
+            android:gravity="center_vertical"
+            android:orientation="horizontal">
+
+            <TextView
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_weight="1"
+                android:text="Danh mục sách thư viện"
                 android:textAppearance="@style/TextAppearance.SmartID.SectionTitle" />
 
             <TextView
@@ -197,11 +185,51 @@
                 android:paddingTop="4dp"
                 android:paddingEnd="10dp"
                 android:paddingBottom="4dp"
-                android:text="4 đầu sách"
+                android:text="0 đầu sách"
                 android:textColor="@color/slate_600"
                 android:textSize="10sp"
                 android:textStyle="bold" />
         </LinearLayout>
+
+        <!-- Offline fallback banner -->
+        <com.google.android.material.card.MaterialCardView
+            android:id="@+id/cardLibraryOffline"
+            style="@style/Widget.SmartID.Card"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="10dp"
+            android:visibility="gone"
+            app:cardBackgroundColor="@color/amber_50"
+            app:cardCornerRadius="18dp"
+            app:strokeColor="@color/amber_600">
+
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:orientation="vertical"
+                android:padding="16dp">
+
+                <TextView
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:lineSpacingExtra="2dp"
+                    android:text="Không kết nối được máy chủ Quầy Thư viện (cổng 8080). Hãy kiểm tra BridgeServer và thử lại."
+                    android:textColor="@color/slate_800"
+                    android:textSize="12sp" />
+
+                <com.google.android.material.button.MaterialButton
+                    android:id="@+id/btnRetryLibrarySync"
+                    style="@style/Widget.SmartID.Button.Soft"
+                    android:layout_width="wrap_content"
+                    android:layout_height="38dp"
+                    android:layout_marginTop="10dp"
+                    android:minHeight="0dp"
+                    android:paddingStart="14dp"
+                    android:paddingEnd="14dp"
+                    android:text="Thử kết nối lại"
+                    app:icon="@drawable/ic_refresh" />
+            </LinearLayout>
+        </com.google.android.material.card.MaterialCardView>
 
         <androidx.recyclerview.widget.RecyclerView
             android:id="@+id/rvLibraryBooks"
@@ -212,7 +240,7 @@
             android:nestedScrollingEnabled="false"
             android:overScrollMode="never" />
 
-        <!-- On-card activity log -->
+        <!-- Section 3: Activity history -->
         <com.google.android.material.card.MaterialCardView
             style="@style/Widget.SmartID.Card"
             android:layout_width="match_parent"
@@ -241,7 +269,7 @@
                         <ImageView
                             android:layout_width="19dp"
                             android:layout_height="19dp"
-                            android:contentDescription="Nhật ký trên chip"
+                            android:contentDescription="Lịch sử hoạt động"
                             android:src="@drawable/ic_history"
                             app:tint="@color/slate_600" />
                     </LinearLayout>
@@ -251,7 +279,7 @@
                         android:layout_height="wrap_content"
                         android:layout_marginStart="12dp"
                         android:layout_weight="1"
-                        android:text="Hoạt động thẻ gần đây"
+                        android:text="Lịch sử hoạt động"
                         android:textColor="@color/slate_900"
                         android:textSize="14sp"
                         android:textStyle="bold" />
@@ -266,16 +294,22 @@
                         app:icon="@drawable/ic_refresh" />
                 </LinearLayout>
 
+                <LinearLayout
+                    android:id="@+id/llActivityLogList"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="12dp"
+                    android:orientation="vertical" />
+
                 <TextView
-                    android:id="@+id/tvOnCardActivityLogs"
+                    android:id="@+id/tvActivityLogEmpty"
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
                     android:layout_marginTop="12dp"
                     android:background="@drawable/bg_soft_panel"
-                    android:lineSpacingExtra="3dp"
-                    android:padding="12dp"
-                    android:text="Chưa có dữ liệu."
-                    android:textAppearance="@style/TextAppearance.SmartID.Micro" />
+                    android:padding="14dp"
+                    android:text="Chưa có hoạt động nào."
+                    android:textAppearance="@style/TextAppearance.SmartID.Caption" />
             </LinearLayout>
         </com.google.android.material.card.MaterialCardView>
     </LinearLayout>

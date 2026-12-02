@@ -1,5 +1,7 @@
 package com.example.smartstudentid.model;
 
+import java.util.Locale;
+
 /**
  * Represents one of the 10 latest entries stored in the smart card's on-chip circular buffer (INS 0x33).
  */
@@ -22,6 +24,10 @@ public class OnCardActivityLog {
         return itemCode;
     }
 
+    public String getItemCodeHex() {
+        return String.format(Locale.US, "0x%04X", itemCode);
+    }
+
     public long getTimestampSeconds() {
         return timestampSeconds;
     }
@@ -29,19 +35,19 @@ public class OnCardActivityLog {
     public String getActionTitle() {
         switch (actionType) {
             case 1:
-                return "Class Attendance Check-In";
+                return "Điểm danh lớp học";
             case 2:
-                return "Library Book Borrowed";
+                return "Mượn sách thư viện";
             case 3:
-                return "Library Book Returned";
+                return "Trả sách thư viện";
             case 4:
-                return "Lab Room Door Access";
+                return "Xác thực thẻ khuôn viên";
             case 5:
-                return "Wallet Top-Up (Credit)";
+                return "Nạp tiền ví điện tử";
             case 6:
-                return "Wallet Payment (Debit)";
+                return "Thanh toán ví điện tử";
             default:
-                return "Card Transaction";
+                return "Giao dịch thẻ";
         }
     }
 }

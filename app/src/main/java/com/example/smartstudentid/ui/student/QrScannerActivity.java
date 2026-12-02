@@ -47,10 +47,14 @@ public class QrScannerActivity extends BaseSecureActivity {
 
     public static final String EXTRA_QR_CONTENT = "extra_qr_content";
     public static final String EXTRA_FALLBACK_OTP = "extra_fallback_otp";
+    public static final String EXTRA_SCAN_MODE = "extra_scan_mode";
+    public static final String MODE_ATTENDANCE = "ATTENDANCE";
+    public static final String MODE_IDENTITY = "IDENTITY";
 
     private PreviewView previewViewQr;
     private TextView tvScannerHint;
     private MaterialButton btnScannerTorch;
+    private String scanMode = MODE_ATTENDANCE;
 
     private ExecutorService cameraExecutor;
     private Camera activeCamera;
@@ -77,6 +81,13 @@ public class QrScannerActivity extends BaseSecureActivity {
         previewViewQr = findViewById(R.id.previewViewQr);
         tvScannerHint = findViewById(R.id.tvScannerHint);
         btnScannerTorch = findViewById(R.id.btnScannerTorch);
+        TextView tvScannerTitle = findViewById(R.id.tvScannerTitle);
+        String requestedMode = getIntent() != null ? getIntent().getStringExtra(EXTRA_SCAN_MODE) : null;
+        if (MODE_IDENTITY.equals(requestedMode)) {
+            scanMode = MODE_IDENTITY;
+            if (tvScannerTitle != null) tvScannerTitle.setText("Quét QR Thẻ Sinh Viên");
+            tvScannerHint.setText("Hướng camera vào mã QR định danh trên thẻ sinh viên");
+        }
 
         decodeHints.put(DecodeHintType.TRY_HARDER, Boolean.TRUE);
         cameraExecutor = Executors.newSingleThreadExecutor();
@@ -87,7 +98,9 @@ public class QrScannerActivity extends BaseSecureActivity {
                     if (Boolean.TRUE.equals(granted)) {
                         startCamera();
                     } else {
-                        tvScannerHint.setText("Chưa cấp quyền Camera. Hãy cấp quyền hoặc bấm nhập mã 6 số dự phòng bên dưới.");
+                        tvScannerHint.setText(MODE_IDENTITY.equals(scanMode)
+                                ? "Chưa cấp quyền Camera. Vui lòng cấp quyền để quét QR thẻ sinh viên."
+                                : "Chưa cấp quyền Camera. Hãy cấp quyền hoặc bấm nhập mã 6 số dự phòng bên dưới.");
                     }
                 }
         );
@@ -99,14 +112,21 @@ public class QrScannerActivity extends BaseSecureActivity {
 
         btnScannerTorch.setOnClickListener(v -> toggleTorch());
 
-        findViewById(R.id.btnScannerUseOtp).setOnClickListener(v -> {
-            if (delivered.compareAndSet(false, true)) {
-                Intent data = new Intent();
-                data.putExtra(EXTRA_FALLBACK_OTP, true);
-                setResult(RESULT_OK, data);
-                finish();
-            }
-        });
+        android.view.View scannerBottomBar = findViewById(R.id.scannerBottomBar);
+        android.view.View btnOtp = findViewById(R.id.btnScannerUseOtp);
+        if (MODE_IDENTITY.equals(scanMode)) {
+            if (scannerBottomBar != null) scannerBottomBar.setVisibility(android.view.View.GONE);
+            if (btnOtp != null) btnOtp.setVisibility(android.view.View.GONE);
+        } else {
+            btnOtp.setOnClickListener(v -> {
+                if (delivered.compareAndSet(false, true)) {
+                    Intent data = new Intent();
+                    data.putExtra(EXTRA_FALLBACK_OTP, true);
+                    setResult(RESULT_OK, data);
+                    finish();
+                }
+            });
+        }
 
         if (ContextCompat.checkSelfPermission(this, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) {
             startCamera();
@@ -146,7 +166,9 @@ public class QrScannerActivity extends BaseSecureActivity {
                         imageAnalysis
                 );
             } catch (Exception e) {
-                tvScannerHint.setText("Không khởi động được camera. Vui lòng dùng mã 6 số dự phòng.");
+                tvScannerHint.setText(MODE_IDENTITY.equals(scanMode)
+                        ? "Không khởi động được camera."
+                        : "Không khởi động được camera. Vui lòng dùng mã 6 số dự phòng.");
             }
         }, ContextCompat.getMainExecutor(this));
     }
@@ -190,7 +212,10 @@ public class QrScannerActivity extends BaseSecureActivity {
             Result result = qrReader.decode(bitmap, decodeHints);
             if (result != null && result.getText() != null) {
                 String text = result.getText().trim();
-                if (text.startsWith("ATT|")) {
+                boolean expectedMatch = MODE_IDENTITY.equals(scanMode)
+                        ? text.startsWith("SSID2|")
+                        : text.startsWith("ATT|");
+                if (expectedMatch) {
                     if (delivered.compareAndSet(false, true)) {
                         runOnUiThread(() -> {
                             Intent data = new Intent();
@@ -200,7 +225,10 @@ public class QrScannerActivity extends BaseSecureActivity {
                         });
                     }
                 } else {
-                    runOnUiThread(() -> tvScannerHint.setText("Mã QR không thuộc hệ thống điểm danh lớp học"));
+                    String mismatchMsg = MODE_IDENTITY.equals(scanMode)
+                            ? "Mã QR không phải thẻ định danh sinh viên (SSID2)"
+                            : "Mã QR không thuộc hệ thống điểm danh lớp học";
+                    runOnUiThread(() -> tvScannerHint.setText(mismatchMsg));
                 }
             }
         } catch (ReaderException ignored) {

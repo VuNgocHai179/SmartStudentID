@@ -22,6 +22,7 @@ class WalletPinCrypto {
     private final byte[] defaultPin;
     private final byte[] adminPuk;
     private boolean adminLocked;
+    private byte pukTriesRemaining;
 
     private final KeyPair rsaKeyPair;
     private RSAPrivateKey rsaPrivateKey;
@@ -32,6 +33,7 @@ class WalletPinCrypto {
         defaultPin = new byte[]{'1', '2', '3', '4', '5', '6'};
         adminPuk = new byte[]{'8', '8', '8', '8', '8', '8', '8', '8'};
         adminLocked = false;
+        pukTriesRemaining = WalletConstants.PUK_TRY_LIMIT;
 
         pin = new OwnerPIN(WalletConstants.PIN_TRY_LIMIT, WalletConstants.MAX_PIN_SIZE);
         pin.update(defaultPin, (short) 0, (byte) defaultPin.length);
@@ -63,13 +65,16 @@ class WalletPinCrypto {
 
     void handleVerifyPin(APDU apdu) {
         byte[] buffer = apdu.getBuffer();
-        byte len = (byte) apdu.setIncomingAndReceive();
+        short len = apdu.setIncomingAndReceive();
 
         if (adminLocked || pin.getTriesRemaining() == (byte) 0) {
             ISOException.throwIt(WalletConstants.SW_AUTH_BLOCKED);
         }
+        if (len < (short) WalletConstants.MIN_PIN_SIZE || len > (short) WalletConstants.MAX_PIN_SIZE) {
+            ISOException.throwIt(ISO7816.SW_WRONG_LENGTH);
+        }
 
-        if (!pin.check(buffer, ISO7816.OFFSET_CDATA, len)) {
+        if (!pin.check(buffer, ISO7816.OFFSET_CDATA, (byte) len)) {
             byte triesLeft = pin.getTriesRemaining();
             if (triesLeft == (byte) 0) {
                 ISOException.throwIt(WalletConstants.SW_AUTH_BLOCKED);
@@ -122,14 +127,27 @@ class WalletPinCrypto {
     void handleUnblockByPuk(APDU apdu) {
         byte[] buffer = apdu.getBuffer();
         byte p1 = buffer[ISO7816.OFFSET_P1];
+        if (p1 != WalletConstants.P1_PUK_UNBLOCK && p1 != WalletConstants.P1_PUK_LOCK) {
+            ISOException.throwIt(ISO7816.SW_INCORRECT_P1P2);
+        }
         short len = apdu.setIncomingAndReceive();
-        if (len != WalletConstants.PUK_SIZE) {
-            ISOException.throwIt(WalletConstants.SW_WRONG_PUK);
+
+        if (pukTriesRemaining == (byte) 0) {
+            ISOException.throwIt(WalletConstants.SW_PUK_BLOCKED);
         }
 
-        if (Util.arrayCompare(buffer, ISO7816.OFFSET_CDATA, adminPuk, (short) 0, WalletConstants.PUK_SIZE) != 0) {
-            ISOException.throwIt(WalletConstants.SW_WRONG_PUK);
+        if (len != WalletConstants.PUK_SIZE
+                || Util.arrayCompare(buffer, ISO7816.OFFSET_CDATA, adminPuk, (short) 0, WalletConstants.PUK_SIZE) != 0) {
+            if (pukTriesRemaining > (byte) 0) {
+                pukTriesRemaining--;
+            }
+            if (pukTriesRemaining == (byte) 0) {
+                ISOException.throwIt(WalletConstants.SW_PUK_BLOCKED);
+            }
+            ISOException.throwIt((short) (WalletConstants.SW_PIN_TRIES_PREFIX | pukTriesRemaining));
         }
+
+        pukTriesRemaining = WalletConstants.PUK_TRY_LIMIT;
 
         JCSystem.beginTransaction();
         if (p1 == WalletConstants.P1_PUK_LOCK) {
