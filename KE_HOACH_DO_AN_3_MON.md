@@ -52,7 +52,7 @@ flowchart TB
    - Sử dụng `OwnerPIN` kết hợp lưu giá trị băm của mã PIN trên thẻ, giới hạn tối đa **3 lần nhập sai** (`0x63C2` $\rightarrow$ `0x63C1` $\rightarrow$ `0x6983` khóa thẻ).
 2. **Sinh khóa AES-128 trực tiếp từ Mã PIN (`PIN-derived AES Key`):**
    - Đáp ứng yêu cầu: *"Các thông tin trước khi lưu phải được mã hóa (sử dụng AES với khóa được tạo ra từ mã PIN)"*.
-   - Khi khởi tạo hoặc xác thực mã PIN, Applet dùng thuật toán băm trên thẻ (`MessageDigest.ALG_MD5` hoặc `ALG_SHA` cắt 16 bytes) để băm mã PIN thành khóa bí mật `AESKey (128-bit)` nạp vào `aesKey.setKey(...)`.
+   - Khi khởi tạo hoặc xác thực mã PIN, Applet tính `SHA-1(salt || PIN)` trên thẻ (`MessageDigest.ALG_SHA`) và lấy 16 byte đầu làm khóa bí mật `AESKey (128-bit)` nạp vào `aesKey.setKey(...)`. `salt` là 16 byte ngẫu nhiên riêng cho từng thẻ, sinh bằng `RandomData.ALG_SECURE_RANDOM` lúc cài applet, nên hai thẻ cùng PIN vẫn có khóa khác nhau.
 3. **Cơ chế Đổi Mã PIN & Tái mã hóa thông tin (`Atomic Re-encryption on PIN Change`):**
    - Khi người dùng đổi từ `PIN cũ` sang `PIN mới` (`INS_CHANGE_PIN = 0x11`):
      1. Kiểm tra `PIN cũ` hợp lệ.

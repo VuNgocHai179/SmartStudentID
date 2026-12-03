@@ -38,28 +38,41 @@ class StudentProfileStore {
 
     void handleSetStudentInfo(APDU apdu, PinCryptoManager crypto, byte[] transientBuffer) {
         byte[] buffer = apdu.getBuffer();
-        short len = apdu.setIncomingAndReceive();
-        if (len <= (short) 0 || len > (short) (ApduConstants.MAX_INFO_SIZE - ApduConstants.AES_BLOCK_SIZE)) {
-            ISOException.throwIt(ISO7816.SW_WRONG_LENGTH);
+        try {
+            short len = apdu.setIncomingAndReceive();
+            if (len <= (short) 0
+                    || len > (short) (ApduConstants.MAX_INFO_SIZE - ApduConstants.AES_BLOCK_SIZE)
+                    || len != apdu.getIncomingLength()) {
+                ISOException.throwIt(ISO7816.SW_WRONG_LENGTH);
+            }
+
+            short paddedLen = (short) (((short) (len + ApduConstants.AES_BLOCK_SIZE)
+                    / ApduConstants.AES_BLOCK_SIZE) * ApduConstants.AES_BLOCK_SIZE);
+            byte padValue = (byte) (paddedLen - len);
+
+            Util.arrayCopyNonAtomic(buffer, ISO7816.OFFSET_CDATA, transientBuffer, (short) 0, len);
+            Util.arrayFillNonAtomic(transientBuffer, len, padValue, padValue);
+            // Encrypt in RAM so EEPROM is only written by Util.arrayCopy, which takes part in the transaction
+            crypto.encryptAesCbc(transientBuffer, (short) 0, paddedLen, transientBuffer, (short) 0);
+
+            JCSystem.beginTransaction();
+            try {
+                Util.arrayCopy(transientBuffer, (short) 0, encryptedStudentInfo, (short) 0, paddedLen);
+                encryptedInfoLength = paddedLen;
+                plainInfoLength = len;
+                JCSystem.commitTransaction();
+            } finally {
+                if (JCSystem.getTransactionDepth() != (byte) 0) {
+                    JCSystem.abortTransaction();
+                }
+            }
+        } finally {
+            Util.arrayFillNonAtomic(transientBuffer, (short) 0, ApduConstants.TRANSIENT_BUFFER_SIZE, (byte) 0);
+            crypto.clearApduData(buffer);
         }
-
-        short paddedLen = (short) (((short) (len + ApduConstants.AES_BLOCK_SIZE)
-                / ApduConstants.AES_BLOCK_SIZE) * ApduConstants.AES_BLOCK_SIZE);
-        byte padValue = (byte) (paddedLen - len);
-
-        Util.arrayCopyNonAtomic(buffer, ISO7816.OFFSET_CDATA, transientBuffer, (short) 0, len);
-        Util.arrayFillNonAtomic(transientBuffer, len, padValue, padValue);
-
-        JCSystem.beginTransaction();
-        crypto.encryptAesCbc(transientBuffer, (short) 0, paddedLen, encryptedStudentInfo, (short) 0);
-        encryptedInfoLength = paddedLen;
-        plainInfoLength = len;
-        JCSystem.commitTransaction();
-
-        Util.arrayFillNonAtomic(transientBuffer, (short) 0, paddedLen, (byte) 0);
     }
 
-    void handleGetStudentInfo(APDU apdu, PinCryptoManager crypto) {
+    void handleGetStudentInfo(APDU apdu, PinCryptoManager crypto, byte[] transientBuffer) {
         byte[] buffer = apdu.getBuffer();
         byte p1 = buffer[ISO7816.OFFSET_P1];
 
@@ -74,8 +87,15 @@ class StudentProfileStore {
         }
 
         crypto.requirePinValidated();
-        crypto.decryptAesCbc(encryptedStudentInfo, (short) 0, encryptedInfoLength, buffer, (short) 0);
-        apdu.setOutgoingAndSend((short) 0, plainInfoLength);
+        try {
+            decryptToTransient(crypto, transientBuffer);
+            apdu.setOutgoing();
+            apdu.setOutgoingLength(plainInfoLength);
+            apdu.sendBytesLong(transientBuffer, (short) 0, plainInfoLength);
+        } finally {
+            Util.arrayFillNonAtomic(transientBuffer, (short) 0, ApduConstants.TRANSIENT_BUFFER_SIZE, (byte) 0);
+            crypto.clearApduData(buffer);
+        }
     }
 
     void decryptToTransient(PinCryptoManager crypto, byte[] transientBuffer) {
@@ -86,7 +106,8 @@ class StudentProfileStore {
 
     void reEncryptFromTransientInTransaction(PinCryptoManager crypto, byte[] transientBuffer) {
         if (encryptedInfoLength > (short) 0) {
-            crypto.encryptAesCbc(transientBuffer, (short) 0, encryptedInfoLength, encryptedStudentInfo, (short) 0);
+            crypto.encryptAesCbc(transientBuffer, (short) 0, encryptedInfoLength, transientBuffer, (short) 0);
+            Util.arrayCopy(transientBuffer, (short) 0, encryptedStudentInfo, (short) 0, encryptedInfoLength);
         }
     }
 
