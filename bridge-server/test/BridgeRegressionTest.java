@@ -341,6 +341,41 @@ public class BridgeRegressionTest {
             mount(SID, INFO);
             assertEquals(newMod, apdu("8013010000"));
         });
+        check("live APDU monitor records, filters by sinceSeq, inspects AES/RSA, and clears logs", () -> {
+            newCard("123456", true, false);
+            mount(SID, INFO);
+            BridgeServer.clearApduTrace();
+            BridgeServer.recordApduTrace("PHONE", bytes("8010000006313233343536"), new byte[0], 0x9000, 3L);
+            String allJson = BridgeServer.getApduTraceJsonSince(0L);
+            assertTrue("has VERIFY_PIN label", allJson.contains("VERIFY_PIN (0x10)"));
+            assertTrue("has PHONE source", allJson.contains("\"source\":\"PHONE\""));
+
+            Method mInspect = BridgeServer.class.getDeclaredMethod("inspectCardForMonitor", String.class);
+            mInspect.setAccessible(true);
+            String aesJson = (String) mInspect.invoke(null, "AES_RAW");
+            assertTrue("AES inspect succeeded", aesJson.contains("\"ok\":true") && aesJson.contains("\"action\":\"AES_RAW\""));
+            String rsaJson = (String) mInspect.invoke(null, "RSA_CAMPUS");
+            assertTrue("RSA campus inspect succeeded", rsaJson.contains("\"ok\":true") && rsaJson.contains("\"modulusLen\":128"));
+            String walletRsaJson = (String) mInspect.invoke(null, "RSA_WALLET");
+            assertTrue("RSA wallet inspect succeeded", walletRsaJson.contains("\"ok\":true") && walletRsaJson.contains("\"modulusLen\":128"));
+
+            String delta = BridgeServer.getApduTraceJsonSince(1L);
+            assertTrue("sinceSeq excludes first PHONE entry", !delta.contains("VERIFY_PIN (0x10)"));
+            assertTrue("sinceSeq includes GET_RAW_AES_CIPHERTEXT", delta.contains("GET_RAW_AES_CIPHERTEXT (0x21 P1=01)"));
+            BridgeServer.clearApduTrace();
+            assertTrue("clear removes entries", BridgeServer.getApduTraceJsonSince(0L).contains("\"total\":0"));
+        });
+        check("PC web console renders Live APDU Monitor tab and escapes dynamic fields", () -> {
+            Method m = BridgeServer.class.getDeclaredMethod("buildPcLoaderHtml");
+            m.setAccessible(true);
+            String html = (String) m.invoke(null);
+            assertTrue("has tab-monitor", html.contains("id='tab-monitor'"));
+            assertTrue("has AES_RAW button", html.contains("inspectChip('AES_RAW')"));
+            assertTrue("has RSA_CAMPUS button", html.contains("inspectChip('RSA_CAMPUS')"));
+            assertTrue("has RSA_WALLET button", html.contains("inspectChip('RSA_WALLET')"));
+            assertTrue("escapes APDU command", html.contains("escHtml(e.cmdHex)"));
+            assertTrue("escapes APDU label", html.contains("escHtml(e.label)"));
+        });
 
         System.out.println("total=" + (passed + failed) + " passed=" + passed + " failed=" + failed);
         System.exit(failed == 0 ? 0 : 1);
