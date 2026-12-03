@@ -6,7 +6,6 @@ import android.content.Context;
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
 import android.graphics.Color;
-import android.graphics.Typeface;
 import android.graphics.drawable.ColorDrawable;
 import android.net.Uri;
 import android.os.Bundle;
@@ -23,7 +22,6 @@ import android.widget.EditText;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.ProgressBar;
-import android.widget.ScrollView;
 import android.widget.TextView;
 import android.widget.Toast;
 
@@ -47,7 +45,6 @@ import com.example.smartstudentid.optimization.OptimizationConfig;
 import com.example.smartstudentid.security.BaseSecureActivity;
 import com.example.smartstudentid.security.EncryptedCacheManager;
 import com.example.smartstudentid.security.PinSessionManager;
-import com.example.smartstudentid.security.RsaCardVerifier;
 import com.google.android.material.button.MaterialButton;
 import com.google.android.material.switchmaterial.SwitchMaterial;
 import com.google.zxing.BarcodeFormat;
@@ -154,10 +151,6 @@ public class CardProfileFragment extends Fragment {
         View btnOpenIdentityQrDialog = view.findViewById(R.id.btnOpenIdentityQrDialog);
         if (btnOpenIdentityQrDialog != null) {
             btnOpenIdentityQrDialog.setOnClickListener(v -> showIdentityQrDialog());
-        }
-        View btnOpenRsaCryptoDialog = view.findViewById(R.id.btnOpenRsaCryptoDialog);
-        if (btnOpenRsaCryptoDialog != null) {
-            btnOpenRsaCryptoDialog.setOnClickListener(v -> showRsaEncryptDecryptDialog());
         }
         View btnChangeAvatarRow = view.findViewById(R.id.btnChangeAvatarRow);
         if (btnChangeAvatarRow != null) {
@@ -695,220 +688,6 @@ public class CardProfileFragment extends Fragment {
             return ("" + first.charAt(0) + last.charAt(0)).toUpperCase(Locale.ROOT);
         }
         return fullName.substring(0, Math.min(2, fullName.length())).toUpperCase(Locale.ROOT);
-    }
-
-    /**
-     * Interactive Flow 3 demo & diagnostic dialog:
-     * Side A encrypts plaintext with RSA-1024 Public Key (K_pub from ID DB / card),
-     * Side B sends the 128-byte ciphertext to SmartCampusApplet INS 0x15 for K_priv decryption.
-     */
-    private void showRsaEncryptDecryptDialog() {
-        if (!isAdded()) return;
-        float density = getResources().getDisplayMetrics().density;
-        int pad = Math.round(18 * density);
-
-        ScrollView scroll = new ScrollView(requireContext());
-        LinearLayout container = new LinearLayout(requireContext());
-        container.setOrientation(LinearLayout.VERTICAL);
-        container.setPadding(pad, pad / 2, pad, pad / 2);
-
-        StudentCardRecord rec = encryptedCacheManager.getStudentProfile();
-        String studentId = (rec != null && rec.getStudentId() != null && !rec.getStudentId().isEmpty())
-                ? rec.getStudentId() : ApduClient.getInstance().getActiveCardId();
-
-        TextView tvHeader = new TextView(requireContext());
-        tvHeader.setText("Thẻ đích: " + studentId + " • RSA/ECB/PKCS1Padding (1024-bit)");
-        tvHeader.setTextSize(12.5f);
-        tvHeader.setTextColor(0xFF475569);
-        tvHeader.setPadding(0, 0, 0, Math.round(8 * density));
-
-        TextView tvPlainLabel = new TextView(requireContext());
-        tvPlainLabel.setText("Dữ liệu rõ (Bên A, tối đa 117 byte UTF-8):");
-        tvPlainLabel.setTextSize(12f);
-        tvPlainLabel.setTypeface(null, Typeface.BOLD);
-        tvPlainLabel.setTextColor(0xFF0F172A);
-
-        EditText etPlaintext = new EditText(requireContext());
-        etPlaintext.setText("tek4.vn");
-        etPlaintext.setHint("Nhập thông điệp cần mã hóa");
-        etPlaintext.setTextSize(14f);
-
-        MaterialButton btnEncrypt = new MaterialButton(requireContext());
-        btnEncrypt.setText("1. Bên A: Mã hóa bằng K_pub");
-        btnEncrypt.setAllCaps(false);
-
-        TextView tvCipherLabel = new TextView(requireContext());
-        tvCipherLabel.setText("Dữ liệu mã RSA-1024 (128 byte Hex - có thể sửa thử để kiểm chứng):");
-        tvCipherLabel.setTextSize(12f);
-        tvCipherLabel.setTypeface(null, Typeface.BOLD);
-        tvCipherLabel.setTextColor(0xFF0F172A);
-        tvCipherLabel.setPadding(0, Math.round(10 * density), 0, 0);
-
-        EditText etCipherHex = new EditText(requireContext());
-        etCipherHex.setHint("Bản mã Hex 256 ký tự sẽ hiển thị tại đây...");
-        etCipherHex.setTextSize(11.5f);
-        etCipherHex.setTypeface(Typeface.MONOSPACE);
-        etCipherHex.setMinLines(3);
-        etCipherHex.setMaxLines(5);
-
-        MaterialButton btnDecrypt = new MaterialButton(requireContext());
-        btnDecrypt.setText("2. Bên B: Thẻ giải mã bằng K_priv (INS 0x15)");
-        btnDecrypt.setAllCaps(false);
-
-        TextView tvPinLabel = new TextView(requireContext());
-        tvPinLabel.setText("PIN thẻ (chỉ cần nhập nếu phiên chưa giữ PIN):");
-        tvPinLabel.setTextSize(11.5f);
-        tvPinLabel.setTextColor(0xFF64748B);
-        tvPinLabel.setPadding(0, Math.round(6 * density), 0, 0);
-
-        EditText etPinOptional = new EditText(requireContext());
-        etPinOptional.setHint("Để trống nếu vừa mở khóa bằng PIN");
-        etPinOptional.setInputType(InputType.TYPE_CLASS_NUMBER | InputType.TYPE_NUMBER_VARIATION_PASSWORD);
-        etPinOptional.setTextSize(13f);
-
-        TextView tvResult = new TextView(requireContext());
-        tvResult.setText("Nhấn bước 1 để mã hóa bằng khóa công khai, sau đó bước 2 để chip giải mã.");
-        tvResult.setTextSize(12.5f);
-        tvResult.setTextColor(0xFF0F172A);
-        tvResult.setBackgroundColor(0xFFF1F5F9);
-        int resPad = Math.round(10 * density);
-        tvResult.setPadding(resPad, resPad, resPad, resPad);
-
-        container.addView(tvHeader);
-        container.addView(tvPlainLabel);
-        container.addView(etPlaintext);
-        container.addView(btnEncrypt);
-        container.addView(tvCipherLabel);
-        container.addView(etCipherHex);
-        container.addView(tvPinLabel);
-        container.addView(etPinOptional);
-        container.addView(btnDecrypt);
-        container.addView(tvResult);
-        scroll.addView(container);
-
-        AlertDialog dlg = new AlertDialog.Builder(requireContext())
-                .setTitle("Mã hóa & Giải mã bất đối xứng RSA-1024")
-                .setView(scroll)
-                .setNegativeButton("Đóng", null)
-                .create();
-
-        btnEncrypt.setOnClickListener(v -> {
-            String plain = etPlaintext.getText().toString();
-            byte[] plainBytes = plain.getBytes(StandardCharsets.UTF_8);
-            if (plainBytes.length == 0 || plainBytes.length > 117) {
-                etPlaintext.setError("Độ dài UTF-8 phải từ 1 đến 117 byte!");
-                return;
-            }
-            btnEncrypt.setEnabled(false);
-            tvResult.setText("Đang lấy khóa công khai K_pub của " + studentId + " và mã hóa...");
-            ApduThreadPool.getInstance().execute(() -> {
-                ApduClient client = ApduClient.getInstance();
-                ApduClient.HttpJsonResult res = client.encryptPlaintextWithServerPublicKey(studentId, plain);
-                if (res.isOk()) {
-                    try {
-                        com.google.gson.JsonObject obj = com.google.gson.JsonParser.parseString(res.body).getAsJsonObject();
-                        String cipherHex = obj.has("ciphertextHex") ? obj.get("ciphertextHex").getAsString() : "";
-                        String keySrc = obj.has("keySource") ? obj.get("keySource").getAsString() : "ID_DATABASE";
-                        return new String[]{"OK", cipherHex, "Nguồn khóa: " + keySrc + " (" + plainBytes.length + "B)"};
-                    } catch (Exception e) {
-                        return new String[]{"ERR", "", "Lỗi đọc phản hồi mã hóa"};
-                    }
-                }
-                if (!res.isNetworkError()) {
-                    return new String[]{"ERR", "", res.extractMessage("Mã hóa trên máy chủ thất bại")};
-                }
-                client.selectCampusApplet();
-                CardResponse modR = client.sendApdu(ApduCommands.CLA_SMART_STUDENT, ApduCommands.INS_GET_PUBLIC_KEY, ApduCommands.P1_GET_MODULUS, (byte) 0x00, null);
-                CardResponse expR = client.sendApdu(ApduCommands.CLA_SMART_STUDENT, ApduCommands.INS_GET_PUBLIC_KEY, ApduCommands.P1_GET_EXPONENT, (byte) 0x00, null);
-                byte[] encrypted = (modR.isSuccess() && expR.isSuccess())
-                        ? new RsaCardVerifier().encryptWithPublicKey(modR.getData(), expR.getData(), plainBytes)
-                        : null;
-                if (encrypted != null && encrypted.length == 128) {
-                    return new String[]{"OK", ApduCommands.bytesToHexCompact(encrypted), "Nguồn khóa: Offline Card K_pub (" + plainBytes.length + "B)"};
-                }
-                return new String[]{"ERR", "", "Không mã hóa được bằng K_pub (chip offline hoặc lỗi khóa)"};
-            }, (out, m, t) -> {
-                if (!isAdded() || !dlg.isShowing()) return;
-                btnEncrypt.setEnabled(true);
-                if ("OK".equals(out[0])) {
-                    etCipherHex.setText(out[1]);
-                    tvResult.setTextColor(0xFF065F46);
-                    tvResult.setText("✓ Mã hóa thành công (" + out[2] + ").\nBây giờ nhấn Bước 2 để giải mã bằng K_priv trên thẻ.");
-                } else {
-                    tvResult.setTextColor(0xFF991B1B);
-                    tvResult.setText("❌ " + out[2]);
-                }
-            });
-        });
-
-        btnDecrypt.setOnClickListener(v -> {
-            String hex = etCipherHex.getText().toString().replaceAll("[^0-9A-Fa-f]", "");
-            if (hex.length() != 256) {
-                etCipherHex.setError("Bản mã RSA-1024 phải dài đúng 256 ký tự Hex (128 byte)!");
-                return;
-            }
-            byte[] cipherBytes = ApduCommands.hexToBytes(hex);
-            String manualPin = etPinOptional.getText().toString().trim();
-            String sessionPin = manualPin.isEmpty() ? pinSessionManager.getTransientVerifiedPin() : manualPin;
-            if (sessionPin == null || sessionPin.isEmpty()) {
-                etPinOptional.setError("Vui lòng nhập PIN thẻ để mở khóa K_priv!");
-                return;
-            }
-            String expectedPlain = etPlaintext.getText().toString();
-            btnDecrypt.setEnabled(false);
-            tvResult.setText("Đang gửi 128 byte bản mã xuống chip (APDU INS 0x15)...");
-            ApduThreadPool.getInstance().execute(() -> {
-                ApduClient client = ApduClient.getInstance();
-                client.selectCampusApplet();
-                CardResponse pinResp = client.sendApdu(
-                        ApduCommands.CLA_SMART_STUDENT,
-                        ApduCommands.INS_VERIFY_PIN,
-                        (byte) 0x00,
-                        (byte) 0x00,
-                        sessionPin.getBytes(StandardCharsets.UTF_8)
-                );
-                if (!pinResp.isSuccess()) {
-                    return new Object[]{false, pinResp};
-                }
-                CardResponse decResp = client.decryptWithCardRsaPrivateKey(cipherBytes);
-                return new Object[]{true, decResp};
-            }, (arr, m, t) -> {
-                if (!isAdded() || !dlg.isShowing()) return;
-                btnDecrypt.setEnabled(true);
-                boolean pinStageOk = Boolean.TRUE.equals(arr[0]);
-                CardResponse resp = (CardResponse) arr[1];
-                if (!pinStageOk) {
-                    if (resp != null && resp.isCardLocked()) {
-                        pinSessionManager.clearSession();
-                        tvResult.setTextColor(0xFF991B1B);
-                        tvResult.setText("❌ Thẻ đã bị khóa do nhập sai PIN 3 lần (SW=6983). Phiên đăng nhập đã bị xóa.");
-                    } else {
-                        int rem = resp != null ? resp.getRemainingPinTries() : -1;
-                        String pinErr = rem >= 0
-                                ? ("❌ Mã PIN không chính xác! Còn " + rem + " lần thử.")
-                                : ("❌ Xác thực PIN thất bại (SW=" + (resp != null ? resp.getSwHex() : "NONE") + ").");
-                        tvResult.setTextColor(0xFF991B1B);
-                        tvResult.setText(pinErr);
-                    }
-                    return;
-                }
-                if (resp != null && resp.isSuccess()) {
-                    String recovered = new String(resp.getData(), StandardCharsets.UTF_8);
-                    boolean exactMatch = recovered.equals(expectedPlain);
-                    tvResult.setTextColor(exactMatch ? 0xFF065F46 : 0xFF1D4ED8);
-                    tvResult.setText((exactMatch
-                            ? "✓ Giải mã bằng K_priv trên thẻ thành công — Khớp 100% dữ liệu rõ!\n"
-                            : "✓ Giải mã bằng K_priv trên thẻ thành công (SW=9000):\n")
-                            + "Dữ liệu rõ khôi phục: \"" + recovered + "\"");
-                } else {
-                    String sw = resp != null ? resp.getSwHex() : "NONE";
-                    tvResult.setTextColor(0xFF991B1B);
-                    tvResult.setText("❌ Thẻ từ chối giải mã (SW=" + sw + "). Bản mã bị sai lệch hoặc dữ liệu không hợp lệ.");
-                }
-            });
-        });
-
-        dlg.show();
     }
 
     private static class CardReloadPayload {
