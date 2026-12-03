@@ -1890,17 +1890,30 @@ public class BridgeServer {
         }
     }
 
+    /**
+     * Sends a command to the card on the PC/SC reader, or to the virtual card when there is none.
+     * When the reader fails, only a SELECT moves on to the virtual card. Any other command may already have
+     * run on the chip, so it answers 6F00 instead of running a second time on a different card.
+     */
     private static synchronized byte[] transmitApdu(byte[] cmdBytes) {
         if (pcscChannel != null) {
             try {
                 ResponseAPDU resp = pcscChannel.transmit(new CommandAPDU(cmdBytes));
                 return resp.getBytes();
             } catch (Exception e) {
-                pcscChannel = null;
-                activeReaderName = "Virtual-JCIDE-Fallback-Engine";
+                dropPcscReader();
+                boolean isSelect = cmdBytes.length >= 2 && cmdBytes[0] == 0x00 && cmdBytes[1] == (byte) 0xA4;
+                if (!isSelect) return new byte[]{0x6F, 0x00};
             }
         }
         return virtualCard.processApdu(cmdBytes);
+    }
+
+    private static synchronized void dropPcscReader() {
+        pcscChannel = null;
+        activeReaderName = "Virtual-JCIDE-Fallback-Engine";
+        // Clears a PIN that was verified on the virtual card before the reader was attached.
+        virtualCard.processApdu(hexToBytes("00A404000AA00000006203010C060100"));
     }
 
     private static String buildPcLoaderHtml() {

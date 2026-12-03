@@ -2,6 +2,7 @@ import java.io.File;
 import java.lang.reflect.Field;
 import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Method;
+import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
 import java.security.KeyPair;
 import java.security.KeyPairGenerator;
@@ -11,6 +12,11 @@ import java.sql.Connection;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.util.Arrays;
+import javax.smartcardio.Card;
+import javax.smartcardio.CardChannel;
+import javax.smartcardio.CardException;
+import javax.smartcardio.CommandAPDU;
+import javax.smartcardio.ResponseAPDU;
 
 /**
  * Dependency-free regression tests for the virtual card reader. They write to
@@ -159,12 +165,24 @@ public class BridgeRegressionTest {
                 assertTrue("new key", !key.equals(apdu("8013010000")));
             }
         });
+        check("a command lost by the reader is not run on the virtual card instead", () -> {
+            FakeReader reader = insertChip(200000);
+            card.walletAppletSelected = true;
+            card.walletPinValidated = true;
+            int before = card.walletBalance;
+            reader.failAtIns = 0x41;
+            Method m = BridgeServer.class.getDeclaredMethod("transmitApdu", byte[].class);
+            m.setAccessible(true);
+            assertEquals("6F00", hex((byte[]) m.invoke(null, (Object) bytes("80410000080000271000000064"))));
+            assertEquals(String.valueOf(before), String.valueOf(card.walletBalance));
+        });
 
         System.out.println("total=" + (passed + failed) + " passed=" + passed + " failed=" + failed);
         System.exit(failed == 0 ? 0 : 1);
     }
 
-    private static void check(String name, Check body) {
+    private static void check(String name, Check body) throws Exception {
+        field("pcscChannel").set(null, null);
         try {
             body.run();
             passed++;
@@ -271,6 +289,49 @@ public class BridgeRegressionTest {
                 rs.next();
                 return rs.getString(1);
             }
+        }
+    }
+
+    /** Puts SID's physical chip, whose campus key the DB already knows, on a PC/SC reader. */
+    private static FakeReader insertChip(int chipBalance) throws Exception {
+        walletCard(500000);
+        FakeReader reader = new FakeReader();
+        reader.chip.activeCardId = "";
+        reader.chip.walletBalance = chipBalance;
+        DatabaseManager.updateCardPublicKey(SID,
+                ((RSAPublicKey) reader.chip.rsaKeyPair.getPublic()).getModulus().toString(16), "010001");
+        field("pcscChannel").set(null, reader);
+        return reader;
+    }
+
+    /** PC/SC channel to a second card emulator, which can be pulled out at a chosen instruction. */
+    private static class FakeReader extends CardChannel {
+        final BridgeServer.VirtualSmartCardEmulator chip = new BridgeServer.VirtualSmartCardEmulator();
+        int failAtIns = -1;
+
+        @Override
+        public ResponseAPDU transmit(CommandAPDU command) throws CardException {
+            if (command.getINS() == failAtIns) throw new CardException("card removed");
+            return new ResponseAPDU(chip.processApdu(command.getBytes()));
+        }
+
+        @Override
+        public Card getCard() {
+            return null;
+        }
+
+        @Override
+        public int getChannelNumber() {
+            return 0;
+        }
+
+        @Override
+        public int transmit(ByteBuffer command, ByteBuffer response) {
+            throw new UnsupportedOperationException();
+        }
+
+        @Override
+        public void close() {
         }
     }
 
