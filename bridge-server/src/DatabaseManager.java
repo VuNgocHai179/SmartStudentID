@@ -1444,6 +1444,20 @@ public class DatabaseManager {
         return 0;
     }
 
+    /** Overwrites the stored balance with one just read from the student's chip. */
+    static synchronized boolean updateCardWalletBalance(String studentId, int balance) {
+        String sql = "UPDATE cards SET wallet_balance = ?, updated_at = CURRENT_TIMESTAMP WHERE LOWER(student_id) = LOWER(?)";
+        try (Connection conn = getConnection();
+             PreparedStatement ps = conn.prepareStatement(sql)) {
+            ps.setInt(1, balance);
+            ps.setString(2, studentId.trim());
+            return ps.executeUpdate() > 0;
+        } catch (Exception e) {
+            System.err.println("[SQLite DB] Error updating wallet balance: " + e.getMessage());
+            return false;
+        }
+    }
+
     public static class TopUpResult {
         public final boolean ok;
         public final int httpStatus;

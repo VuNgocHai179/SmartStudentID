@@ -423,11 +423,13 @@ public class ApduClient {
         return res;
     }
 
-    public HttpJsonResult topUpCardOnServer(String studentId, int amount, String note) {
+    /** @param walletPin the student's wallet PIN, needed only when their card is on the server's reader */
+    public HttpJsonResult topUpCardOnServer(String studentId, int amount, String note, String walletPin) {
         JsonObject obj = new JsonObject();
         obj.addProperty("studentId", studentId != null ? studentId : "");
         obj.addProperty("amount", amount);
         obj.addProperty("note", note != null ? note : "");
+        obj.addProperty("walletPin", walletPin != null ? walletPin : "");
         HttpJsonResult res = postJsonWithResult("/api/cards/topup", obj.toString());
         if (res.isOk() && studentId != null) {
             try {
