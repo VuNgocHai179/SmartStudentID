@@ -230,7 +230,7 @@ public class ApduClient {
 
             if (conn.getResponseCode() == 200) {
                 try (InputStream is = conn.getInputStream()) {
-                    String respText = new String(is.readAllBytes(), StandardCharsets.UTF_8);
+                    String respText = new String(StreamUtils.readFully(is), StandardCharsets.UTF_8);
                     JsonObject obj = JsonParser.parseString(respText).getAsJsonObject();
                     byte[] dataBytes = ApduCommands.hexToBytes(obj.get("data").getAsString());
                     int sw = Integer.parseInt(obj.get("sw").getAsString(), 16);
@@ -689,7 +689,7 @@ public class ApduClient {
                 return AttendanceCheckInResult.error("HTTP_" + responseCode,
                         "Lỗi máy chủ (Mã " + responseCode + ").");
             }
-            String respStr = new String(is.readAllBytes(), StandardCharsets.UTF_8);
+            String respStr = new String(StreamUtils.readFully(is), StandardCharsets.UTF_8);
             AttendanceCheckInResult parsed = gson.fromJson(respStr, AttendanceCheckInResult.class);
             if (parsed == null) {
                 return AttendanceCheckInResult.error("PARSE_ERROR",
@@ -797,7 +797,7 @@ public class ApduClient {
                     : conn.getErrorStream();
 
             if (is == null) return null;
-            String respStr = new String(is.readAllBytes(), StandardCharsets.UTF_8);
+            String respStr = new String(StreamUtils.readFully(is), StandardCharsets.UTF_8);
 
             JsonObject root = JsonParser.parseString(respStr).getAsJsonObject();
             String status = root.has("status") ? root.get("status").getAsString() : "";
@@ -994,7 +994,7 @@ public class ApduClient {
             String respBody = "";
             if (is != null) {
                 try (InputStream stream = is) {
-                    respBody = new String(stream.readAllBytes(), StandardCharsets.UTF_8);
+                    respBody = new String(StreamUtils.readFully(stream), StandardCharsets.UTF_8);
                 }
             }
             return new HttpJsonResult(code, respBody);
@@ -1070,7 +1070,7 @@ public class ApduClient {
             }
             if (conn.getResponseCode() == 200) {
                 try (InputStream is = conn.getInputStream()) {
-                    return new String(is.readAllBytes(), StandardCharsets.UTF_8);
+                    return new String(StreamUtils.readFully(is), StandardCharsets.UTF_8);
                 }
             }
         } catch (Exception ignored) {
