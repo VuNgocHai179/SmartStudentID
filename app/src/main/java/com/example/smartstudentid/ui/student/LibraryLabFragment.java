@@ -264,7 +264,7 @@ public class LibraryLabFragment extends Fragment {
                     ? R.drawable.bg_pill_green : R.drawable.bg_pill_blue);
             tvRsaPill.setTextColor(ContextCompat.getColor(requireContext(),
                     book.isVerifiedByServer() ? R.color.emerald_600 : R.color.brand_600));
-            tvRsaPill.setText(book.isVerifiedByServer() ? "RSA-1024 ✓" : "Đã ký chip");
+            tvRsaPill.setText(book.isVerifiedByServer() ? "Đã xác minh" : "Đã ghi trên thẻ");
             tvRsaPill.setTextSize(10f);
             tvRsaPill.setTypeface(null, Typeface.BOLD);
             int ph = (int) (8 * density);
@@ -286,7 +286,7 @@ public class LibraryLabFragment extends Fragment {
 
             TextView tvHint = new TextView(requireContext());
             tvHint.setPadding(0, (int) (6 * density), 0, 0);
-            tvHint.setText("Chạm để xem phiếu mượn ký số RSA-1024 →");
+            tvHint.setText("Chạm để xem phiếu mượn →");
             tvHint.setTextColor(ContextCompat.getColor(requireContext(), R.color.brand_600));
             tvHint.setTextSize(11f);
             tvHint.setTypeface(null, Typeface.BOLD);
@@ -554,11 +554,8 @@ public class LibraryLabFragment extends Fragment {
         String borrowerDisplay = borrowerName.isEmpty() ? borrowerId : (borrowerId + " • " + borrowerName);
 
         String verifyLine = book.isVerifiedByServer()
-                ? "✓ Đã xác minh chữ ký RSA-1024 từ SmartCampusApplet"
-                : "Đã ký bởi thẻ SmartCampusApplet";
-        String sigHex = (book.getRsaSignatureHex() != null && !book.getRsaSignatureHex().isEmpty())
-                ? book.getRsaSignatureHex()
-                : "(Không có dữ liệu chữ ký)";
+                ? "✓ Đã xác minh bằng thẻ sinh viên"
+                : "Đã ghi trên thẻ sinh viên";
 
         StringBuilder msg = new StringBuilder();
         msg.append("Sách: ").append(book.getBookTitle()).append("\n");
@@ -568,7 +565,6 @@ public class LibraryLabFragment extends Fragment {
         msg.append("Thời gian mượn: ").append(borrowTime).append("\n");
         msg.append("Hạn trả dự kiến: ").append(dueDate).append("\n");
         msg.append("Xác thực: ").append(verifyLine).append("\n\n");
-        msg.append("Chữ ký RSA-1024 (128 bytes):\n").append(sigHex).append("\n\n");
         msg.append("Để trả sách, vui lòng quẹt thẻ sinh viên tại Đầu đọc Quầy Thư viện.");
 
         float density = getResources().getDisplayMetrics().density;
@@ -584,7 +580,7 @@ public class LibraryLabFragment extends Fragment {
         scroll.addView(tv);
 
         new AlertDialog.Builder(requireContext())
-                .setTitle("Phiếu mượn sách RSA-1024")
+                .setTitle("Phiếu mượn sách")
                 .setView(scroll)
                 .setPositiveButton("Đóng", null)
                 .show();
@@ -596,7 +592,7 @@ public class LibraryLabFragment extends Fragment {
                 .setTitle("Mượn sách qua Đầu đọc Thư viện")
                 .setMessage("Để mượn cuốn \"" + book.getBookTitle() + "\" (Mã " + book.getBookCodeHex()
                         + "), vui lòng đặt thẻ sinh viên lên Đầu đọc tại Quầy Thủ thư trên máy tính "
-                        + "và chọn \"Quẹt thẻ mượn\".\n\nSau khi chip ký RSA-1024, phiếu mượn sẽ tự động hiển thị trên ứng dụng.")
+                        + "và chọn \"Quẹt thẻ mượn\".\n\nSau khi quẹt thẻ, phiếu mượn sẽ tự động hiển thị trên ứng dụng.")
                 .setPositiveButton("Đã hiểu", null)
                 .show();
     }
@@ -632,7 +628,7 @@ public class LibraryLabFragment extends Fragment {
                 holder.tvStatus.setTextColor(Color.parseColor("#2563EB"));
                 holder.tvStatus.setBackgroundResource(R.drawable.bg_pill_blue);
                 holder.btnAction.setEnabled(true);
-                holder.btnAction.setText("Xem phiếu RSA");
+                holder.btnAction.setText("Xem phiếu mượn");
                 holder.btnAction.setBackgroundTintList(ColorStateList.valueOf(Color.parseColor("#EFF6FF")));
                 holder.btnAction.setTextColor(Color.parseColor("#2563EB"));
                 holder.btnAction.setOnClickListener(v -> showBookReceiptDialog(item));

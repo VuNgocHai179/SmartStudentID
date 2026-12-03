@@ -377,6 +377,45 @@ public class BridgeRegressionTest {
             assertTrue("escapes APDU label", html.contains("escHtml(e.label)"));
         });
 
+        check("saving, mounting and signing on a virtual card add no technical audit rows", () -> {
+            newCard("123456", true, false);
+            clearAudit();
+            DatabaseManager.upsertCardAtomic(SID, "Renamed", "", "", "", "", false, 77, 3, true, "", "", "", false);
+            mount(SID, INFO);
+            assertSw("9000", apdu(SELECT_CAMPUS));
+            assertSw("9000", apdu("8010000006313233343536"));
+            assertSw("9000", apdu("8031010006010167210010"));
+            assertSw("9000", apdu("8031020006090367210010"));
+            assertSw("9000", apdu("8032010006090367210011"));
+            assertEquals("0", count("card_audit_logs"));
+        });
+        check("audit list hides stored technical rows without losing real events to the limit", () -> {
+            newCard("123456", true, false);
+            clearAudit();
+            DatabaseManager.recordApduTransaction(SID, "RSA_AUTH_FAILED", 0x0014, "failed login", "");
+            for (String code : new String[]{"RSA_AUTH_SUCCESS", "ISSUE_OR_SYNC_CARD", "APDU_ATTENDANCE",
+                    "APDU_BORROW_BOOK", "APDU_RETURN_BOOK"}) {
+                DatabaseManager.recordApduTransaction(SID, code, 0, "technical", "");
+            }
+            DatabaseManager.insertAdminAuditLog("admin", "CARD_ADMIN", "ACTIVATE_CARD", SID, "technical");
+            DatabaseManager.insertAdminAuditLog("admin", "CARD_ADMIN", "LOAD_SCR", SID, "technical");
+            String logs = DatabaseManager.getAuditLogsJson(SID, 1);
+            assertTrue("failed login listed in " + logs, logs.contains("RSA_AUTH_FAILED"));
+            assertTrue("no technical rows", !DatabaseManager.getAuditLogsJson(SID, 50).contains("technical"));
+            assertTrue("no technical rows without a filter",
+                    !DatabaseManager.getAuditLogsJson("", 200).contains("technical"));
+        });
+        check("one admin action on a card gives one audit row", () -> {
+            walletCard(500000);
+            clearAudit();
+            assertTrue("locked", DatabaseManager.lockCardByPuk(SID, "admin", "CARD_ADMIN"));
+            assertTrue("revoked", DatabaseManager.revokeCard(SID, "lost", "admin", "CARD_ADMIN"));
+            assertTrue("reissued", DatabaseManager.reissueCard(SID, "", "", "", "", "", "admin", "CARD_ADMIN") != null);
+            assertTrue("topped up", DatabaseManager.topUpCardWallet(SID, 1000, "", "admin", "CARD_ADMIN").ok);
+            String logs = DatabaseManager.getAuditLogsJson(SID, 50);
+            assertEquals("4", String.valueOf(logs.split("\"actionType\"", -1).length - 1));
+        });
+
         System.out.println("total=" + (passed + failed) + " passed=" + passed + " failed=" + failed);
         System.exit(failed == 0 ? 0 : 1);
     }
@@ -479,6 +518,11 @@ public class BridgeRegressionTest {
 
     private static String balance() {
         return String.valueOf(DatabaseManager.getCardWalletBalance(SID));
+    }
+
+    private static void clearAudit() throws Exception {
+        exec("DELETE FROM card_audit_logs WHERE student_id = '" + SID + "'");
+        exec("DELETE FROM admin_audit_logs WHERE target_student_id = '" + SID + "'");
     }
 
     private static String count(String table) throws Exception {

@@ -31,7 +31,6 @@ import com.google.android.material.button.MaterialButton;
 public class StudentMainActivity extends BaseSecureActivity {
 
     private TextView tvHeaderGreeting;
-    private TextView tvHeaderPerfBadge;
     private ViewPager2 viewPagerStudent;
 
     private TextView tvNavLabelCard;
@@ -63,7 +62,6 @@ public class StudentMainActivity extends BaseSecureActivity {
 
     private void bindViews() {
         tvHeaderGreeting = findViewById(R.id.tvHeaderGreeting);
-        tvHeaderPerfBadge = findViewById(R.id.tvHeaderPerfBadge);
         viewPagerStudent = findViewById(R.id.viewPagerStudent);
 
         tvNavLabelCard = findViewById(R.id.tvNavLabelCard);
@@ -173,16 +171,6 @@ public class StudentMainActivity extends BaseSecureActivity {
         StudentCardRecord profile = EncryptedCacheManager.getInstance(this).getStudentProfile();
         if (profile != null && profile.getFullName() != null) {
             tvHeaderGreeting.setText(profile.getFullName() + " • " + profile.getClassName());
-        }
-
-        long loadMs = getIntent().getLongExtra("LOAD_TIME_MS", 14L);
-        boolean fromCache = getIntent().getBooleanExtra("FROM_CACHE", true);
-        if (fromCache) {
-            tvHeaderPerfBadge.setText("● Phiên PIN bảo mật • " + loadMs + " ms");
-        tvHeaderPerfBadge.setVisibility(android.view.View.GONE);
-        } else {
-            tvHeaderPerfBadge.setText("● Xác thực RSA-1024 • " + loadMs + " ms");
-        tvHeaderPerfBadge.setVisibility(android.view.View.GONE);
         }
     }
 }

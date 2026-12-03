@@ -219,9 +219,6 @@ public class BridgeServer {
             virtualCard.reloadBorrowedBooksFromDatabase();
             virtualCard.reloadAcademicStatusFromDatabase();
             tapEventId = System.currentTimeMillis();
-            DatabaseManager.insertAdminAuditLog(staff.username, staff.role, "LOAD_SCR", virtualCard.activeCardId,
-                    "Nạp kịch bản thẻ lên đầu đọc: " + virtualCard.activeCardId);
-            System.out.println("[SCR LOADER] Loaded card script -> Active Student: " + virtualCard.activeInfoUtf8 + " (tapEventId=" + tapEventId + ")");
 
             StringBuilder logJson = new StringBuilder("[");
             for (int i = 0; i < logs.size(); i++) {
@@ -271,8 +268,6 @@ public class BridgeServer {
                     "{\"command\":\"%s\",\"data\":\"%s\",\"sw\":\"%04X\",\"timeMs\":%d,\"reader\":\"%s\"}",
                     bytesToHex(cmdBytes), bytesToHex(dataBytes), sw, elapsedMs, escapeJson(activeReaderName)
             );
-            System.out.printf("[APDU] >> %s | << Data(%dB) SW=%04X (%dms)%n",
-                    bytesToHex(cmdBytes), dataBytes.length, sw, elapsedMs);
             sendJson(exchange, 200, respJson);
         });
 
@@ -409,7 +404,6 @@ public class BridgeServer {
                     virtualCard.applyLockState(true);
                     virtualCard.walletAdminLocked = true;
                 }
-                System.out.println("[SQLITE DB] Soft-revoked card via DELETE: " + sid + " -> " + revoked);
                 sendJson(exchange, 200, "{\"deleted\":" + revoked + ",\"revoked\":" + revoked + ",\"studentId\":\"" + escapeJson(sid) + "\"}");
             } else {
                 sendJson(exchange, 405, "{\"error\":\"Method Not Allowed\"}");
@@ -647,18 +641,18 @@ public class BridgeServer {
             try {
                 sigBytes = Base64.getUrlDecoder().decode(parts[4].trim());
             } catch (IllegalArgumentException e) {
-                sendJson(exchange, 200, "{\"valid\":false,\"status\":\"INVALID_SIGNATURE\",\"message\":\"Chữ ký Base64URL trong mã QR bị lỗi.\"}");
+                sendJson(exchange, 200, "{\"valid\":false,\"status\":\"INVALID_SIGNATURE\",\"message\":\"Mã QR định danh bị lỗi, không đọc được.\"}");
                 return;
             }
             if (sigBytes.length != 128) {
-                sendJson(exchange, 200, "{\"valid\":false,\"status\":\"INVALID_SIGNATURE\",\"message\":\"Độ dài chữ ký RSA-1024 không hợp lệ (" + sigBytes.length + "B).\"}");
+                sendJson(exchange, 200, "{\"valid\":false,\"status\":\"INVALID_SIGNATURE\",\"message\":\"Mã QR định danh bị lỗi, không đọc được.\"}");
                 return;
             }
 
             long nowSec = System.currentTimeMillis() / 1000L;
             if (tsSec > nowSec + 15L || (nowSec - tsSec) > 120L) {
                 DatabaseManager.insertAdminAuditLog(staff.username, staff.role, "VERIFY_IDENTITY_QR", studentId,
-                        "QR định danh hết hiệu lực hoặc sai lệch đồng hồ (" + (nowSec - tsSec) + "s)");
+                        "Từ chối mã QR định danh: đã hết hiệu lực");
                 sendJson(exchange, 200, "{\"valid\":false,\"status\":\"QR_EXPIRED\",\"studentId\":\""
                         + escapeJson(studentId) + "\",\"message\":\"Mã QR định danh đã hết hiệu lực quá 120 giây.\"}");
                 return;
@@ -667,13 +661,13 @@ public class BridgeServer {
             DatabaseManager.CardVerifyMeta meta = DatabaseManager.getCardVerifyMeta(studentId);
             if (meta == null) {
                 DatabaseManager.insertAdminAuditLog(staff.username, staff.role, "VERIFY_IDENTITY_QR", studentId,
-                        "QR định danh không tồn tại trên hệ thống");
+                        "Từ chối mã QR định danh: không có thẻ này trên hệ thống");
                 sendJson(exchange, 200, "{\"valid\":false,\"status\":\"NOT_FOUND\",\"studentId\":\""
                         + escapeJson(studentId) + "\",\"message\":\"Không tìm thấy thẻ sinh viên " + escapeJson(studentId) + ".\"}");
                 return;
             }
             if ("DB_ERROR".equals(meta.effectiveStatus)) {
-                sendJson(exchange, 500, "{\"valid\":false,\"status\":\"DB_ERROR\",\"message\":\"Lỗi truy vấn CSDL khi xác thực thẻ.\"}");
+                sendJson(exchange, 500, "{\"valid\":false,\"status\":\"DB_ERROR\",\"message\":\"Máy chủ không kiểm tra được thẻ. Vui lòng thử lại.\"}");
                 return;
             }
 
@@ -682,7 +676,7 @@ public class BridgeServer {
                         ? ("Thẻ đã bị thu hồi" + (meta.revokeReason.isEmpty() ? "" : ": " + meta.revokeReason))
                         : ("EXPIRED".equals(meta.effectiveStatus) ? "Thẻ đã hết hạn sử dụng" : "Thẻ đang bị khóa PIN");
                 DatabaseManager.insertAdminAuditLog(staff.username, staff.role, "VERIFY_IDENTITY_QR", meta.studentId,
-                        "Từ chối QR định danh (" + meta.effectiveStatus + ")");
+                        "Từ chối mã QR định danh: " + msg);
                 sendJson(exchange, 200, String.format(
                         "{\"valid\":false,\"status\":\"%s\",\"studentId\":\"%s\",\"fullName\":\"%s\","
                                 + "\"className\":\"%s\",\"department\":\"%s\",\"cardSerial\":\"%s\","
@@ -698,11 +692,11 @@ public class BridgeServer {
                     meta.studentId, unsigned.getBytes(StandardCharsets.UTF_8), sigBytes);
             if (!sigValid) {
                 DatabaseManager.insertAdminAuditLog(staff.username, staff.role, "VERIFY_IDENTITY_QR", meta.studentId,
-                        "Cảnh báo chữ ký RSA-1024 QR định danh KHÔNG HỢP LỆ");
+                        "Cảnh báo: mã QR định danh không phải do thẻ này tạo");
                 sendJson(exchange, 200, String.format(
                         "{\"valid\":false,\"status\":\"INVALID_SIGNATURE\",\"studentId\":\"%s\",\"fullName\":\"%s\","
                                 + "\"cardSerial\":\"%s\",\"cardStatus\":\"%s\","
-                                + "\"message\":\"CẢNH BÁO: Chữ ký RSA-1024 không khớp với khóa công khai của thẻ!\"}",
+                                + "\"message\":\"CẢNH BÁO: Mã QR này không phải do thẻ đã đăng ký tạo ra!\"}",
                         escapeJson(meta.studentId), escapeJson(meta.fullName),
                         escapeJson(meta.cardSerial), escapeJson(meta.effectiveStatus)));
                 return;
@@ -712,7 +706,7 @@ public class BridgeServer {
             String nonceKey = meta.studentId.toUpperCase(Locale.ROOT) + "|" + nonce;
             if (consumedIdentityQrNonces.putIfAbsent(nonceKey, tsSec + 120L) != null) {
                 DatabaseManager.insertAdminAuditLog(staff.username, staff.role, "VERIFY_IDENTITY_QR", meta.studentId,
-                        "Từ chối QR định danh bị dùng lại (anti-replay nonce=" + nonce + ")");
+                        "Từ chối mã QR định danh: đã được quét trước đó");
                 sendJson(exchange, 200, String.format(
                         "{\"valid\":false,\"status\":\"QR_REPLAYED\",\"studentId\":\"%s\",\"fullName\":\"%s\","
                                 + "\"cardSerial\":\"%s\",\"cardStatus\":\"%s\","
@@ -723,12 +717,12 @@ public class BridgeServer {
             }
 
             DatabaseManager.insertAdminAuditLog(staff.username, staff.role, "VERIFY_IDENTITY_QR", meta.studentId,
-                    "Xác thực thẻ định danh RSA-1024 hợp lệ (" + meta.cardSerial + ")");
+                    "Thẻ sinh viên hợp lệ");
             sendJson(exchange, 200, String.format(
                     "{\"valid\":true,\"status\":\"VALID\",\"studentId\":\"%s\",\"fullName\":\"%s\","
                             + "\"className\":\"%s\",\"department\":\"%s\",\"cardSerial\":\"%s\","
                             + "\"cardStatus\":\"%s\",\"labAccessGranted\":%s,"
-                            + "\"message\":\"Thẻ sinh viên hợp lệ (đã xác thực chữ ký RSA-1024).\"}",
+                            + "\"message\":\"Thẻ sinh viên hợp lệ.\"}",
                     escapeJson(meta.studentId), escapeJson(meta.fullName), escapeJson(meta.className),
                     escapeJson(meta.department), escapeJson(meta.cardSerial), escapeJson(meta.effectiveStatus),
                     meta.labAccessGranted));
@@ -780,23 +774,23 @@ public class BridgeServer {
             long tsSec = extractJsonLong(body, "timestampSeconds", 0L);
             String sigHex = extractJsonString(body, "rsaSignatureHex").replaceAll("[^0-9A-Fa-f]", "");
             if (studentId.isEmpty() || tsSec <= 0L || sigHex.length() != 256) {
-                sendJson(exchange, 400, "{\"updated\":false,\"errorCode\":\"MISSING_CARD_PROOF\",\"message\":\"Yêu cầu chữ ký RSA-1024 và timestamp hợp lệ từ thẻ chip.\"}");
+                sendJson(exchange, 400, "{\"updated\":false,\"errorCode\":\"MISSING_CARD_PROOF\",\"message\":\"Thiếu xác nhận đổi PIN từ thẻ. Vui lòng thử lại.\"}");
                 return;
             }
             long nowSec = System.currentTimeMillis() / 1000L;
             if (tsSec > nowSec + 15L || (nowSec - tsSec) > 120L) {
-                sendJson(exchange, 400, "{\"updated\":false,\"errorCode\":\"TIMESTAMP_EXPIRED\",\"message\":\"Chứng từ đổi PIN từ thẻ đã hết hiệu lực.\"}");
+                sendJson(exchange, 400, "{\"updated\":false,\"errorCode\":\"TIMESTAMP_EXPIRED\",\"message\":\"Xác nhận đổi PIN từ thẻ đã hết hiệu lực. Vui lòng thử lại.\"}");
                 return;
             }
             String st = DatabaseManager.getCardStatus(studentId);
             if ("REVOKED".equals(st) || "EXPIRED".equals(st) || "PIN_LOCKED".equals(st)) {
-                sendJson(exchange, 403, "{\"updated\":false,\"errorCode\":\"CARD_" + st + "\",\"message\":\"Thẻ không ở trạng thái hoạt động (" + st + ").\"}");
+                sendJson(exchange, 403, "{\"updated\":false,\"errorCode\":\"CARD_" + st + "\",\"message\":\"" + blockedCardMessage(st) + "\"}");
                 return;
             }
             byte[] sigBytes = hexToBytes(sigHex);
             byte[] proofPayload = ("PIN_CHANGED|" + studentId + "|" + tsSec).getBytes(StandardCharsets.UTF_8);
             if (!verifyIdentityQrSignature(studentId, proofPayload, sigBytes)) {
-                sendJson(exchange, 403, "{\"updated\":false,\"errorCode\":\"INVALID_RSA_SIGNATURE\",\"message\":\"Chữ ký RSA-1024 xác nhận đổi PIN không hợp lệ.\"}");
+                sendJson(exchange, 403, "{\"updated\":false,\"errorCode\":\"INVALID_RSA_SIGNATURE\",\"message\":\"Không xác nhận được thẻ khi đổi PIN.\"}");
                 return;
             }
             consumedPinChangeProofs.entrySet().removeIf(e -> e.getValue() < nowSec);
@@ -883,8 +877,6 @@ public class BridgeServer {
                 nowSec = System.currentTimeMillis() / 1000L;
                 DatabaseManager.insertAdminAuditLog(staff.username, staff.role, "OPEN_ATT_SESSION", "",
                         "Mở phiên điểm danh #" + created.id + " môn " + created.courseCode);
-                System.out.println("[ATTENDANCE] Opened session #" + created.id + " for " + created.courseCode
-                        + " (" + durationMinutes + "m, QR every " + rotationSeconds + "s)");
                 sendJson(exchange, 200, "{\"opened\":true,\"serverNowSec\":" + nowSec
                         + ",\"session\":" + formatSessionJson(created, nowSec) + "}");
             } else {
@@ -912,7 +904,6 @@ public class BridgeServer {
                 DatabaseManager.insertAdminAuditLog(staff.username, staff.role, "CLOSE_ATT_SESSION", "",
                         "Đóng phiên điểm danh #" + sessionId);
             }
-            System.out.println("[ATTENDANCE] Closed session #" + sessionId + " -> " + closed);
             sendJson(exchange, 200, "{\"closed\":" + closed + ",\"sessionId\":" + sessionId + "}");
         });
 
@@ -1110,8 +1101,7 @@ public class BridgeServer {
                     v.session.id, (int) timestampSeconds, (int) v.resolvedTimeSlot);
             boolean rsaVerified = verifyAttendanceSignatureOnServer(studentId, canonicalPayload, sigHex);
             if (!rsaVerified) {
-                System.out.println("[ATTENDANCE REJECTED] Invalid RSA-1024 signature for " + studentId + " session #" + v.session.id);
-                sendJson(exchange, 403, "{\"ok\":false,\"errorCode\":\"INVALID_RSA_SIGNATURE\",\"message\":\"Chữ ký RSA-1024 từ thẻ sinh viên không hợp lệ.\"}");
+                sendJson(exchange, 403, "{\"ok\":false,\"errorCode\":\"INVALID_RSA_SIGNATURE\",\"message\":\"Không xác nhận được thẻ sinh viên. Vui lòng đăng nhập lại bằng thẻ.\"}");
                 return;
             }
 
@@ -1128,8 +1118,6 @@ public class BridgeServer {
                 return;
             }
 
-            System.out.println("[ATTENDANCE VERIFIED] " + studentId + " checked in " + v.session.courseCode
-                    + " (session #" + v.session.id + ", method=" + normMethod + ", RSA-1024=OK)");
             String okResp = String.format(
                     "{\"ok\":true,\"saved\":true,\"verifiedByServer\":true,\"sessionId\":%d,"
                             + "\"courseCode\":\"%s\",\"courseName\":\"%s\",\"method\":\"%s\","
@@ -1180,7 +1168,7 @@ public class BridgeServer {
                         (byte) (ts & 0xFF)
                 };
                 if (!verifyAttendanceSignatureOnServer(targetSid, bookPayload, sigHex)) {
-                    sendJson(exchange, 403, "{\"saved\":false,\"verifiedByServer\":false,\"errorCode\":\"INVALID_RSA_SIGNATURE\",\"message\":\"Chữ ký RSA-1024 giao dịch thư viện không hợp lệ.\"}");
+                    sendJson(exchange, 403, "{\"saved\":false,\"verifiedByServer\":false,\"errorCode\":\"INVALID_RSA_SIGNATURE\",\"message\":\"Không xác nhận được thẻ cho giao dịch thư viện.\"}");
                     return;
                 }
 
@@ -1467,7 +1455,7 @@ public class BridgeServer {
                 boolean isCredit = !"DEBIT".equalsIgnoreCase(txType);
                 boolean rsaVerified = verifyWalletReceiptOnServer(resolvedStudentId, isCredit, amount, balanceAfter, ts, sigHex);
                 if (!rsaVerified) {
-                    sendJson(exchange, 403, "{\"saved\":false,\"verifiedByServer\":false,\"errorCode\":\"INVALID_RSA_SIGNATURE\",\"message\":\"Chữ ký giao dịch RSA-1024 không hợp lệ hoặc không xác thực được từ chip.\"}");
+                    sendJson(exchange, 403, "{\"saved\":false,\"verifiedByServer\":false,\"errorCode\":\"INVALID_RSA_SIGNATURE\",\"message\":\"Không xác nhận được giao dịch từ thẻ.\"}");
                     return;
                 }
 
@@ -1542,9 +1530,6 @@ public class BridgeServer {
                     || "EXPIRED".equalsIgnoreCase(DatabaseManager.getCardStatus(studentId)));
             syncActiveCardInfoToDatabase();
             tapEventId = System.currentTimeMillis();
-            DatabaseManager.insertAdminAuditLog(staff.username, staff.role, "ACTIVATE_CARD", studentId,
-                    "Gắn thẻ ảo lên đầu đọc: " + studentId);
-            System.out.println("[CARD SWITCHER] Activated virtual card for Student: " + infoPlain);
             sendJson(exchange, 200, String.format("{\"activated\":true,\"studentId\":\"%s\",\"tapEventId\":%d}",
                     escapeJson(studentId), tapEventId));
         });
@@ -1571,7 +1556,6 @@ public class BridgeServer {
                     String token = java.util.UUID.randomUUID().toString();
                     long expiresAt = System.currentTimeMillis() + ADMIN_SESSION_TTL_MS;
                     activeAdminSessions.put(token, new AdminSession(token, admin.username, admin.fullName, admin.role, expiresAt));
-                    System.out.println("[ADMIN AUTH] Login SUCCESS: " + admin.username + " (" + admin.role + ")");
                     String resp = String.format(
                             "{\"status\":\"success\",\"message\":\"Đăng nhập quản trị viên thành công\","
                                     + "\"token\":\"%s\",\"expiresAt\":%d,\"admin\":{\"id\":%d,\"username\":\"%s\",\"fullName\":\"%s\",\"role\":\"%s\",\"lastLogin\":\"%s\"}}",
@@ -1579,11 +1563,11 @@ public class BridgeServer {
                     );
                     sendJson(exchange, 200, resp);
                 } else {
-                    System.out.println("[ADMIN AUTH] Login FAILED for username: '" + username + "' (Invalid credentials)");
                     sendJson(exchange, 401, "{\"status\":\"error\",\"message\":\"Tên đăng nhập hoặc mật khẩu quản trị viên không chính xác\"}");
                 }
             } catch (Exception e) {
-                sendJson(exchange, 500, "{\"status\":\"error\",\"message\":\"Lỗi xác thực máy chủ: " + escapeJson(e.getMessage()) + "\"}");
+                System.err.println("[ADMIN AUTH] Login error: " + e.getMessage());
+                sendJson(exchange, 500, "{\"status\":\"error\",\"message\":\"Máy chủ không đăng nhập được. Vui lòng thử lại.\"}");
             }
         });
 
@@ -1705,7 +1689,7 @@ public class BridgeServer {
             }
             String cardStatus = DatabaseManager.getCardStatus(studentId);
             if (cardStatus == null) {
-                sendJson(exchange, 404, "{\"ok\":false,\"errorCode\":\"CARD_NOT_FOUND\",\"message\":\"Không tìm thấy thẻ " + escapeJson(studentId) + " trong ID Database.\"}");
+                sendJson(exchange, 404, "{\"ok\":false,\"errorCode\":\"CARD_NOT_FOUND\",\"message\":\"Không tìm thấy thẻ " + escapeJson(studentId) + " trên hệ thống.\"}");
                 return;
             }
             if ("REVOKED".equals(cardStatus) || "EXPIRED".equals(cardStatus) || "PIN_LOCKED".equals(cardStatus)) {
@@ -1750,21 +1734,21 @@ public class BridgeServer {
 
             AuthChallenge ch = challengeId.isEmpty() ? null : pendingAuthChallenges.remove(challengeId);
             if (ch == null || System.currentTimeMillis() > ch.expiresAtMs) {
-                sendJson(exchange, 401, "{\"verified\":false,\"errorCode\":\"CHALLENGE_EXPIRED\",\"message\":\"Thử thách xác thực không tồn tại, đã dùng hoặc đã hết hạn.\"}");
+                sendJson(exchange, 401, "{\"verified\":false,\"errorCode\":\"CHALLENGE_EXPIRED\",\"message\":\"Lượt xác thực đã hết hạn. Vui lòng thử lại.\"}");
                 return;
             }
             if (studentId.isEmpty() || !ch.studentId.equalsIgnoreCase(studentId)) {
-                sendJson(exchange, 400, "{\"verified\":false,\"errorCode\":\"STUDENT_MISMATCH\",\"message\":\"Mã sinh viên phản hồi không khớp thử thách.\"}");
+                sendJson(exchange, 400, "{\"verified\":false,\"errorCode\":\"STUDENT_MISMATCH\",\"message\":\"Thẻ trên đầu đọc không khớp với sinh viên đang đăng nhập.\"}");
                 return;
             }
             if (sigHex.length() != 256) {
-                sendJson(exchange, 400, "{\"verified\":false,\"errorCode\":\"INVALID_SIGNATURE_FORMAT\",\"message\":\"Chữ ký RSA-1024 phải đủ 128 byte.\"}");
+                sendJson(exchange, 400, "{\"verified\":false,\"errorCode\":\"INVALID_SIGNATURE_FORMAT\",\"message\":\"Thẻ trả lời không đúng. Vui lòng đặt lại thẻ và thử lại.\"}");
                 return;
             }
             String cardStatus = DatabaseManager.getCardStatus(ch.studentId);
             if ("REVOKED".equals(cardStatus) || "EXPIRED".equals(cardStatus) || "PIN_LOCKED".equals(cardStatus)) {
                 sendJson(exchange, 403, "{\"verified\":false,\"errorCode\":\"CARD_" + cardStatus
-                        + "\",\"message\":\"Thẻ ở trạng thái " + cardStatus + ", từ chối xác thực.\"}");
+                        + "\",\"message\":\"" + blockedCardMessage(cardStatus) + "\"}");
                 return;
             }
 
@@ -1772,20 +1756,18 @@ public class BridgeServer {
             boolean sigValid = verifyIdentityQrSignature(ch.studentId, ch.challengeBytes, sigBytes);
             if (!sigValid) {
                 DatabaseManager.recordApduTransaction(ch.studentId, "RSA_AUTH_FAILED", 0x0014,
-                        "Thất bại xác thực Challenge-Response RSA-1024 qua ID Database", sigHex);
-                sendJson(exchange, 403, "{\"verified\":false,\"errorCode\":\"INVALID_RSA_SIGNATURE\",\"message\":\"Chữ ký Challenge-Response không khớp khóa công khai trong ID Database!\"}");
+                        "Đăng nhập bằng thẻ thất bại: thẻ không khớp với thẻ đã đăng ký", sigHex);
+                sendJson(exchange, 403, "{\"verified\":false,\"errorCode\":\"INVALID_RSA_SIGNATURE\",\"message\":\"Thẻ trên đầu đọc không khớp với thẻ đã đăng ký.\"}");
                 return;
             }
 
             DatabaseManager.CardPublicKeyRecord dbKey = getReaderCardPublicKey(ch.studentId);
             String modHex = dbKey != null && dbKey.modulusHex != null ? dbKey.modulusHex : "";
-            DatabaseManager.recordApduTransaction(ch.studentId, "RSA_AUTH_SUCCESS", 0x0014,
-                    "Xác thực Challenge-Response RSA-1024 qua Authentication Server + ID Database thành công", sigHex);
 
             sendJson(exchange, 200, String.format(
                     "{\"verified\":true,\"authMode\":\"SERVER_ID_DB\",\"studentId\":\"%s\","
                             + "\"publicKeyModulusHex\":\"%s\","
-                            + "\"message\":\"Xác thực RSA-1024 Challenge-Response qua Authentication Server + ID Database thành công!\"}",
+                            + "\"message\":\"Xác thực thẻ thành công!\"}",
                     escapeJson(ch.studentId), escapeJson(modHex)));
         });
 
@@ -2068,7 +2050,7 @@ public class BridgeServer {
             ResponseAPDU select = pcscChannel.transmit(new CommandAPDU(hexToBytes("00A404000AA00000006203010C070100")));
             DatabaseManager.CardPublicKeyRecord walletKey = select.getSW() == 0x9000 ? readChipPublicKey() : null;
             if (walletKey == null) {
-                return topUpError(502, "WALLET_NOT_AVAILABLE", "Không đọc được Applet Ví trên thẻ.", sid);
+                return topUpError(502, "WALLET_NOT_AVAILABLE", "Không đọc được ví trên thẻ.", sid);
             }
             if (!isSameKey(campusKey, DatabaseManager.getCardPublicKey(sid))
                     && !isSameKey(walletKey, DatabaseManager.getWalletPublicKey(sid))) {
@@ -2084,7 +2066,7 @@ public class BridgeServer {
             }
             if (pinSw != 0x9000) {
                 return topUpError(403, "WALLET_LOCKED",
-                        String.format("Ví trên thẻ đang bị khóa (SW=%04X).", pinSw), sid);
+                        "Ví trên thẻ đang bị khóa.", sid);
             }
 
             ResponseAPDU balance = pcscChannel.transmit(new CommandAPDU(hexToBytes("8042000000")));
@@ -2103,7 +2085,7 @@ public class BridgeServer {
                     ByteBuffer.allocate(8).putInt(amount).putInt((int) ts).array(), 256));
             if (credit.getSW() != 0x9000 && credit.getSW() != 0x6F00) {
                 return topUpError(502, "CHIP_REFUSED",
-                        String.format("Thẻ từ chối nạp tiền (SW=%04X), số dư không đổi.", credit.getSW()), sid);
+                        "Thẻ từ chối nạp tiền, số dư không đổi.", sid);
             }
             if (credit.getSW() == 0x6F00 || !verifyWithHexKey(walletKey.modulusHex, walletKey.exponentHex,
                     buildCanonicalWalletReceipt((byte) 0x40, amount, after, (int) ts), credit.getData())) {
@@ -2122,7 +2104,7 @@ public class BridgeServer {
                         "Thẻ ĐÃ được nạp tiền nhưng máy chủ chưa lưu được giao dịch. Không nạp lại.", sid);
             }
             DatabaseManager.insertAdminAuditLog(actor, role, "ADMIN_TOPUP", sid,
-                    "Nạp " + amount + " VND vào chip tại quầy (" + txRef + "): " + cleanNote);
+                    "Nạp " + DatabaseManager.formatVnd(amount) + " vào thẻ tại quầy: " + cleanNote);
             return new DatabaseManager.TopUpResult(true, 200, "", "Nạp tiền vào thẻ thành công!",
                     sid, before, after, txRef);
         } catch (Exception e) {
@@ -2137,6 +2119,12 @@ public class BridgeServer {
                 transmitApdu(hexToBytes("00A404000AA00000006203010C060100"));
             }
         }
+    }
+
+    private static String blockedCardMessage(String status) {
+        return "REVOKED".equals(status) ? "Thẻ đã bị thu hồi."
+                : "EXPIRED".equals(status) ? "Thẻ đã hết hạn sử dụng."
+                : "Thẻ đang bị khóa PIN.";
     }
 
     private static DatabaseManager.TopUpResult topUpError(int httpStatus, String code, String message, String studentId) {
@@ -4665,20 +4653,6 @@ public class BridgeServer {
                         sig.initSign(rsaKeyPair.getPrivate());
                         sig.update(cdata);
                         byte[] sigBytes = sig.sign();
-                        String sigHex = bytesToHex(sigBytes);
-
-                        if (ins == 0x31 && p1 == 0x01) {
-                            DatabaseManager.recordApduTransaction(activeCardId, "APDU_ATTENDANCE", 0x0101,
-                                    "Điểm danh bằng chữ ký RSA trên chip", sigHex);
-                        } else if (ins == 0x31 && p1 == 0x02) {
-                            int bookCode = ((cdata[0] & 0xFF) << 8) | (cdata[1] & 0xFF);
-                            DatabaseManager.recordApduTransaction(activeCardId, "APDU_BORROW_BOOK", bookCode,
-                                    "Mượn sách thư viện trên chip", sigHex);
-                        } else if (ins == 0x32 && p1 == 0x01) {
-                            int bookCode = ((cdata[0] & 0xFF) << 8) | (cdata[1] & 0xFF);
-                            DatabaseManager.recordApduTransaction(activeCardId, "APDU_RETURN_BOOK", bookCode,
-                                    "Trả sách thư viện trên chip", sigHex);
-                        }
                         return withSw(sigBytes, 0x9000);
                     }
                     case 0x33: {

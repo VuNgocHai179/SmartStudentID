@@ -1044,9 +1044,6 @@ public class DatabaseManager {
                 }
             }
 
-            insertAuditLogInternal(conn, effectiveId, "ISSUE_OR_SYNC_CARD", 0x0020,
-                    "Phát hành / cập nhật hồ sơ thẻ sinh viên: " + fullName, "");
-
             int existingEnrollments = 0;
             try (PreparedStatement eps = conn.prepareStatement("SELECT COUNT(*) FROM enrollments WHERE student_id = ?")) {
                 eps.setString(1, effectiveId);
@@ -1189,8 +1186,6 @@ public class DatabaseManager {
                 affected = ps.executeUpdate();
             }
             if (affected > 0) {
-                insertAuditLogInternal(conn, sid, "LOCK_BY_PUK", 0x0012,
-                        "Admin khóa thẻ sinh viên bằng mã PUK: " + sid, "");
                 insertAdminAuditLogInternal(conn, adminUsername, adminRole, "LOCK_BY_PUK", sid,
                         "Khóa thẻ bằng PUK: " + sid);
             }
@@ -1204,7 +1199,7 @@ public class DatabaseManager {
 
     /**
      * Unblocks a specific PIN-locked card via Admin PUK in SQLite inside a transaction.
-     * Refuses to reactivate a REVOKED card. Sets must_change_pin = 1.
+     * Refuses to reactivate a REVOKED card. Sets must_change_pin = 1. The caller writes the admin audit row.
      */
     public static synchronized boolean unblockCardByPuk(String studentId) {
         if (studentId == null || studentId.trim().isEmpty()) {
@@ -1220,10 +1215,6 @@ public class DatabaseManager {
             try (PreparedStatement ps = conn.prepareStatement(sql)) {
                 ps.setString(1, sid);
                 affected = ps.executeUpdate();
-            }
-            if (affected > 0) {
-                insertAuditLogInternal(conn, sid, "UNBLOCK_BY_PUK", 0x0012,
-                        "Admin mở khóa thẻ sinh viên bằng mã PUK: " + sid, "");
             }
             conn.commit();
             return affected > 0;
@@ -1254,8 +1245,6 @@ public class DatabaseManager {
                 affected = ps.executeUpdate();
             }
             if (affected > 0) {
-                insertAuditLogInternal(conn, sid, "REVOKE_CARD", 0x0012,
-                        "Thu hồi thẻ: " + cleanReason, "");
                 insertAdminAuditLogInternal(conn, adminUsername, adminRole, "REVOKE_CARD", sid,
                         "Thu hồi thẻ " + sid + " (" + cleanReason + ")");
             }
@@ -1313,10 +1302,8 @@ public class DatabaseManager {
                 affected = ps.executeUpdate();
             }
             if (affected > 0) {
-                insertAuditLogInternal(conn, sid, "REISSUE_CARD", 0x0013,
-                        "Cấp lại thẻ mới (Serial: " + serial + "), bảo toàn số dư ví & lịch sử học vụ", "");
                 insertAdminAuditLogInternal(conn, adminUsername, adminRole, "REISSUE_CARD", sid,
-                        "Cấp lại thẻ " + sid + " -> Serial: " + serial);
+                        "Cấp lại thẻ " + sid + " (số thẻ mới " + serial + ")");
             }
             conn.commit();
             return affected > 0 ? serial : null;
@@ -1564,16 +1551,15 @@ public class DatabaseManager {
                 insTx.setLong(8, nowSec);
                 insTx.executeUpdate();
             }
-            insertAuditLogInternal(conn, canonicalId, "WALLET_CREDIT", 0x0040,
-                    "[" + txRef + "] " + counterparty + ": +" + amount + " VND", "");
             insertAdminAuditLogInternal(conn, actor, role, "ADMIN_TOPUP", canonicalId,
-                    "Nạp " + amount + " VND tại quầy (" + txRef + "): " + cleanNote);
+                    "Nạp " + formatVnd(amount) + " tại quầy: " + cleanNote);
 
             conn.commit();
             return new TopUpResult(true, 200, "", "Nạp tiền tại quầy thành công!",
                     canonicalId, balanceBefore, balanceAfter, txRef);
         } catch (Exception e) {
-            return new TopUpResult(false, 500, "DB_ERROR", "Lỗi CSDL: " + e.getMessage(),
+            System.err.println("[SQLite DB] Error topping up wallet: " + e.getMessage());
+            return new TopUpResult(false, 500, "DB_ERROR", "Máy chủ không lưu được giao dịch nạp tiền.",
                     studentId.trim(), 0, 0, "");
         }
     }
@@ -1732,7 +1718,7 @@ public class DatabaseManager {
 
                 int itemCode = isCredit ? 0x0040 : 0x0041;
                 insertAuditLogInternal(conn, sid, "WALLET_" + type, itemCode,
-                        "[" + ref + "] " + desc + " (" + amount + " VND)", sig);
+                        desc + " (" + formatVnd(amount) + ")", sig);
             }
 
             conn.commit();
@@ -2225,7 +2211,8 @@ public class DatabaseManager {
             conn.commit();
             return "{\"created\":true,\"username\":\"" + esc(u) + "\",\"role\":\"" + esc(r) + "\"}";
         } catch (Exception e) {
-            return "{\"created\":false,\"message\":\"Lỗi tạo tài khoản: " + esc(e.getMessage()) + "\"}";
+            System.err.println("[SQLite DB] Error creating admin account: " + e.getMessage());
+            return "{\"created\":false,\"message\":\"Không tạo được tài khoản. Vui lòng thử lại.\"}";
         }
     }
 
@@ -2269,7 +2256,8 @@ public class DatabaseManager {
             conn.commit();
             return "{\"changed\":true,\"message\":\"Đổi mật khẩu thành công.\"}";
         } catch (Exception e) {
-            return "{\"changed\":false,\"message\":\"Lỗi đổi mật khẩu: " + esc(e.getMessage()) + "\"}";
+            System.err.println("[SQLite DB] Error changing admin password: " + e.getMessage());
+            return "{\"changed\":false,\"message\":\"Không đổi được mật khẩu. Vui lòng thử lại.\"}";
         }
     }
 
@@ -2300,6 +2288,14 @@ public class DatabaseManager {
         }
     }
 
+    /** Rows older versions stored for card signing, syncing and mounting: kept in the DB, not shown to people. */
+    private static final String VISIBLE_AUDIT_ROW = "action_type NOT IN ('RSA_AUTH_SUCCESS', 'ISSUE_OR_SYNC_CARD', "
+            + "'APDU_ATTENDANCE', 'APDU_BORROW_BOOK', 'APDU_RETURN_BOOK', 'ACTIVATE_CARD', 'LOAD_SCR') ";
+
+    static String formatVnd(int amount) {
+        return String.format(java.util.Locale.US, "%,d", amount).replace(',', '.') + " đ";
+    }
+
     public static synchronized String getAuditLogsJson(String studentIdFilter, int limit) {
         int safeLimit = Math.max(1, Math.min(200, limit > 0 ? limit : 50));
         boolean hasFilter = studentIdFilter != null && !studentIdFilter.trim().isEmpty();
@@ -2308,14 +2304,14 @@ public class DatabaseManager {
                 + "rsa_signature_hex, timestamp_seconds FROM ("
                 + "SELECT 'CARD' AS source, id, student_id AS actor, 'CARD' AS actor_role, student_id, action_type, "
                 + "item_code, COALESCE(description,'') AS description, COALESCE(rsa_signature_hex,'') AS rsa_signature_hex, "
-                + "timestamp_seconds FROM card_audit_logs "
-                + (hasFilter ? "WHERE LOWER(student_id) = LOWER(?) " : "")
+                + "timestamp_seconds FROM card_audit_logs WHERE " + VISIBLE_AUDIT_ROW
+                + (hasFilter ? "AND LOWER(student_id) = LOWER(?) " : "")
                 + "UNION ALL "
                 + "SELECT 'ADMIN' AS source, id, admin_username AS actor, COALESCE(admin_role,'') AS actor_role, "
                 + "COALESCE(target_student_id,'') AS student_id, action_type, 0 AS item_code, "
                 + "COALESCE(description,'') AS description, '' AS rsa_signature_hex, "
-                + "timestamp_seconds FROM admin_audit_logs "
-                + (hasFilter ? "WHERE LOWER(target_student_id) = LOWER(?) " : "")
+                + "timestamp_seconds FROM admin_audit_logs WHERE " + VISIBLE_AUDIT_ROW
+                + (hasFilter ? "AND LOWER(target_student_id) = LOWER(?) " : "")
                 + ") ORDER BY timestamp_seconds DESC, id DESC LIMIT ?";
         StringBuilder sb = new StringBuilder("[");
         try (Connection conn = getConnection();
@@ -2567,7 +2563,8 @@ public class DatabaseManager {
                 if (rs.next()) borrowedBooks = rs.getInt(1);
             }
             try (ResultSet rs = stmt.executeQuery(
-                    "SELECT (SELECT COUNT(*) FROM card_audit_logs) + (SELECT COUNT(*) FROM admin_audit_logs)")) {
+                    "SELECT (SELECT COUNT(*) FROM card_audit_logs WHERE " + VISIBLE_AUDIT_ROW
+                            + ") + (SELECT COUNT(*) FROM admin_audit_logs WHERE " + VISIBLE_AUDIT_ROW + ")")) {
                 if (rs.next()) totalAuditLogs = rs.getInt(1);
             }
             try (ResultSet rs = stmt.executeQuery("SELECT COUNT(*) FROM admin_accounts")) {
@@ -3231,7 +3228,7 @@ public class DatabaseManager {
                 }
 
                 insertAuditLogInternal(conn, sid, "ATTENDANCE_" + methodNorm, sessionId,
-                        "Điểm danh [" + methodNorm + "] môn " + courseCode + " (Phiên #" + sessionId + ")", sigHex);
+                        "Điểm danh môn " + courseCode, sigHex);
 
                 conn.commit();
                 return new CheckInCommitResult(true, false, attCount, score, "");
@@ -3245,7 +3242,7 @@ public class DatabaseManager {
                     return new CheckInCommitResult(false, true, 0, 0, "Bạn đã điểm danh buổi học này rồi.");
                 }
                 System.err.println("[SQLite DB] SQL error inserting session attendance: " + sqle.getMessage());
-                return new CheckInCommitResult(false, false, 0, 0, "Lỗi ghi nhận điểm danh: " + sqle.getMessage());
+                return new CheckInCommitResult(false, false, 0, 0, "Không lưu được điểm danh. Vui lòng thử lại.");
             }
         } catch (Exception e) {
             System.err.println("[SQLite DB] Error inserting verified session attendance: " + e.getMessage());

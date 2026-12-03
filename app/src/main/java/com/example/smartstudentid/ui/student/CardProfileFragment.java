@@ -277,7 +277,7 @@ public class CardProfileFragment extends Fragment {
                     requireContext().getPackageName() + ".fileprovider", captureFile);
             takePhotoLauncher.launch(pendingCameraUri);
         } catch (Exception e) {
-            Toast.makeText(requireContext(), "Không mở được camera: " + e.getMessage(),
+            Toast.makeText(requireContext(), "Không mở được camera.",
                     Toast.LENGTH_SHORT).show();
         }
     }
@@ -479,7 +479,7 @@ public class CardProfileFragment extends Fragment {
                 }
             } else if (resp.isCardLocked()) {
                 pinSessionManager.clearSession();
-                tvProfileSyncStatus.setText("❌ Thẻ đã bị khóa PIN (SW=6983)!");
+                tvProfileSyncStatus.setText("❌ Thẻ đã bị khóa PIN!");
                 Toast.makeText(requireContext(),
                         "Thẻ đã bị khóa do nhập sai PIN 3 lần. Vui lòng mở bằng PUK ở mục Quản trị.",
                         Toast.LENGTH_LONG).show();
@@ -487,7 +487,7 @@ public class CardProfileFragment extends Fragment {
                 int rem = resp.getRemainingPinTries();
                 String msg = rem >= 0
                         ? ("Mã PIN hiện tại không đúng! Còn " + rem + " lần thử.")
-                        : ("Đổi mã PIN thất bại (SW=" + resp.getSwHex() + ").");
+                        : "Đổi mã PIN thất bại. Vui lòng thử lại.";
                 tvProfileSyncStatus.setText("❌ " + msg);
                 Toast.makeText(requireContext(), msg, Toast.LENGTH_SHORT).show();
             }
@@ -621,7 +621,7 @@ public class CardProfileFragment extends Fragment {
             byte[] sigBytes = sigResp.getData();
             if (!sigResp.isSuccess() || sigBytes == null || sigBytes.length != 128) {
                 return new IdentityQrRenderResult(null,
-                        "Không ký được mã QR định danh bằng chip thẻ (SW=" + sigResp.getSwHex() + ").");
+                        "Không tạo được mã QR định danh từ thẻ. Vui lòng thử lại.");
             }
             String sigB64Url = Base64.encodeToString(sigBytes,
                     Base64.URL_SAFE | Base64.NO_WRAP | Base64.NO_PADDING);

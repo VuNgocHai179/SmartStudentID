@@ -320,7 +320,7 @@ public class LoginPinActivity extends BaseSecureActivity {
             long unlockMs = Math.max(1, (System.nanoTime() - startNs) / 1_000_000);
 
             if (unlocked) {
-                tvError.setText("Đang xác thực RSA Challenge-Response & thẻ...");
+                tvError.setText("Đang xác thực thẻ...");
                 final boolean needChallenge = !rsaChallengePassed;
                 ApduThreadPool.getInstance().execute(() -> {
                     ApduClient client = ApduClient.getInstance();
@@ -329,16 +329,12 @@ public class LoginPinActivity extends BaseSecureActivity {
                             ? cachedRec.getStudentId()
                             : pinSessionManager.getActiveStudentId();
                     boolean challengeOk = !needChallenge;
-                    String challengeSummary = null;
                     if (needChallenge) {
                         RsaCardVerifier.VerificationResult vr = rsaCardVerifier.performChallengeResponse(sid);
                         challengeOk = vr.isVerified();
                         if (!challengeOk) {
-                            return new LoginAttemptOutcome(false, null, null, false, null, vr.getMessage(), null, false);
+                            return new LoginAttemptOutcome(false, null, null, false, null, vr.getMessage(), false);
                         }
-                        challengeSummary = vr.isServerVerified()
-                                ? "Đã xác thực RSA-1024 Challenge-Response (Auth Server + ID DB)"
-                                : "Đã xác thực RSA-1024 Challenge-Response (Offline)";
                     }
                     client.selectCampusApplet();
                     CardResponse pinResp = client.sendApdu(
@@ -349,7 +345,7 @@ public class LoginPinActivity extends BaseSecureActivity {
                             pin.getBytes(StandardCharsets.UTF_8)
                     );
                     if (!pinResp.isSuccess()) {
-                        return new LoginAttemptOutcome(false, pinResp, null, false, null, null, challengeSummary, challengeOk);
+                        return new LoginAttemptOutcome(false, pinResp, null, false, null, null, challengeOk);
                     }
                     boolean mustChange = cachedRec != null && cachedRec.isMustChangePin();
                     String blockedStatus = null;
@@ -375,13 +371,10 @@ public class LoginPinActivity extends BaseSecureActivity {
                     LocalCacheManager.ProfileLoadResult wrap = cachedRec != null
                             ? new LocalCacheManager.ProfileLoadResult(cachedRec, true, 0, unlockMs)
                             : localCacheManager.fetchStudentProfileFromCard(pin);
-                    return new LoginAttemptOutcome(blockedStatus == null, pinResp, wrap, mustChange, blockedStatus, null, challengeSummary, challengeOk);
+                    return new LoginAttemptOutcome(blockedStatus == null, pinResp, wrap, mustChange, blockedStatus, null, challengeOk);
                 }, (outcome, mainBlockedMs, totalMs) -> {
                     if (isFinishing() || isDestroyed()) return;
                     rsaChallengePassed = outcome.challengeVerified;
-                    if (outcome.authStatusSummary != null && tvRsaChallengeStatus != null) {
-                        tvRsaChallengeStatus.setText(outcome.authStatusSummary);
-                    }
                     if (outcome.authError != null) {
                         pinSessionManager.clearSession();
                         rsaChallengePassed = false;
@@ -414,11 +407,11 @@ public class LoginPinActivity extends BaseSecureActivity {
                     StudentCardRecord record = outcome.profileLoadResult.getRecord();
                     if (outcome.mustChangePin) {
                         dialog.dismiss();
-                        showForceChangePinDialog(record, pin, unlockMs);
+                        showForceChangePinDialog(record, pin);
                         return;
                     }
                     dialog.dismiss();
-                    openStudentMainScreen(unlockMs, true);
+                    openStudentMainScreen();
                 });
             } else {
                 currentPinInput.setLength(0);
@@ -438,22 +431,18 @@ public class LoginPinActivity extends BaseSecureActivity {
         }
 
         // Mode A: First-Time Card Login
-        tvError.setText("Đang xác thực RSA Challenge-Response & PIN...");
+        tvError.setText("Đang xác thực thẻ...");
         final boolean needChallenge = !rsaChallengePassed;
         ApduThreadPool.getInstance().execute(() -> {
             ApduClient client = ApduClient.getInstance();
             boolean challengeOk = !needChallenge;
-            String authSummary = null;
             if (needChallenge) {
                 String targetSid = client.fetchActiveReaderStudentId();
                 RsaCardVerifier.VerificationResult vr = rsaCardVerifier.performChallengeResponse(targetSid);
                 challengeOk = vr.isVerified();
                 if (!challengeOk) {
-                    return new LoginAttemptOutcome(false, null, null, false, null, vr.getMessage(), null, false);
+                    return new LoginAttemptOutcome(false, null, null, false, null, vr.getMessage(), false);
                 }
-                authSummary = vr.isServerVerified()
-                        ? "Đã xác thực RSA-1024 Challenge-Response (Auth Server + ID DB)"
-                        : "Đã xác thực RSA-1024 Challenge-Response (Offline)";
             }
             CardResponse pinResp = client.sendApdu(
                     ApduCommands.CLA_SMART_STUDENT,
@@ -463,7 +452,7 @@ public class LoginPinActivity extends BaseSecureActivity {
                     pin.getBytes(StandardCharsets.UTF_8)
             );
             if (!pinResp.isSuccess()) {
-                return new LoginAttemptOutcome(false, pinResp, null, false, null, null, authSummary, challengeOk);
+                return new LoginAttemptOutcome(false, pinResp, null, false, null, null, challengeOk);
             }
             LocalCacheManager.ProfileLoadResult loadResult = localCacheManager.fetchStudentProfileFromCard(pin);
 
@@ -495,13 +484,10 @@ public class LoginPinActivity extends BaseSecureActivity {
                     }
                 }
             }
-            return new LoginAttemptOutcome(blockedStatus == null, pinResp, loadResult, mustChangePin, blockedStatus, null, authSummary, challengeOk);
+            return new LoginAttemptOutcome(blockedStatus == null, pinResp, loadResult, mustChangePin, blockedStatus, null, challengeOk);
         }, (outcome, mainBlockedMs, totalMs) -> {
             if (isFinishing() || isDestroyed()) return;
             rsaChallengePassed = outcome.challengeVerified;
-            if (outcome.authStatusSummary != null && tvRsaChallengeStatus != null) {
-                tvRsaChallengeStatus.setText(outcome.authStatusSummary);
-            }
             if (outcome.authError != null) {
                 pinSessionManager.clearSession();
                 rsaChallengePassed = false;
@@ -522,12 +508,12 @@ public class LoginPinActivity extends BaseSecureActivity {
                 StudentCardRecord record = outcome.profileLoadResult.getRecord();
                 if (outcome.mustChangePin) {
                     dialog.dismiss();
-                    showForceChangePinDialog(record, pin, totalMs);
+                    showForceChangePinDialog(record, pin);
                     return;
                 }
                 pinSessionManager.createPinSession(record.getStudentId(), record.getFullName(), pin);
                 dialog.dismiss();
-                openStudentMainScreen(totalMs, false);
+                openStudentMainScreen();
             } else {
                 CardResponse resp = outcome.pinResponse;
                 currentPinInput.setLength(0);
@@ -571,7 +557,7 @@ public class LoginPinActivity extends BaseSecureActivity {
         }
     }
 
-    private void showForceChangePinDialog(StudentCardRecord record, String currentPin, long loadTimeMs) {
+    private void showForceChangePinDialog(StudentCardRecord record, String currentPin) {
         if (isFinishing() || isDestroyed()) return;
         isForceChangePinDialogVisible = true;
         LinearLayout container = new LinearLayout(this);
@@ -649,29 +635,26 @@ public class LoginPinActivity extends BaseSecureActivity {
                     encryptedCacheManager.saveStudentProfile(record);
                     pinSessionManager.createPinSession(record.getStudentId(), record.getFullName(), newPin);
                     Toast.makeText(this, "Đã cập nhật mã PIN mới thành công!", Toast.LENGTH_SHORT).show();
-                    openStudentMainScreen(loadTimeMs, false);
+                    openStudentMainScreen();
                 } else if (chipOk) {
                     pinSessionManager.createPinSession(record.getStudentId(), record.getFullName(), newPin);
                     String errMsg = serverRes != null
                             ? serverRes.extractMessage("Không thể xác nhận đổi PIN với máy chủ")
-                            : "Không kết nối được BridgeServer để xác nhận đổi PIN.";
+                            : "Không kết nối được máy chủ.";
                     showMainFeedback("Đã đổi PIN trên thẻ nhưng máy chủ chưa xác nhận: " + errMsg);
-                    showForceChangePinDialog(record, newPin, loadTimeMs);
+                    showForceChangePinDialog(record, newPin);
                 } else {
                     showMainFeedback("Đổi mã PIN bắt buộc thất bại, vui lòng thử lại.");
-                    showForceChangePinDialog(record, currentPin, loadTimeMs);
+                    showForceChangePinDialog(record, currentPin);
                 }
             });
         }));
         forceDlg.show();
     }
 
-    private void openStudentMainScreen(long loadTimeMs, boolean loadedFromCache) {
+    private void openStudentMainScreen() {
         rsaChallengePassed = false;
-        Intent intent = new Intent(this, StudentMainActivity.class);
-        intent.putExtra("LOAD_TIME_MS", loadTimeMs);
-        intent.putExtra("FROM_CACHE", loadedFromCache);
-        startActivity(intent);
+        startActivity(new Intent(this, StudentMainActivity.class));
     }
 
     private static class LoginAttemptOutcome {
@@ -681,20 +664,18 @@ public class LoginPinActivity extends BaseSecureActivity {
         final boolean mustChangePin;
         final String blockedStatus;
         final String authError;
-        final String authStatusSummary;
         final boolean challengeVerified;
 
         LoginAttemptOutcome(boolean success, CardResponse pinResponse,
                             LocalCacheManager.ProfileLoadResult profileLoadResult,
                             boolean mustChangePin, String blockedStatus,
-                            String authError, String authStatusSummary, boolean challengeVerified) {
+                            String authError, boolean challengeVerified) {
             this.success = success;
             this.pinResponse = pinResponse;
             this.profileLoadResult = profileLoadResult;
             this.mustChangePin = mustChangePin;
             this.blockedStatus = blockedStatus;
             this.authError = authError;
-            this.authStatusSummary = authStatusSummary;
             this.challengeVerified = challengeVerified;
         }
     }

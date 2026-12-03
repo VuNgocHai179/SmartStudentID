@@ -255,8 +255,8 @@ public class DynamicQrFragment extends Fragment {
             tvAttendanceServerPill.setTextColor(ContextCompat.getColor(requireContext(), R.color.red_600));
             tvNoActiveSessionHint.setVisibility(View.VISIBLE);
             tvNoActiveSessionHint.setText(
-                    "Không kết nối được BridgeServer (cổng 8080).\n"
-                            + "Điểm danh lớp học yêu cầu nối mạng LAN phòng học hoặc cáp USB adb reverse."
+                    "Không kết nối được máy chủ điểm danh.\n"
+                            + "Vui lòng kết nối mạng của phòng học rồi thử lại."
             );
             return;
         }
