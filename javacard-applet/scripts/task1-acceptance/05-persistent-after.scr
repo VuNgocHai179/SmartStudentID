@@ -1,0 +1,22 @@
+// Same instance as 04. Run after reset preserving NVM; do not reinstall or initialize.
+
+// 03 01 9000.
+00 A4 04 00 0A A0 00 00 00 62 03 01 0C 06 01 00;
+
+// 6982 before VERIFY.
+80 21 00 00 F0;
+
+// 256 bytes identical to PRE then 9000.
+80 21 01 00 00;
+
+// 63C2. Default PIN no longer works.
+80 10 00 00 06 31 32 33 34 35 36;
+
+// 9000. PIN 0123 persists.
+80 10 00 00 04 30 31 32 33;
+
+// 240 bytes 00..EF then 9000.
+80 21 00 00 F0;
+
+// 256 bytes identical to PRE then 9000.
+80 21 01 00 00;
