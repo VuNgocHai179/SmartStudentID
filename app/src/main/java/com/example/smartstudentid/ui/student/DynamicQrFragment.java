@@ -181,7 +181,7 @@ public class DynamicQrFragment extends Fragment {
     private String getCurrentStudentId() {
         StudentCardRecord profile = cacheManager.getStudentProfile();
         return (profile != null && profile.getStudentId() != null && !profile.getStudentId().isEmpty())
-                ? profile.getStudentId() : "CT070315";
+                ? profile.getStudentId() : "CT070318";
     }
 
     private void refreshAllAttendanceData() {

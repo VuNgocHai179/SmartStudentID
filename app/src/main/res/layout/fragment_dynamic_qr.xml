@@ -42,7 +42,7 @@
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
                     android:layout_marginTop="2dp"
-                    android:text="Vũ Ngọc Hải • CT070315 • Lớp CT7C"
+                    android:text="Vũ Ngọc Hải • CT070318 • Lớp CT7C"
                     android:textAppearance="@style/TextAppearance.SmartID.Caption" />
             </LinearLayout>
 
