@@ -111,25 +111,36 @@ class StudentProfileStore {
         }
     }
 
-    void handleUploadAvatarChunk(APDU apdu) {
+    void handleUploadAvatarChunk(APDU apdu, PinCryptoManager crypto, byte[] transientBuffer) {
         byte[] buffer = apdu.getBuffer();
-        short chunkLen = apdu.setIncomingAndReceive();
-        short offset = Util.getShort(buffer, ISO7816.OFFSET_P1);
+        try {
+            short chunkLen = apdu.setIncomingAndReceive();
+            short offset = Util.getShort(buffer, ISO7816.OFFSET_P1);
 
-        if (offset < (short) 0
-                || chunkLen < (short) 0
-                || (short) (offset + chunkLen) > ApduConstants.MAX_AVATAR_SIZE) {
-            ISOException.throwIt(ISO7816.SW_FILE_FULL);
-        }
+            if (chunkLen < (short) 0 || chunkLen > ApduConstants.MAX_AVATAR_CHUNK_SIZE) {
+                ISOException.throwIt(ISO7816.SW_WRONG_LENGTH);
+            }
+            if (offset < (short) 0 || (short) (offset + chunkLen) > ApduConstants.MAX_AVATAR_SIZE) {
+                ISOException.throwIt(ISO7816.SW_FILE_FULL);
+            }
 
-        Util.arrayCopyNonAtomic(buffer, ISO7816.OFFSET_CDATA, avatarBuffer, offset, chunkLen);
-        short newEnd = (short) (offset + chunkLen);
-        if (newEnd > avatarLength || offset == (short) 0) {
-            avatarLength = newEnd;
+            if (chunkLen > (short) 0) {
+                crypto.xorAvatarWithAesCtr(buffer, ISO7816.OFFSET_CDATA, transientBuffer, (short) 0,
+                        offset, chunkLen, transientBuffer, ApduConstants.MAX_AVATAR_CHUNK_SIZE);
+                Util.arrayCopyNonAtomic(transientBuffer, (short) 0, avatarBuffer, offset, chunkLen);
+            }
+            short newEnd = (short) (offset + chunkLen);
+            if (newEnd > avatarLength || offset == (short) 0) {
+                avatarLength = newEnd;
+            }
+        } finally {
+            Util.arrayFillNonAtomic(transientBuffer, (short) 0, ApduConstants.TRANSIENT_BUFFER_SIZE, (byte) 0);
+            crypto.clearApduData(buffer);
         }
     }
 
-    void handleDownloadAvatarChunk(APDU apdu) {
+    void handleDownloadAvatarChunk(APDU apdu, PinCryptoManager crypto, byte[] transientBuffer) {
+        crypto.requirePinValidated();
         byte[] buffer = apdu.getBuffer();
         short offset = Util.getShort(buffer, ISO7816.OFFSET_P1);
         if (offset < (short) 0 || offset >= avatarLength) {
@@ -142,8 +153,14 @@ class StudentProfileStore {
                 ? remaining
                 : ApduConstants.MAX_AVATAR_CHUNK_SIZE;
 
-        apdu.setOutgoing();
-        apdu.setOutgoingLength(toSend);
-        apdu.sendBytesLong(avatarBuffer, offset, toSend);
+        try {
+            crypto.xorAvatarWithAesCtr(avatarBuffer, offset, transientBuffer, (short) 0,
+                    offset, toSend, transientBuffer, ApduConstants.MAX_AVATAR_CHUNK_SIZE);
+            apdu.setOutgoing();
+            apdu.setOutgoingLength(toSend);
+            apdu.sendBytesLong(transientBuffer, (short) 0, toSend);
+        } finally {
+            Util.arrayFillNonAtomic(transientBuffer, (short) 0, ApduConstants.TRANSIENT_BUFFER_SIZE, (byte) 0);
+        }
     }
 }

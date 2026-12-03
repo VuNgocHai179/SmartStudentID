@@ -86,10 +86,11 @@ public class SmartCampusApplet extends Applet {
                 break;
             case ApduConstants.INS_UPLOAD_AVATAR_CHUNK:
                 pinCryptoManager.requirePinOrAdminSession();
-                profileStore.handleUploadAvatarChunk(apdu);
+                profileStore.handleUploadAvatarChunk(apdu, pinCryptoManager, transientBuffer);
                 break;
             case ApduConstants.INS_DOWNLOAD_AVATAR_CHUNK:
-                profileStore.handleDownloadAvatarChunk(apdu);
+                pinCryptoManager.requirePinValidated();
+                profileStore.handleDownloadAvatarChunk(apdu, pinCryptoManager, transientBuffer);
                 break;
             case ApduConstants.INS_GET_ACADEMIC_LIBRARY_STATUS:
                 pinCryptoManager.requirePinValidated();
