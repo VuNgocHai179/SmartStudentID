@@ -205,6 +205,142 @@ public class BridgeRegressionTest {
             assertEquals("6F00", hex((byte[]) m.invoke(null, (Object) bytes("80410000080000271000000064"))));
             assertEquals(String.valueOf(before), String.valueOf(card.walletBalance));
         });
+        check("INS 23 requires PIN before downloading avatar chunks", () -> {
+            newCard("123456", true, false);
+            mount(SID, INFO);
+            assertSw("9000", apdu(SELECT_CAMPUS));
+            assertSw("6982", apdu("8023000000"));
+            assertSw("9000", apdu("8010000006313233343536"));
+            assertSw("9000", apdu("802200000452494646"));
+            assertSw("9000", apdu("8023000004"));
+        });
+        check("INS 11 rejects trailing bytes with 6700", () -> {
+            newCard("123456", true, false);
+            mount(SID, INFO);
+            assertSw("9000", apdu(SELECT_CAMPUS));
+            assertSw("9000", apdu("8010000006313233343536"));
+            // 06 31..36 04 30313233 + 00 trailing byte
+            assertSw("6700", apdu("801100000D06313233343536043031323300"));
+        });
+        check("two virtual cards with the same PIN and profile have different AES ciphertexts (salted)", () -> {
+            newCard("123456", true, false);
+            mount(SID, "SAME|Same Name|01/01/2003|CT7C|CNTT");
+            String cipherA = apdu("8021010000");
+            String sid2 = "TEST02";
+            exec("DELETE FROM cards WHERE student_id = '" + sid2 + "'");
+            DatabaseManager.upsertCardAtomic(sid2, "Same Name", "01/01/2003", "CT7C", "CNTT",
+                    "123456", false, 77, 3, true, "", "", "", true);
+            mount(sid2, "SAME|Same Name|01/01/2003|CT7C|CNTT");
+            String cipherB = apdu("8021010000");
+            assertTrue("distinct salted ciphertexts", !cipherA.equals(cipherB));
+        });
+        check("server verification rejects another chip on PC/SC without overwriting DB keys", () -> {
+            newCard("123456", true, false);
+            String registeredCampus = storeForeignKey(SID);
+            String registeredWallet = ((RSAPublicKey) newKey().getPublic()).getModulus().toString(16).toUpperCase();
+            DatabaseManager.updateWalletPublicKey(SID, registeredWallet, "010001");
+            FakeReader reader = new FakeReader();
+            field("pcscChannel").set(null, reader);
+
+            byte[] bookPayload = bytes("010267210010");
+            byte[] attSig = sign(reader.chip.rsaKeyPair);
+            Method mAtt = BridgeServer.class.getDeclaredMethod("verifyAttendanceSignatureOnServer",
+                    String.class, byte[].class, String.class);
+            mAtt.setAccessible(true);
+            assertTrue("attendance sig rejected", !(Boolean) mAtt.invoke(null, SID, bookPayload, hex(attSig)));
+            assertEquals(registeredCampus, DatabaseManager.getCardPublicKey(SID).modulusHex);
+
+            Method mBuild = BridgeServer.class.getDeclaredMethod("buildCanonicalWalletReceipt",
+                    byte.class, int.class, int.class, int.class);
+            mBuild.setAccessible(true);
+            byte[] receiptPayload = (byte[]) mBuild.invoke(null, (byte) 0x40, 1000, 501000, 1000);
+            Signature ws = Signature.getInstance("SHA1withRSA");
+            ws.initSign(reader.chip.walletRsaKeyPair.getPrivate());
+            ws.update(receiptPayload);
+            Method mWal = BridgeServer.class.getDeclaredMethod("verifyWalletReceiptOnServer",
+                    String.class, boolean.class, int.class, int.class, long.class, String.class);
+            mWal.setAccessible(true);
+            assertTrue("wallet sig rejected",
+                    !(Boolean) mWal.invoke(null, SID, true, 1000, 501000, 1000L, hex(ws.sign())));
+            assertEquals(registeredWallet, DatabaseManager.getWalletPublicKey(SID).modulusHex);
+        });
+        check("updateBookLoan does not auto-create an unknown student card", () -> {
+            exec("DELETE FROM cards WHERE student_id = 'UNKNOWN_BOOK_SID'");
+            assertTrue("rejected unknown student",
+                    !DatabaseManager.updateBookLoan(0x0102, "UNKNOWN_BOOK_SID", "Book", "Author", true, 1000L, "00"));
+            assertTrue("no card created", DatabaseManager.getCardStatus("UNKNOWN_BOOK_SID") == null);
+        });
+        check("replayed wallet receipt does not overwrite existing description", () -> {
+            walletCard(500000);
+            assertTrue("recorded initial",
+                    DatabaseManager.recordWalletTransaction(SID, "CREDIT", 10000, 510000, "Original Note", 2000L, "sig-orig", true));
+            assertTrue("replay returned true",
+                    DatabaseManager.recordWalletTransaction(SID, "CREDIT", 10000, 510000, "Tampered Note", 2000L, "sig-fake", true));
+            try (Connection c = DatabaseManager.getConnection();
+                 PreparedStatement ps = c.prepareStatement("SELECT description FROM wallet_transactions WHERE student_id = ?")) {
+                ps.setString(1, SID);
+                try (ResultSet rs = ps.executeQuery()) {
+                    assertTrue("row exists", rs.next());
+                    assertEquals("Original Note", rs.getString(1));
+                }
+            }
+        });
+        check("duplicate book borrow returns 6985 and returning unborrowed book returns 6A83", () -> {
+            newCard("123456", true, false);
+            mount(SID, INFO);
+            assertSw("9000", apdu(SELECT_CAMPUS));
+            assertSw("9000", apdu("8010000006313233343536"));
+            assertSw("9000", apdu("8031020006090167210010"));
+            assertSw("6985", apdu("8031020006090167210011"));
+            assertSw("6A83", apdu("8032010006090267210012"));
+        });
+        check("PC web roster escapes studentId, fullName and className against XSS", () -> {
+            Method m = BridgeServer.class.getDeclaredMethod("buildPcLoaderHtml");
+            m.setAccessible(true);
+            String html = (String) m.invoke(null);
+            assertTrue("escapes fullName", html.contains("${escHtml(item.fullName)}"));
+            assertTrue("escapes studentId", html.contains("${escHtml(item.studentId)}"));
+            assertTrue("escapes className", html.contains("${escHtml(item.className)}"));
+        });
+        check("virtual card wallet APDU allows one-time description enrichment then blocks replay overwrite", () -> {
+            walletCard(500000);
+            mount(SID, INFO);
+            assertSw("9000", apdu(SELECT_WALLET));
+            assertSw("9000", apdu("8010000006313233343536"));
+            String resp = apdu("80410000080000271000000BB8");
+            assertSw("9000", resp);
+            String sigHex = resp.substring(0, resp.length() - 4);
+            assertTrue("first POST enriches empty fields",
+                    DatabaseManager.recordWalletTransaction(SID, "DEBIT", 10000, 490000,
+                            "Thanh toán Căng-tin", 3000L, sigHex, true, "POS-3000", 500000, "Căng-tin A1"));
+            assertTrue("replayed POST does not overwrite",
+                    DatabaseManager.recordWalletTransaction(SID, "DEBIT", 10000, 490000,
+                            "Tampered Note", 3000L, sigHex, true, "POS-FAKE", 500000, "Fake POS"));
+            try (Connection c = DatabaseManager.getConnection();
+                 PreparedStatement ps = c.prepareStatement(
+                         "SELECT description, counterparty, tx_ref FROM wallet_transactions WHERE student_id = ?")) {
+                ps.setString(1, SID);
+                try (ResultSet rs = ps.executeQuery()) {
+                    assertTrue("row exists", rs.next());
+                    assertEquals("Thanh toán Căng-tin", rs.getString(1));
+                    assertEquals("Căng-tin A1", rs.getString(2));
+                    assertEquals("POS-3000", rs.getString(3));
+                }
+            }
+        });
+        check("reissuing an already-mounted virtual card keeps the new RSA key pair", () -> {
+            newCard("123456", true, false);
+            mount(SID, INFO);
+            String oldMod = apdu("8013010000");
+            card.loadBlankForIssuance(SID, INFO, "123456", true);
+            assertSw("9000", apdu(SELECT_CAMPUS));
+            assertSw("9000", apdu("8010000006313233343536"));
+            String newMod = apdu("8013000000");
+            assertTrue("reissue generated a new key", !oldMod.equals(newMod));
+            card.resetCardRuntimeStateForReissue(SID);
+            mount(SID, INFO);
+            assertEquals(newMod, apdu("8013010000"));
+        });
 
         System.out.println("total=" + (passed + failed) + " passed=" + passed + " failed=" + failed);
         System.exit(failed == 0 ? 0 : 1);

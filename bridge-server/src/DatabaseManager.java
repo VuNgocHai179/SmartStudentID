@@ -1596,26 +1596,44 @@ public class DatabaseManager {
      * The card balance moves only for a new receipt that continues the stored balance or is newer than every stored
      * receipt, so a replayed or late receipt cannot bring an old balance back.
      */
+    static synchronized boolean recordChipWalletMutation(String studentId, String txType, int amount,
+                                                       int balanceAfter, long timestampSeconds,
+                                                       String rsaSignatureHex, int balanceBefore) {
+        return recordWalletTransactionInternal(studentId, txType, amount, balanceAfter, "",
+                timestampSeconds, rsaSignatureHex, true, "", balanceBefore, "", true);
+    }
+
     public static synchronized boolean recordWalletTransaction(String studentId, String txType, int amount,
                                                                  int balanceAfter, String description,
                                                                  long timestampSeconds, String rsaSignatureHex,
                                                                  boolean verified, String txRef,
                                                                  int balanceBefore, String counterparty) {
+        return recordWalletTransactionInternal(studentId, txType, amount, balanceAfter, description,
+                timestampSeconds, rsaSignatureHex, verified, txRef, balanceBefore, counterparty, false);
+    }
+
+    private static synchronized boolean recordWalletTransactionInternal(String studentId, String txType, int amount,
+                                                                         int balanceAfter, String description,
+                                                                         long timestampSeconds, String rsaSignatureHex,
+                                                                         boolean verified, String txRef,
+                                                                         int balanceBefore, String counterparty,
+                                                                         boolean isChipPlaceholder) {
         if (!verified || studentId == null || studentId.trim().isEmpty()) return false;
         if (amount <= 0 || balanceAfter < 0 || balanceAfter > 50_000_000) return false;
         String sid = studentId.trim();
         String type = (txType != null && !txType.trim().isEmpty()) ? txType.trim().toUpperCase() : "";
         if (!"CREDIT".equals(type) && !"DEBIT".equals(type)) return false;
         boolean isCredit = "CREDIT".equals(type);
-        String desc = (description != null && !description.trim().isEmpty())
-                ? description.trim()
-                : (isCredit ? "Nạp tiền ví điện tử" : "Thanh toán ví điện tử");
         long ts = timestampSeconds > 0 ? timestampSeconds : (System.currentTimeMillis() / 1000L);
+        String desc = isChipPlaceholder ? "" : ((description != null && !description.trim().isEmpty())
+                ? description.trim()
+                : (isCredit ? "Nạp tiền ví điện tử" : "Thanh toán ví điện tử"));
         String sig = rsaSignatureHex != null ? rsaSignatureHex : "";
-        String ref = (txRef != null && !txRef.trim().isEmpty()) ? txRef.trim() : generateBankTxRef(ts, amount);
-        String party = (counterparty != null && !counterparty.trim().isEmpty())
+        String ref = isChipPlaceholder ? "" : ((txRef != null && !txRef.trim().isEmpty())
+                ? txRef.trim() : generateBankTxRef(ts, amount));
+        String party = isChipPlaceholder ? "" : ((counterparty != null && !counterparty.trim().isEmpty())
                 ? counterparty.trim()
-                : (isCredit ? "Vietcombank • *8829 (Napas 247)" : "POS Dịch vụ Smart Campus");
+                : (isCredit ? "Vietcombank • *8829 (Napas 247)" : "POS Dịch vụ Smart Campus"));
 
         int resolvedBalanceBefore = balanceBefore;
         if (resolvedBalanceBefore <= 0) {
@@ -1662,23 +1680,22 @@ public class DatabaseManager {
             }
 
             if (existingId > 0) {
-                String updTxSql = "UPDATE wallet_transactions SET description = ?, balance_before = ?, balance_after = ?, "
-                        + "tx_ref = CASE WHEN ? != '' THEN ? ELSE tx_ref END, "
-                        + "counterparty = CASE WHEN ? != '' THEN ? ELSE counterparty END, "
-                        + "rsa_signature_hex = CASE WHEN ? != '' THEN ? ELSE rsa_signature_hex END, "
-                        + "verified_by_server = ? WHERE id = ?";
+                String updTxSql = "UPDATE wallet_transactions SET "
+                        + "description = CASE WHEN COALESCE(description, '') = '' THEN ? ELSE description END, "
+                        + "tx_ref = CASE WHEN COALESCE(tx_ref, '') = '' AND ? != '' THEN ? ELSE tx_ref END, "
+                        + "counterparty = CASE WHEN COALESCE(counterparty, '') = '' AND ? != '' THEN ? ELSE counterparty END, "
+                        + "rsa_signature_hex = CASE WHEN COALESCE(rsa_signature_hex, '') = '' AND ? != '' THEN ? ELSE rsa_signature_hex END, "
+                        + "verified_by_server = CASE WHEN ? != 0 THEN 1 ELSE verified_by_server END WHERE id = ?";
                 try (PreparedStatement ps = conn.prepareStatement(updTxSql)) {
                     ps.setString(1, desc);
-                    ps.setInt(2, resolvedBalanceBefore);
-                    ps.setInt(3, balanceAfter);
-                    ps.setString(4, ref);
-                    ps.setString(5, ref);
-                    ps.setString(6, party);
-                    ps.setString(7, party);
-                    ps.setString(8, sig);
-                    ps.setString(9, sig);
-                    ps.setInt(10, verified ? 1 : 0);
-                    ps.setLong(11, existingId);
+                    ps.setString(2, ref);
+                    ps.setString(3, ref);
+                    ps.setString(4, party);
+                    ps.setString(5, party);
+                    ps.setString(6, sig);
+                    ps.setString(7, sig);
+                    ps.setInt(8, verified ? 1 : 0);
+                    ps.setLong(9, existingId);
                     ps.executeUpdate();
                 }
             } else {
@@ -1747,17 +1764,33 @@ public class DatabaseManager {
                 while (rs.next()) {
                     if (!first) sb.append(",");
                     first = false;
+                    String rowType = rs.getString("tx_type");
+                    boolean isCredit = "CREDIT".equalsIgnoreCase(rowType);
+                    int rowAmount = rs.getInt("amount");
+                    long rowTs = rs.getLong("timestamp_seconds");
+                    String rowRef = rs.getString("tx_ref");
+                    if (rowRef == null || rowRef.trim().isEmpty()) {
+                        rowRef = generateBankTxRef(rowTs, rowAmount);
+                    }
+                    String rowParty = rs.getString("counterparty");
+                    if (rowParty == null || rowParty.trim().isEmpty()) {
+                        rowParty = isCredit ? "Vietcombank • *8829 (Napas 247)" : "POS Dịch vụ Smart Campus";
+                    }
+                    String rowDesc = rs.getString("description");
+                    if (rowDesc == null || rowDesc.trim().isEmpty()) {
+                        rowDesc = isCredit ? "Nạp tiền ví điện tử trên chip" : "Thanh toán dịch vụ khuôn viên";
+                    }
                     sb.append("{")
                             .append("\"id\":").append(rs.getLong("id")).append(",")
                             .append("\"studentId\":\"").append(esc(rs.getString("student_id"))).append("\",")
-                            .append("\"txType\":\"").append(esc(rs.getString("tx_type"))).append("\",")
-                            .append("\"amount\":").append(rs.getInt("amount")).append(",")
+                            .append("\"txType\":\"").append(esc(rowType)).append("\",")
+                            .append("\"amount\":").append(rowAmount).append(",")
                             .append("\"balanceBefore\":").append(rs.getInt("balance_before")).append(",")
                             .append("\"balanceAfter\":").append(rs.getInt("balance_after")).append(",")
-                            .append("\"txRef\":\"").append(esc(rs.getString("tx_ref"))).append("\",")
-                            .append("\"counterparty\":\"").append(esc(rs.getString("counterparty"))).append("\",")
-                            .append("\"description\":\"").append(esc(rs.getString("description"))).append("\",")
-                            .append("\"timestampSeconds\":").append(rs.getLong("timestamp_seconds")).append(",")
+                            .append("\"txRef\":\"").append(esc(rowRef)).append("\",")
+                            .append("\"counterparty\":\"").append(esc(rowParty)).append("\",")
+                            .append("\"description\":\"").append(esc(rowDesc)).append("\",")
+                            .append("\"timestampSeconds\":").append(rowTs).append(",")
                             .append("\"rsaSignatureHex\":\"").append(esc(rs.getString("rsa_signature_hex"))).append("\",")
                             .append("\"verifiedByServer\":").append(rs.getInt("verified_by_server") != 0)
                             .append("}");
@@ -1974,8 +2007,21 @@ public class DatabaseManager {
         long dueTs = borrowed ? (dueTimestampSeconds > 0 ? dueTimestampSeconds : (ts + 14L * 86400L)) : 0L;
         try (Connection conn = getConnection()) {
             conn.setAutoCommit(false);
-            if (studentId != null && !studentId.isEmpty()) {
-                ensureCardExists(conn, studentId);
+            String resolvedStudentId = null;
+            if (studentId != null && !studentId.trim().isEmpty()) {
+                try (PreparedStatement chk = conn.prepareStatement(
+                        "SELECT student_id FROM cards WHERE LOWER(student_id) = LOWER(?) LIMIT 1")) {
+                    chk.setString(1, studentId.trim());
+                    try (ResultSet rs = chk.executeQuery()) {
+                        if (rs.next()) {
+                            resolvedStudentId = rs.getString("student_id");
+                        }
+                    }
+                }
+                if (resolvedStudentId == null) {
+                    conn.rollback();
+                    return false;
+                }
             }
 
             String sql = "INSERT INTO book_loans (book_code, student_id, book_title, author, "
@@ -1990,7 +2036,7 @@ public class DatabaseManager {
                     + "verified_by_server = excluded.verified_by_server";
             try (PreparedStatement ps = conn.prepareStatement(sql)) {
                 ps.setInt(1, bookCode);
-                ps.setString(2, borrowed ? studentId : null);
+                ps.setString(2, borrowed ? resolvedStudentId : null);
                 ps.setString(3, (bookTitle != null && !bookTitle.isEmpty()) ? bookTitle : ("Sách mã 0x" + String.format("%04X", bookCode)));
                 ps.setString(4, (author != null && !author.isEmpty()) ? author : "Thư viện Học viện");
                 ps.setInt(5, borrowed ? 1 : 0);
@@ -2001,8 +2047,8 @@ public class DatabaseManager {
                 ps.executeUpdate();
             }
 
-            if (studentId != null && !studentId.isEmpty()) {
-                insertAuditLogInternal(conn, studentId, borrowed ? "BORROW_BOOK" : "RETURN_BOOK",
+            if (resolvedStudentId != null) {
+                insertAuditLogInternal(conn, resolvedStudentId, borrowed ? "BORROW_BOOK" : "RETURN_BOOK",
                         bookCode, (borrowed ? "Mượn sách: " : "Trả sách: ") + bookTitle, rsaSignatureHex);
             }
 
