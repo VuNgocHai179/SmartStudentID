@@ -1431,6 +1431,10 @@ public class AdminDashboardActivity extends BaseSecureActivity {
         EditText etNote = createCardDialogInput("Ghi chú thu ngân (tùy chọn)", "Nạp tiền mặt tại quầy quản trị");
         container.addView(etNote);
 
+        EditText etWalletPin = createCardDialogInput("PIN ví của sinh viên (khi thẻ đặt trên đầu đọc)", "");
+        etWalletPin.setInputType(InputType.TYPE_CLASS_NUMBER | InputType.TYPE_NUMBER_VARIATION_PASSWORD);
+        container.addView(etWalletPin);
+
         AlertDialog dialog = new AlertDialog.Builder(this)
                 .setTitle("Nạp tiền tại quầy • " + item.getStudentId())
                 .setView(container)
@@ -1457,17 +1461,17 @@ public class AdminDashboardActivity extends BaseSecureActivity {
             }
             String note = etNote.getText().toString().trim();
             dialog.dismiss();
-            executeCounterTopUp(item, (int) amtLong, note);
+            executeCounterTopUp(item, (int) amtLong, note, etWalletPin.getText().toString().trim());
         }));
         dialog.show();
     }
 
-    private void executeCounterTopUp(StudentCardRecord item, int amount, String note) {
+    private void executeCounterTopUp(StudentCardRecord item, int amount, String note, String walletPin) {
         setCardActionStatus("Đang nạp " + String.format(Locale.US, "%,d đ", amount)
                 + " cho " + item.getStudentId() + "...", true);
         ApduThreadPool.getInstance().execute(() -> {
             ApduClient client = ApduClient.getInstance();
-            return client.topUpCardOnServer(item.getStudentId(), amount, note);
+            return client.topUpCardOnServer(item.getStudentId(), amount, note, walletPin);
         }, (res, m, t) -> {
             if (isFinishing() || isDestroyed()) return;
             if (res.isUnauthorized()) {

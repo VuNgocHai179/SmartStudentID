@@ -8,6 +8,7 @@ import java.io.InputStream;
 import java.io.OutputStream;
 import java.math.BigInteger;
 import java.net.InetSocketAddress;
+import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.security.KeyFactory;
@@ -32,6 +33,7 @@ import javax.crypto.Mac;
 import javax.crypto.spec.SecretKeySpec;
 import javax.smartcardio.Card;
 import javax.smartcardio.CardChannel;
+import javax.smartcardio.CardException;
 import javax.smartcardio.CardTerminal;
 import javax.smartcardio.CommandAPDU;
 import javax.smartcardio.ResponseAPDU;
@@ -465,17 +467,24 @@ public class BridgeServer {
             String studentId = extractJsonString(body, "studentId");
             int amount = extractJsonInt(body, "amount", 0);
             String note = extractJsonString(body, "note");
+            String walletPin = extractJsonString(body, "walletPin");
 
-            DatabaseManager.TopUpResult r = DatabaseManager.topUpCardWallet(
-                    studentId, amount, note, staff.username, staff.role);
+            DatabaseManager.TopUpResult r;
+            synchronized (BridgeServer.class) {
+                if (pcscChannel != null) {
+                    r = topUpPhysicalCard(studentId, amount, note, walletPin, staff.username, staff.role);
+                } else {
+                    r = DatabaseManager.topUpCardWallet(studentId, amount, note, staff.username, staff.role);
+                    if (r.ok && r.studentId.equalsIgnoreCase(virtualCard.activeCardId)) {
+                        virtualCard.walletBalance = r.balanceAfter;
+                    }
+                }
+            }
             if (!r.ok) {
                 sendJson(exchange, r.httpStatus, String.format(
                         "{\"ok\":false,\"errorCode\":\"%s\",\"message\":\"%s\"}",
                         escapeJson(r.errorCode), escapeJson(r.message)));
                 return;
-            }
-            if (r.studentId.equalsIgnoreCase(virtualCard.activeCardId)) {
-                virtualCard.walletBalance = r.balanceAfter;
             }
             sendJson(exchange, 200, String.format(
                     "{\"ok\":true,\"studentId\":\"%s\",\"balanceBefore\":%d,\"balanceAfter\":%d,\"txRef\":\"%s\",\"message\":\"%s\"}",
@@ -1914,6 +1923,125 @@ public class BridgeServer {
         activeReaderName = "Virtual-JCIDE-Fallback-Engine";
         // Clears a PIN that was verified on the virtual card before the reader was attached.
         virtualCard.processApdu(hexToBytes("00A404000AA00000006203010C060100"));
+    }
+
+    /**
+     * Counter top-up for the card on the PC/SC reader: credits the chip first (INS 0x40), then stores the
+     * signed receipt, so the chip and the DB hold the same balance.
+     */
+    private static synchronized DatabaseManager.TopUpResult topUpPhysicalCard(
+            String studentId, int amount, String note, String walletPin, String actor, String role) {
+        String sid = studentId != null ? studentId.trim() : "";
+        if (amount <= 0 || amount > 50_000_000) {
+            return topUpError(400, "INVALID_AMOUNT", "Số tiền nạp không hợp lệ (1 - 50.000.000 đ).", sid);
+        }
+        String cardStatus = DatabaseManager.getCardStatus(sid);
+        if (cardStatus == null) {
+            return topUpError(404, "CARD_NOT_FOUND", "Không tìm thấy thẻ sinh viên " + sid + ".", sid);
+        }
+        if ("REVOKED".equals(cardStatus) || "EXPIRED".equals(cardStatus)) {
+            return topUpError(403, "CARD_" + cardStatus, "Thẻ đã bị thu hồi hoặc hết hạn, không thể nạp tiền.", sid);
+        }
+        if (walletPin == null || !walletPin.matches("\\d{4,8}")) {
+            return topUpError(400, "WALLET_PIN_REQUIRED",
+                    "Đang có thẻ trên đầu đọc: sinh viên cần nhập PIN ví (4-8 chữ số) để nạp tiền vào chip.", sid);
+        }
+
+        boolean creditSent = false;
+        try {
+            pcscChannel.transmit(new CommandAPDU(hexToBytes("00A404000AA00000006203010C060100")));
+            DatabaseManager.CardPublicKeyRecord campusKey = readChipPublicKey();
+            ResponseAPDU select = pcscChannel.transmit(new CommandAPDU(hexToBytes("00A404000AA00000006203010C070100")));
+            DatabaseManager.CardPublicKeyRecord walletKey = select.getSW() == 0x9000 ? readChipPublicKey() : null;
+            if (walletKey == null) {
+                return topUpError(502, "WALLET_NOT_AVAILABLE", "Không đọc được Applet Ví trên thẻ.", sid);
+            }
+            if (!isSameKey(campusKey, DatabaseManager.getCardPublicKey(sid))
+                    && !isSameKey(walletKey, DatabaseManager.getWalletPublicKey(sid))) {
+                return topUpError(409, "CARD_MISMATCH", "Thẻ trên đầu đọc không phải thẻ đã đăng ký của " + sid
+                        + ". Hãy đặt đúng thẻ, hoặc đăng nhập một lần bằng thẻ này để máy chủ ghi nhận.", sid);
+            }
+
+            int pinSw = pcscChannel.transmit(new CommandAPDU(0x80, 0x10, 0, 0,
+                    walletPin.getBytes(StandardCharsets.UTF_8))).getSW();
+            if ((pinSw & 0xFFF0) == 0x63C0) {
+                return topUpError(403, "WALLET_PIN_WRONG",
+                        "PIN ví không đúng, còn " + (pinSw & 0x0F) + " lần thử.", sid);
+            }
+            if (pinSw != 0x9000) {
+                return topUpError(403, "WALLET_LOCKED",
+                        String.format("Ví trên thẻ đang bị khóa (SW=%04X).", pinSw), sid);
+            }
+
+            ResponseAPDU balance = pcscChannel.transmit(new CommandAPDU(hexToBytes("8042000000")));
+            if (balance.getSW() != 0x9000 || balance.getData().length < 4) {
+                return topUpError(502, "WALLET_NOT_AVAILABLE", "Không đọc được số dư trên thẻ.", sid);
+            }
+            int before = ByteBuffer.wrap(balance.getData()).getInt();
+            if ((long) before + amount > 50_000_000L) {
+                return topUpError(400, "OVER_LIMIT", "Số dư sau nạp vượt hạn mức 50.000.000 đ.", sid);
+            }
+            int after = before + amount;
+            long ts = System.currentTimeMillis() / 1000L;
+
+            creditSent = true;
+            ResponseAPDU credit = pcscChannel.transmit(new CommandAPDU(0x80, 0x40, 0, 0,
+                    ByteBuffer.allocate(8).putInt(amount).putInt((int) ts).array(), 256));
+            if (credit.getSW() != 0x9000 && credit.getSW() != 0x6F00) {
+                return topUpError(502, "CHIP_REFUSED",
+                        String.format("Thẻ từ chối nạp tiền (SW=%04X), số dư không đổi.", credit.getSW()), sid);
+            }
+            if (credit.getSW() == 0x6F00 || !verifyWithHexKey(walletKey.modulusHex, walletKey.exponentHex,
+                    buildCanonicalWalletReceipt((byte) 0x40, amount, after, (int) ts), credit.getData())) {
+                return topUpError(502, "RESULT_UNKNOWN",
+                        "Thẻ không trả biên lai hợp lệ, chưa biết kết quả. Hãy kiểm tra số dư trên thẻ trước khi nạp lại.", sid);
+            }
+
+            String txRef = DatabaseManager.generateBankTxRef(ts, amount);
+            String cleanNote = note != null && !note.trim().isEmpty() ? note.trim() : "Nạp tiền mặt tại quầy quản trị";
+            DatabaseManager.updateWalletPublicKey(sid, walletKey.modulusHex, walletKey.exponentHex);
+            boolean stored = DatabaseManager.updateCardWalletBalance(sid, before)
+                    && DatabaseManager.recordWalletTransaction(sid, "CREDIT", amount, after, cleanNote, ts,
+                    bytesToHex(credit.getData()), true, txRef, before, "Quầy giao dịch - " + actor);
+            if (!stored) {
+                return topUpError(500, "DB_ERROR",
+                        "Thẻ ĐÃ được nạp tiền nhưng máy chủ chưa lưu được giao dịch. Không nạp lại.", sid);
+            }
+            DatabaseManager.insertAdminAuditLog(actor, role, "ADMIN_TOPUP", sid,
+                    "Nạp " + amount + " VND vào chip tại quầy (" + txRef + "): " + cleanNote);
+            return new DatabaseManager.TopUpResult(true, 200, "", "Nạp tiền vào thẻ thành công!",
+                    sid, before, after, txRef);
+        } catch (Exception e) {
+            dropPcscReader();
+            return creditSent
+                    ? topUpError(502, "RESULT_UNKNOWN", "Mất kết nối thẻ khi đang nạp, chưa biết kết quả. "
+                            + "Hãy kiểm tra số dư trên thẻ trước khi nạp lại.", sid)
+                    : topUpError(502, "READER_LOST", "Mất kết nối với thẻ trên đầu đọc, chưa nạp tiền.", sid);
+        } finally {
+            if (pcscChannel != null) {
+                // Ends the wallet PIN session and goes back to the applet that is selected by default.
+                transmitApdu(hexToBytes("00A404000AA00000006203010C060100"));
+            }
+        }
+    }
+
+    private static DatabaseManager.TopUpResult topUpError(int httpStatus, String code, String message, String studentId) {
+        return new DatabaseManager.TopUpResult(false, httpStatus, code, message, studentId, 0, 0, "");
+    }
+
+    /** Public key of the applet selected on the PC/SC card, or null when it does not give one. */
+    private static DatabaseManager.CardPublicKeyRecord readChipPublicKey() throws CardException {
+        ResponseAPDU mod = pcscChannel.transmit(new CommandAPDU(hexToBytes("8013010000")));
+        ResponseAPDU exp = pcscChannel.transmit(new CommandAPDU(hexToBytes("8013020000")));
+        if (mod.getSW() != 0x9000 || exp.getSW() != 0x9000) return null;
+        return new DatabaseManager.CardPublicKeyRecord(bytesToHex(mod.getData()), bytesToHex(exp.getData()));
+    }
+
+    private static boolean isSameKey(DatabaseManager.CardPublicKeyRecord chipKey, DatabaseManager.CardPublicKeyRecord dbKey) {
+        if (chipKey == null || dbKey == null || dbKey.modulusHex == null) return false;
+        String dbModulus = dbKey.modulusHex.replaceAll("[^0-9A-Fa-f]", "");
+        return !dbModulus.isEmpty()
+                && new BigInteger(1, hexToBytes(chipKey.modulusHex)).equals(new BigInteger(dbModulus, 16));
     }
 
     private static String buildPcLoaderHtml() {

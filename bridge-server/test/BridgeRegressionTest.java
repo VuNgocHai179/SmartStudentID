@@ -165,6 +165,35 @@ public class BridgeRegressionTest {
                 assertTrue("new key", !key.equals(apdu("8013010000")));
             }
         });
+        check("counter top-up credits the chip on the reader and stores its receipt", () -> {
+            FakeReader reader = insertChip(200000);
+            assertEquals("200|250000", topUp(50000, "123456"));
+            assertEquals("250000", String.valueOf(reader.chip.walletBalance));
+            assertEquals("250000", balance());
+            assertEquals("1", count("wallet_transactions"));
+        });
+        check("counter top-up with a missing or wrong wallet PIN changes nothing", () -> {
+            FakeReader reader = insertChip(200000);
+            assertEquals("400|WALLET_PIN_REQUIRED", topUp(50000, ""));
+            assertEquals("403|WALLET_PIN_WRONG", topUp(50000, "000000"));
+            assertEquals("200000", String.valueOf(reader.chip.walletBalance));
+            assertEquals("500000", balance());
+            assertEquals("0", count("wallet_transactions"));
+        });
+        check("counter top-up refuses another student's chip", () -> {
+            FakeReader reader = insertChip(200000);
+            storeForeignKey(SID);
+            assertEquals("409|CARD_MISMATCH", topUp(50000, "123456"));
+            assertEquals("200000", String.valueOf(reader.chip.walletBalance));
+            assertEquals("500000", balance());
+        });
+        check("counter top-up reports an unknown result when the reader is lost during the credit", () -> {
+            FakeReader reader = insertChip(200000);
+            reader.failAtIns = 0x40;
+            assertEquals("502|RESULT_UNKNOWN", topUp(50000, "123456"));
+            assertEquals("500000", balance());
+            assertEquals("0", count("wallet_transactions"));
+        });
         check("a command lost by the reader is not run on the virtual card instead", () -> {
             FakeReader reader = insertChip(200000);
             card.walletAppletSelected = true;
@@ -302,6 +331,15 @@ public class BridgeRegressionTest {
                 ((RSAPublicKey) reader.chip.rsaKeyPair.getPublic()).getModulus().toString(16), "010001");
         field("pcscChannel").set(null, reader);
         return reader;
+    }
+
+    private static String topUp(int amount, String walletPin) throws Exception {
+        Method m = BridgeServer.class.getDeclaredMethod("topUpPhysicalCard", String.class, int.class, String.class,
+                String.class, String.class, String.class);
+        m.setAccessible(true);
+        DatabaseManager.TopUpResult r = (DatabaseManager.TopUpResult) m.invoke(null, SID, amount, "", walletPin,
+                "admin", "CARD_ADMIN");
+        return r.httpStatus + "|" + (r.ok ? String.valueOf(r.balanceAfter) : r.errorCode);
     }
 
     /** PC/SC channel to a second card emulator, which can be pulled out at a chosen instruction. */
