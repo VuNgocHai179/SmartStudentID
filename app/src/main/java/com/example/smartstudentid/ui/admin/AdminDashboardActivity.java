@@ -802,6 +802,11 @@ public class AdminDashboardActivity extends BaseSecureActivity {
             if (!selWallet.isSuccess()) {
                 return new IssueCardOutcome(false, 200, "Không chọn được BankWalletApplet (SW=" + selWallet.getSwHex() + ")", null);
             }
+            CardResponse walletPinResp = client.sendApdu(ApduCommands.CLA_SMART_STUDENT, ApduCommands.INS_VERIFY_PIN,
+                    (byte) 0x00, (byte) 0x00, "123456".getBytes(StandardCharsets.UTF_8));
+            if (!walletPinResp.isSuccess()) {
+                return new IssueCardOutcome(false, 200, "Xác thực PIN ví khởi tạo thất bại (SW=" + walletPinResp.getSwHex() + ")", null);
+            }
             CardResponse walletModResp = client.sendApdu(ApduCommands.CLA_SMART_STUDENT,
                     ApduCommands.INS_GET_PUBLIC_KEY, ApduCommands.P1_GEN_RSA_KEYPAIR, (byte) 0x00, null);
             CardResponse walletExpResp = client.sendApdu(ApduCommands.CLA_SMART_STUDENT,
@@ -2113,6 +2118,11 @@ public class AdminDashboardActivity extends BaseSecureActivity {
             CardResponse selWallet = client.selectWalletApplet();
             if (!selWallet.isSuccess()) {
                 return new ReissueOutcome(false, 200, "Không chọn được BankWalletApplet (SW=" + selWallet.getSwHex() + ")", "");
+            }
+            CardResponse walletPinResp = client.sendApdu(ApduCommands.CLA_SMART_STUDENT, ApduCommands.INS_VERIFY_PIN,
+                    (byte) 0x00, (byte) 0x00, "123456".getBytes(StandardCharsets.UTF_8));
+            if (!walletPinResp.isSuccess()) {
+                return new ReissueOutcome(false, 200, "Xác thực PIN ví khởi tạo thất bại (SW=" + walletPinResp.getSwHex() + ")", "");
             }
             CardResponse wModResp = client.sendApdu(ApduCommands.CLA_SMART_STUDENT,
                     ApduCommands.INS_GET_PUBLIC_KEY, ApduCommands.P1_GEN_RSA_KEYPAIR, (byte) 0x00, null);

@@ -285,6 +285,7 @@ class PinCryptoManager {
         byte p1 = buffer[ISO7816.OFFSET_P1];
 
         if (p1 == ApduConstants.P1_RSA_GEN_AND_GET_MOD) {
+            requirePinOrAdminSession();
             rsaKeyPair.genKeyPair();
             rsaPrivateKey = (RSAPrivateKey) rsaKeyPair.getPrivate();
             rsaPublicKey = (RSAPublicKey) rsaKeyPair.getPublic();
@@ -301,9 +302,19 @@ class PinCryptoManager {
         }
     }
 
+    /**
+     * Signs a login challenge of exactly 16 bytes without a PIN, and longer messages only with one.
+     * Shorter data is refused: attendance (10 bytes) and library (6 bytes) receipts come only from INS 0x31/0x32.
+     */
     void handleSignChallenge(APDU apdu) {
         byte[] buffer = apdu.getBuffer();
         short dataLen = apdu.setIncomingAndReceive();
+        if (dataLen < ApduConstants.LOGIN_CHALLENGE_SIZE) {
+            ISOException.throwIt(ISO7816.SW_WRONG_LENGTH);
+        }
+        if (dataLen > ApduConstants.LOGIN_CHALLENGE_SIZE) {
+            requirePinValidated();
+        }
         short sigLen = signRsa(buffer, ISO7816.OFFSET_CDATA, dataLen, buffer, (short) 0);
         apdu.setOutgoingAndSend((short) 0, sigLen);
     }
