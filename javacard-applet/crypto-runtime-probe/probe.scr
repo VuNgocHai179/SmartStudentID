@@ -1,0 +1,31 @@
+// Phase A: select, then probe algorithms independently.
+00 A4 04 00 08 F0 43 52 59 50 54 4F 01 00;
+80 10 00 00 20;
+80 11 00 00 14;
+80 12 00 00 10;
+80 12 00 00 10;
+80 23 00 00 04;
+
+// Phase B: initialize fixture A, then verify CBC.
+80 20 00 00;
+80 21 00 00 10;
+
+// Phase C: test key rollback and commit in isolation.
+80 22 00 00 02;
+80 21 00 00 10;
+80 22 01 00 02;
+80 21 00 00 10;
+
+// Phase D: test combined rollback and commit on a fresh fixture A.
+80 20 00 00;
+80 24 00 00;
+80 22 02 00 02;
+80 21 00 00 10;
+80 24 00 00;
+80 22 03 00 02;
+80 21 00 00 10;
+80 24 01 00;
+80 23 00 00 04;
+
+// After a card reset retaining persistent memory, run SELECT, CBC and
+// profile verification again manually. Do not reinitialize the fixture.

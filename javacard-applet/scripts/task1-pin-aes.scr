@@ -1,0 +1,44 @@
+// Run against a fresh Task 1 instance only. SELECT expects 03 00 9000.
+00 A4 04 00 0A A0 00 00 00 62 03 01 0C 06 01 00;
+// Wrong then correct default PIN: 63C2, 9000.
+80 10 00 00 06 30 30 30 30 30 30;
+80 10 00 00 06 31 32 33 34 35 36;
+// SET abc, read plaintext and capture ciphertext C0.
+80 20 00 00 03 61 62 63;
+80 21 00 00 03;
+80 21 01 00 10;
+// CHANGE 123456 -> 0123. Read abc and capture C1, different from C0.
+80 11 00 00 0C 06 31 32 33 34 35 36 04 30 31 32 33;
+80 21 00 00 03;
+80 21 01 00 10;
+// Wrong old PIN -> 63C2. Reverify 0123.
+80 11 00 00 0A 04 39 39 39 39 04 31 32 33 34;
+80 10 00 00 04 30 31 32 33;
+// Malformed new PIN field -> 6700, ciphertext stays C1.
+80 11 00 00 09 04 30 31 32 33 04 31 32 33;
+80 21 01 00 10;
+// CHANGE 0123 -> 00001234; read abc and capture C2.
+80 11 00 00 0E 04 30 31 32 33 08 30 30 30 30 31 32 33 34;
+80 21 00 00 03;
+80 21 01 00 10;
+// Use explicit VERIFY to exercise the eight-byte PIN.
+80 10 00 00 08 30 30 30 30 31 32 33 34;
+// Admin lock with valid PUK; ciphertext stays C2.
+80 12 01 00 08 38 38 38 38 38 38 38 38;
+80 21 00 00 03;
+80 21 01 00 10;
+// Wrong PUK -> 63C4 (4 of 5 tries left). Right PUK -> 9000. Plaintext still requires VERIFY.
+80 12 00 00 08 39 39 39 39 39 39 39 39;
+80 12 00 00 08 38 38 38 38 38 38 38 38;
+80 21 00 00 03;
+80 10 00 00 06 31 32 33 34 35 36;
+80 21 00 00 03;
+80 21 01 00 10;
+// Wrong PIN three times -> 63C2, 63C1, 6983.
+80 10 00 00 04 39 39 39 39;
+80 10 00 00 04 39 39 39 39;
+80 10 00 00 04 39 39 39 39;
+// Restore from retry lock; VERIFY and GET must work again.
+80 12 00 00 08 38 38 38 38 38 38 38 38;
+80 10 00 00 06 31 32 33 34 35 36;
+80 21 00 00 03;

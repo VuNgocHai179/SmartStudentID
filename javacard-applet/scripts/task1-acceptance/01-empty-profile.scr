@@ -1,0 +1,37 @@
+// Fresh instance with default PIN and no profile.
+
+// 03 00 9000.
+00 A4 04 00 0A A0 00 00 00 62 03 01 0C 06 01 00;
+
+// 9000.
+80 10 00 00 06 31 32 33 34 35 36;
+
+// 6A83 for plaintext and raw when no profile.
+80 21 00 00 00;
+
+// 6A83 for ciphertext when no profile.
+80 21 01 00 00;
+
+// 6700. Trailing byte after the new PIN; PIN must stay 123456.
+80 11 00 00 0D 06 31 32 33 34 35 36 04 30 31 32 33 FF;
+
+// 9000. Change PIN without a profile.
+80 11 00 00 0C 06 31 32 33 34 35 36 04 30 31 32 33;
+
+// 6A83.
+80 21 01 00 00;
+
+// 6A83.
+80 21 00 00 00;
+
+// 63C2. Old PIN must fail.
+80 10 00 00 06 31 32 33 34 35 36;
+
+// 9000. New PIN.
+80 10 00 00 04 30 31 32 33;
+
+// 9000. First profile after changing PIN.
+80 20 00 00 03 61 62 63;
+
+// 61 62 63 9000.
+80 21 00 00 03;
