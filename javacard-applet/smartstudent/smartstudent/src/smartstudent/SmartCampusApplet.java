@@ -82,7 +82,7 @@ public class SmartCampusApplet extends Applet {
                 profileStore.handleSetStudentInfo(apdu, pinCryptoManager, transientBuffer);
                 break;
             case ApduConstants.INS_GET_STUDENT_INFO:
-                profileStore.handleGetStudentInfo(apdu, pinCryptoManager);
+                profileStore.handleGetStudentInfo(apdu, pinCryptoManager, transientBuffer);
                 break;
             case ApduConstants.INS_UPLOAD_AVATAR_CHUNK:
                 pinCryptoManager.requirePinOrAdminSession();
