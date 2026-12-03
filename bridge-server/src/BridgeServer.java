@@ -111,6 +111,9 @@ public class BridgeServer {
         virtualCard.reloadAvatarFromDatabase();
         virtualCard.reloadWalletBalanceFromDatabase();
         virtualCard.reloadBorrowedBooksFromDatabase();
+        virtualCard.reloadAcademicStatusFromDatabase();
+        virtualCard.applyLockState(DatabaseManager.isCardLocked(virtualCard.activeCardId)
+                || "EXPIRED".equalsIgnoreCase(DatabaseManager.getCardStatus(virtualCard.activeCardId)));
         syncVirtualCardPublicKeyToDb(false);
         syncVirtualWalletPublicKeyToDb(false);
 
@@ -1800,10 +1803,10 @@ public class BridgeServer {
             String dob = p.length > 2 ? p[2] : "";
             String cls = p.length > 3 ? p[3] : "";
             String dept = p.length > 4 ? p[4] : "";
-            DatabaseManager.upsertCard(sid, name, dob, cls, dept, "",
+            DatabaseManager.syncMountedCard(sid, name, dob, cls, dept,
                     virtualCard.adminLocked || virtualCard.pinTriesRemaining == 0,
                     virtualCard.trainingScore, virtualCard.attendanceCount,
-                    "", "", bytesToHex(virtualCard.encryptedInfo));
+                    bytesToHex(virtualCard.encryptedInfo));
             virtualCard.persistAvatarIfNeeded();
             syncVirtualCardPublicKeyToDb(false);
             syncVirtualWalletPublicKeyToDb(false);
