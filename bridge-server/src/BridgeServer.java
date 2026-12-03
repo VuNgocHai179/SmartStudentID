@@ -3789,6 +3789,7 @@ public class BridgeServer {
                 }
                 case 0x13: {
                     if (p1 == 0x00) {
+                        if (!walletPinValidated || walletAdminLocked) return swOnly(0x6982);
                         KeyPairGenerator kpg = KeyPairGenerator.getInstance("RSA");
                         kpg.initialize(1024);
                         walletRsaKeyPair = kpg.generateKeyPair();
@@ -3941,6 +3942,7 @@ public class BridgeServer {
                     }
                     case 0x13: {
                         if (p1 == 0x00) {
+                            if (adminLocked || (!pinValidated && !adminSessionValidated)) return swOnly(0x6982);
                             KeyPairGenerator kpg = KeyPairGenerator.getInstance("RSA");
                             kpg.initialize(1024);
                             rsaKeyPair = kpg.generateKeyPair();
@@ -3958,6 +3960,8 @@ public class BridgeServer {
                         return withSw(extractRsaModulusBytes(pub), 0x9000);
                     }
                     case 0x14: {
+                        if (cdata.length < 16) return swOnly(0x6700);
+                        if (cdata.length > 16 && (!pinValidated || adminLocked)) return swOnly(0x6982);
                         Signature sig = Signature.getInstance("SHA1withRSA");
                         sig.initSign(rsaKeyPair.getPrivate());
                         sig.update(cdata);

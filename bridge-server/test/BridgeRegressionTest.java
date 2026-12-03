@@ -25,6 +25,8 @@ public class BridgeRegressionTest {
 
     private static final String SID = "TEST01";
     private static final String INFO = "TEST01|Test Student|01/01/2003|CT7C|CNTT";
+    private static final String SELECT_CAMPUS = "00A404000AA00000006203010C060100";
+    private static final String SELECT_WALLET = "00A404000AA00000006203010C070100";
     private static final byte[] CHALLENGE = "login-challenge".getBytes(StandardCharsets.UTF_8);
 
     private static int passed;
@@ -133,6 +135,30 @@ public class BridgeRegressionTest {
             record("DEBIT", 50000, 550000, 1500);
             assertEquals("550000", balance());
         });
+        check("INS 14 without a PIN signs only a 16-byte login challenge", () -> {
+            newCard("123456", true, false);
+            mount(SID, INFO);
+            assertSw("9000", apdu(SELECT_CAMPUS));
+            assertSw("9000", apdu("8014000010" + zeros(16)));
+            assertSw("6700", apdu("801400000A" + zeros(10)));
+            assertSw("6982", apdu("8014000011" + zeros(17)));
+            assertSw("9000", apdu("8010000006313233343536"));
+            assertSw("6700", apdu("801400000F" + zeros(15)));
+            assertSw("9000", apdu("8014000011" + zeros(17)));
+        });
+        check("INS 13 replaces a key only after the PIN of that applet", () -> {
+            newCard("123456", true, false);
+            mount(SID, INFO);
+            for (String select : new String[]{SELECT_CAMPUS, SELECT_WALLET}) {
+                assertSw("9000", apdu(select));
+                String key = apdu("8013010000");
+                assertSw("6982", apdu("8013000000"));
+                assertEquals(key, apdu("8013010000"));
+                assertSw("9000", apdu("8010000006313233343536"));
+                assertSw("9000", apdu("8013000000"));
+                assertTrue("new key", !key.equals(apdu("8013010000")));
+            }
+        });
 
         System.out.println("total=" + (passed + failed) + " passed=" + passed + " failed=" + failed);
         System.exit(failed == 0 ? 0 : 1);
@@ -216,6 +242,10 @@ public class BridgeRegressionTest {
             out[i] = (byte) Integer.parseInt(hexText.substring(2 * i, 2 * i + 2), 16);
         }
         return out;
+    }
+
+    private static String zeros(int count) {
+        return hex(new byte[count]);
     }
 
     private static void walletCard(int balance) throws Exception {

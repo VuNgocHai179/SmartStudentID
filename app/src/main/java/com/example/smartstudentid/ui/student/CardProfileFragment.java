@@ -614,6 +614,17 @@ public class CardProfileFragment extends Fragment {
                     (byte) 0x00,
                     payload
             );
+            if (sigResp.getSw() == ApduCommands.SW_SECURITY_STATUS_NOT_SATISFIED) {
+                // Another screen selected the applet again, which cleared the verified PIN.
+                ApduClient.getInstance().selectCampusAppletWithPin(pinSessionManager.getTransientVerifiedPin());
+                sigResp = ApduClient.getInstance().sendApdu(
+                        ApduCommands.CLA_SMART_STUDENT,
+                        ApduCommands.INS_SIGN_CHALLENGE,
+                        (byte) 0x00,
+                        (byte) 0x00,
+                        payload
+                );
+            }
             byte[] sigBytes = sigResp.getData();
             if (!sigResp.isSuccess() || sigBytes == null || sigBytes.length != 128) {
                 return new IdentityQrRenderResult(null,

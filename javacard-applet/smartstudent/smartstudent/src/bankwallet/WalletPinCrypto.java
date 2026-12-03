@@ -166,6 +166,7 @@ class WalletPinCrypto {
         byte p1 = buffer[ISO7816.OFFSET_P1];
 
         if (p1 == WalletConstants.P1_RSA_GEN_AND_GET_MOD) {
+            requirePinValidated();
             rsaKeyPair.genKeyPair();
             rsaPrivateKey = (RSAPrivateKey) rsaKeyPair.getPrivate();
             rsaPublicKey = (RSAPublicKey) rsaKeyPair.getPublic();

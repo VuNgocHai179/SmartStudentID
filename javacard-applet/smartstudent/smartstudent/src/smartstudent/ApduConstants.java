@@ -70,6 +70,7 @@ final class ApduConstants {
     static final short SHA1_DIGEST_SIZE = (short) 20;
     static final short PIN_SALT_SIZE = (short) 16;
     static final short RSA_1024_BLOCK_SIZE = (short) 128;
+    static final short LOGIN_CHALLENGE_SIZE = (short) 16;
 
     // EEPROM & transient RAM buffer sizing
     static final short MAX_INFO_SIZE = (short) 256;
