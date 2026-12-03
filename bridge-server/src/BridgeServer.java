@@ -20,6 +20,7 @@ import java.security.SecureRandom;
 import java.security.Signature;
 import java.security.interfaces.RSAPublicKey;
 import java.security.spec.RSAPublicKeySpec;
+import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Base64;
@@ -28,6 +29,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.atomic.AtomicLong;
 import javax.crypto.Cipher;
 import javax.crypto.Mac;
 import javax.crypto.spec.SecretKeySpec;
@@ -77,6 +79,38 @@ public class BridgeServer {
     private static final ConcurrentHashMap<String, Long> consumedPinChangeProofs = new ConcurrentHashMap<>();
     private static final ConcurrentHashMap<String, AuthChallenge> pendingAuthChallenges = new ConcurrentHashMap<>();
     private static final SecureRandom SECURE_RANDOM = new SecureRandom();
+    private static final int MAX_APDU_TRACE = 200;
+    private static final ArrayDeque<ApduTraceEntry> apduTraceLog = new ArrayDeque<>();
+    private static final AtomicLong apduTraceSeq = new AtomicLong(0L);
+
+    static class ApduTraceEntry {
+        final long seq;
+        final long tsMs;
+        final String source;
+        final String reader;
+        final String label;
+        final String category;
+        final String cmdHex;
+        final String respDataHex;
+        final int respDataLen;
+        final String swHex;
+        final long timeMs;
+
+        ApduTraceEntry(long seq, long tsMs, String source, String reader, String label, String category,
+                       String cmdHex, String respDataHex, int respDataLen, String swHex, long timeMs) {
+            this.seq = seq;
+            this.tsMs = tsMs;
+            this.source = source;
+            this.reader = reader;
+            this.label = label;
+            this.category = category;
+            this.cmdHex = cmdHex;
+            this.respDataHex = respDataHex;
+            this.respDataLen = respDataLen;
+            this.swHex = swHex;
+            this.timeMs = timeMs;
+        }
+    }
 
     static class AuthChallenge {
         final String studentId;
@@ -209,6 +243,10 @@ public class BridgeServer {
         // 3. Endpoint for transmitting raw APDU commands (Hex request -> Hex response)
         server.createContext("/api/apdu", exchange -> {
             if (handleCorsAndPreflight(exchange)) return;
+            if (!"/api/apdu".equals(exchange.getRequestURI().getPath())) {
+                sendJson(exchange, 404, "{\"error\":\"Endpoint not found\"}");
+                return;
+            }
             if (!"POST".equalsIgnoreCase(exchange.getRequestMethod())) {
                 sendJson(exchange, 405, "{\"error\":\"Method Not Allowed\"}");
                 return;
@@ -228,6 +266,7 @@ public class BridgeServer {
                 dataBytes = Arrays.copyOf(fullResp, fullResp.length - 2);
             }
 
+            recordApduTrace("PHONE", cmdBytes, dataBytes, sw, elapsedMs);
             String respJson = String.format(
                     "{\"command\":\"%s\",\"data\":\"%s\",\"sw\":\"%04X\",\"timeMs\":%d,\"reader\":\"%s\"}",
                     bytesToHex(cmdBytes), bytesToHex(dataBytes), sw, elapsedMs, escapeJson(activeReaderName)
@@ -235,6 +274,57 @@ public class BridgeServer {
             System.out.printf("[APDU] >> %s | << Data(%dB) SW=%04X (%dms)%n",
                     bytesToHex(cmdBytes), dataBytes.length, sw, elapsedMs);
             sendJson(exchange, 200, respJson);
+        });
+
+        // 3a. Live APDU Monitor stream & clear endpoints for PC Web Console
+        server.createContext("/api/apdu/logs", exchange -> {
+            if (handleCorsAndPreflight(exchange)) return;
+            if (!"/api/apdu/logs".equals(exchange.getRequestURI().getPath())) {
+                sendJson(exchange, 404, "{\"error\":\"Endpoint not found\"}");
+                return;
+            }
+            AdminSession staff = requireRoles(exchange, "SUPER_ADMIN", "CARD_ADMIN", "LECTURER", "LIBRARIAN");
+            if (staff == null) return;
+            if (!"GET".equalsIgnoreCase(exchange.getRequestMethod())) {
+                sendJson(exchange, 405, "{\"error\":\"Method Not Allowed\"}");
+                return;
+            }
+            long sinceSeq = parseLongSafe(getQueryParam(exchange.getRequestURI().getQuery(), "since"), 0L);
+            sendJson(exchange, 200, getApduTraceJsonSince(sinceSeq));
+        });
+
+        server.createContext("/api/apdu/logs/clear", exchange -> {
+            if (handleCorsAndPreflight(exchange)) return;
+            if (!"/api/apdu/logs/clear".equals(exchange.getRequestURI().getPath())) {
+                sendJson(exchange, 404, "{\"error\":\"Endpoint not found\"}");
+                return;
+            }
+            AdminSession staff = requireRoles(exchange, "SUPER_ADMIN", "CARD_ADMIN", "LECTURER", "LIBRARIAN");
+            if (staff == null) return;
+            if (!"POST".equalsIgnoreCase(exchange.getRequestMethod())) {
+                sendJson(exchange, 405, "{\"error\":\"Method Not Allowed\"}");
+                return;
+            }
+            clearApduTrace();
+            sendJson(exchange, 200, "{\"cleared\":true}");
+        });
+
+        // 3b. Quick chip inspection from PC Web Console (80 21 01 raw AES, 80 13 01/02 RSA public key)
+        server.createContext("/api/apdu/inspect", exchange -> {
+            if (handleCorsAndPreflight(exchange)) return;
+            if (!"/api/apdu/inspect".equals(exchange.getRequestURI().getPath())) {
+                sendJson(exchange, 404, "{\"error\":\"Endpoint not found\"}");
+                return;
+            }
+            AdminSession staff = requireRoles(exchange, "SUPER_ADMIN", "CARD_ADMIN", "LECTURER", "LIBRARIAN");
+            if (staff == null) return;
+            if (!"POST".equalsIgnoreCase(exchange.getRequestMethod())) {
+                sendJson(exchange, 405, "{\"error\":\"Method Not Allowed\"}");
+                return;
+            }
+            String body = readBody(exchange);
+            String action = extractJsonString(body, "action").trim().toUpperCase(Locale.ROOT);
+            sendJson(exchange, 200, inspectCardForMonitor(action));
         });
 
         // 4. Endpoint for retrieving or upserting Student Cards in SQLite (`cards` table)
@@ -2157,6 +2247,19 @@ public class BridgeServer {
                 + ".auth-field{width:100%;padding:11px 13px;border-radius:10px;border:1px solid #cbd5e1;font-size:14px;font-family:inherit;margin-top:6px;}"
                 + ".auth-err{margin-top:12px;padding:10px 12px;border-radius:10px;background:#fef2f2;border:1px solid #fecaca;color:#b91c1c;font-size:12.5px;font-weight:600;display:none;}"
                 + ".auth-hint{margin-top:14px;padding:10px 12px;border-radius:10px;background:#f8fafc;border:1px solid #e2e8f0;color:#475569;font-size:11.5px;line-height:1.5;}"
+                + ".inspect-bar{display:flex;flex-wrap:wrap;gap:10px;align-items:center;background:#f8fafc;border:1px solid #e2e8f0;border-radius:14px;padding:12px;margin-bottom:12px;}"
+                + ".inspect-res{background:#0f172a;color:#e2e8f0;border-radius:12px;padding:13px 15px;font-family:Consolas,monospace;font-size:12px;line-height:1.55;margin-bottom:14px;display:none;word-break:break-all;}"
+                + ".apdu-toolbar{display:flex;flex-wrap:wrap;gap:10px;align-items:center;justify-content:space-between;margin-bottom:10px;}"
+                + ".apdu-stream{background:#0b1120;color:#e2e8f0;border-radius:14px;padding:12px;height:440px;overflow-y:auto;font-family:Consolas,monospace;font-size:12.5px;line-height:1.5;border:1px solid #1e293b;}"
+                + ".apdu-row{padding:10px 12px;border-radius:10px;background:#111c33;border:1px solid #1e293b;margin-bottom:8px;}"
+                + ".apdu-row-head{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;margin-bottom:5px;}"
+                + ".apdu-tag{font-size:11px;font-weight:700;padding:2px 8px;border-radius:999px;background:#1e293b;color:#93c5fd;}"
+                + ".apdu-src-phone{background:#1e3a8a;color:#bfdbfe;}"
+                + ".apdu-src-pc{background:#312e81;color:#ddd6fe;}"
+                + ".apdu-sw-ok{background:#065f46;color:#a7f3d0;}"
+                + ".apdu-sw-warn{background:#92400e;color:#fde68a;}"
+                + ".apdu-sw-err{background:#881337;color:#fecdd3;}"
+                + ".apdu-hex{color:#cbd5e1;word-break:break-all;font-size:12px;}"
                 + "</style></head><body>"
                 + "<header class='topbar'><div class='topbar-inner'>"
                 + "  <div class='brand'>"
@@ -2191,6 +2294,7 @@ public class BridgeServer {
                 + "  <button id='tab-btn-kiosk' class='tab-btn' onclick=\"switchTab('kiosk')\">📚 Quầy Thư viện <span id='tabBadgeKiosk' class='tab-badge'>0/5</span></button>"
                 + "  <button id='tab-btn-attendance' class='tab-btn' onclick=\"switchTab('attendance')\">🎓 Điểm danh QR <span id='tabBadgeAtt' class='tab-badge' style='display:none;'>Đang mở</span></button>"
                 + "  <button id='tab-btn-database' class='tab-btn' onclick=\"switchTab('database')\">🗄️ Cơ sở dữ liệu <span id='tabBadgeDb' class='tab-badge'>0</span></button>"
+                + "  <button id='tab-btn-monitor' class='tab-btn' onclick=\"switchTab('monitor')\">📡 Live APDU Monitor <span id='tabBadgeApdu' class='tab-badge green'>0</span></button>"
                 + "</nav></div>"
                 + "<main class='main-wrap'>"
                 // TAB 2: LIBRARY KIOSK
@@ -2283,6 +2387,41 @@ public class BridgeServer {
                 + "    <tbody id='cardsTableBody'></tbody></table></div>"
                 + "  </div>"
                 + "</section>"
+                // TAB 5: LIVE APDU MONITOR
+                + "<section id='tab-monitor' class='tab-panel'>"
+                + "  <div class='panel-card'>"
+                + "    <div class='panel-head'>"
+                + "      <div><h2 class='panel-title'>Live APDU Monitor &amp; Soi Dữ Liệu Chip Trực Tiếp</h2><div id='apduMonitorMeta' class='panel-sub'>Nhận trực tiếp mọi gói lệnh APDU từ điện thoại qua /api/apdu theo thời gian thực</div></div>"
+                + "      <div style='display:flex;gap:8px;flex-wrap:wrap;'>"
+                + "        <button id='btnToggleApduPause' class='btn-soft' onclick='toggleApduPause()'>⏸ Tạm dừng</button>"
+                + "        <button class='btn-danger' onclick='clearApduMonitor()'>Xóa log</button>"
+                + "      </div>"
+                + "    </div>"
+                + "    <div class='inspect-bar'>"
+                + "      <span style='font-size:12.5px;font-weight:800;color:#0f172a;'>Kiểm chứng nhanh trên Chip:</span>"
+                + "      <button class='btn-primary' onclick=\"inspectChip('AES_RAW')\">🔒 Đọc bản mã AES thô (80 21 01)</button>"
+                + "      <button class='btn-soft' onclick=\"inspectChip('RSA_CAMPUS')\">🔑 Đọc Public Key RSA Campus (80 13 01/02)</button>"
+                + "      <button class='btn-soft' onclick=\"inspectChip('RSA_WALLET')\">💳 Đọc Public Key RSA Ví (80 13 01/02)</button>"
+                + "    </div>"
+                + "    <div id='inspectResultBox' class='inspect-res'></div>"
+                + "    <div class='apdu-toolbar'>"
+                + "      <div style='display:flex;gap:8px;align-items:center;flex-wrap:wrap;'>"
+                + "        <label style='font-size:12.5px;font-weight:700;color:#475569;'>Lọc nhóm lệnh:</label>"
+                + "        <select id='apduFilterSelect' class='kiosk-select' style='min-width:170px;flex:none;' onchange='renderApduEntries()'>"
+                + "          <option value='ALL'>Tất cả gói APDU</option>"
+                + "          <option value='PIN'>PIN &amp; PUK (0x10-0x12)</option>"
+                + "          <option value='DATA'>Hồ sơ AES &amp; Ảnh (0x20-0x23)</option>"
+                + "          <option value='RSA'>RSA-1024 (0x13-0x15)</option>"
+                + "          <option value='WALLET'>Ví điện tử (0x40-0x42)</option>"
+                + "          <option value='CAMPUS'>Điểm danh &amp; Thư viện (0x30-0x33)</option>"
+                + "          <option value='SELECT'>SELECT Applet (00 A4)</option>"
+                + "        </select>"
+                + "      </div>"
+                + "      <span id='apduCountInfo' style='font-size:12px;color:#64748b;font-weight:700;'>0 gói APDU</span>"
+                + "    </div>"
+                + "    <div id='apduStreamBox' class='apdu-stream'><div style='color:#94a3b8;'>Đang chờ lệnh APDU từ điện thoại hoặc nút kiểm chứng nhanh...</div></div>"
+                + "  </div>"
+                + "</section>"
                 + "</main>"
                 + "<div id='fsProjectorModal' class='fs-modal'>"
                 + "  <div id='fsCourseTitle' style='font-size:28px;font-weight:800;color:#0f172a;'></div>"
@@ -2296,6 +2435,7 @@ public class BridgeServer {
                 + "<script>"
                 + "let activeSession=null; let lastRenderedSlot=-1; let lastRenderedSid=-1; let serverClockOffsetSec=0; let cachedCards=[];"
                 + "let staffToken=''; let staffProfile=null;"
+                + "let apduEntries=[]; let lastApduSeq=0; let apduPaused=false; let lastAesCipherHex='';"
                 + "try{staffToken=sessionStorage.getItem('smartid_staff_token')||'';}catch(e){}"
                 + "function escHtml(s){return String(s??'').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/\"/g,'&quot;').replace(/'/g,'&#39;');}"
                 + "function clearStaffUiState(){"
@@ -2306,12 +2446,16 @@ public class BridgeServer {
                 + "  const b=document.getElementById('topActiveCardBadge'); if(b){b.className='top-pill';b.textContent='Chưa đăng nhập';}"
                 + "  const l1=document.getElementById('logBox'); if(l1)l1.textContent='Sẵn sàng nạp thẻ...';"
                 + "  const l2=document.getElementById('kioskApduLog'); if(l2)l2.textContent='Sẵn sàng quẹt thẻ tại Quầy Thư viện.';"
+                + "  apduEntries=[]; lastApduSeq=0; lastAesCipherHex='';"
+                + "  const ab=document.getElementById('apduStreamBox'); if(ab)ab.innerHTML='<div style=\"color:#94a3b8;\">Đang chờ lệnh APDU từ điện thoại...</div>';"
+                + "  const ir=document.getElementById('inspectResultBox'); if(ir){ir.style.display='none';ir.textContent='';}"
+                + "  const tb=document.getElementById('tabBadgeApdu'); if(tb)tb.textContent='0';"
                 + "}"
                 + "function getAllowedTabs(role){"
-                + "  if(role==='LECTURER') return ['cards','attendance'];"
-                + "  if(role==='LIBRARIAN') return ['cards','kiosk'];"
-                + "  if(role==='SUPER_ADMIN'||role==='CARD_ADMIN') return ['cards','kiosk','attendance','database'];"
-                + "  return ['cards'];"
+                + "  if(role==='LECTURER') return ['cards','attendance','monitor'];"
+                + "  if(role==='LIBRARIAN') return ['cards','kiosk','monitor'];"
+                + "  if(role==='SUPER_ADMIN'||role==='CARD_ADMIN') return ['cards','kiosk','attendance','database','monitor'];"
+                + "  return ['cards','monitor'];"
                 + "}"
                 + "function applyStaffUi(){"
                 + "  const modal=document.getElementById('staffLoginModal');"
@@ -2326,7 +2470,7 @@ public class BridgeServer {
                 + "  pill.style.display='inline-flex'; pill.textContent=staffProfile.fullName+' ('+staffProfile.role+')';"
                 + "  btnOut.style.display='inline-block';"
                 + "  const allowed=getAllowedTabs(staffProfile.role);"
-                + "  ['cards','kiosk','attendance','database'].forEach(t=>{"
+                + "  ['cards','kiosk','attendance','database','monitor'].forEach(t=>{"
                 + "    const b=document.getElementById('tab-btn-'+t);"
                 + "    if(b) b.style.display=allowed.includes(t)?'inline-flex':'none';"
                 + "  });"
@@ -2375,7 +2519,7 @@ public class BridgeServer {
                 + "  applyStaffUi();"
                 + "}"
                 + "function switchTab(name){"
-                + "  const valid=['cards','kiosk','attendance','database'];"
+                + "  const valid=['cards','kiosk','attendance','database','monitor'];"
                 + "  const allowed=staffProfile?getAllowedTabs(staffProfile.role):['cards'];"
                 + "  const target=(valid.includes(name)&&allowed.includes(name))?name:allowed[0];"
                 + "  valid.forEach(t=>{"
@@ -2662,7 +2806,94 @@ public class BridgeServer {
                 + "  reader.readAsText(input.files[0],'UTF-8');"
                 + "}"
                 + "function loadInitialStaffData(){"
-                + "  loadCourses(); refreshSessions(); refreshDb(); refreshLibraryKiosk();"
+                + "  loadCourses(); refreshSessions(); refreshDb(); refreshLibraryKiosk(); pollApduMonitor();"
+                + "}"
+                + "function swBadgeClass(sw){"
+                + "  if(sw==='9000') return 'apdu-sw-ok';"
+                + "  if(sw&&sw.startsWith('63')) return 'apdu-sw-warn';"
+                + "  return 'apdu-sw-err';"
+                + "}"
+                + "function renderApduEntries(){"
+                + "  const box=document.getElementById('apduStreamBox'); if(!box)return;"
+                + "  const filter=(document.getElementById('apduFilterSelect')?.value)||'ALL';"
+                + "  const list=filter==='ALL'?apduEntries:apduEntries.filter(e=>e.category===filter);"
+                + "  document.getElementById('apduCountInfo').textContent=`${list.length} / ${apduEntries.length} gói APDU`;"
+                + "  document.getElementById('tabBadgeApdu').textContent=String(apduEntries.length);"
+                + "  if(!list.length){box.innerHTML='<div style=\"color:#94a3b8;\">Chưa có gói APDU nào khớp bộ lọc. Hãy thao tác trên điện thoại hoặc bấm Kiểm chứng nhanh...</div>';return;}"
+                + "  const html=list.slice().reverse().map(e=>{"
+                + "    const t=new Date(e.tsMs).toLocaleTimeString('vi-VN',{hour12:false});"
+                + "    const srcCls=e.source==='PHONE'?'apdu-src-phone':'apdu-src-pc';"
+                + "    const respShow=e.respDataHex?(e.respDataHex+' ('+e.respDataLen+'B)'):'<empty>';"
+                + "    return `<div class='apdu-row'>"
+                + "      <div class='apdu-row-head'>"
+                + "        <div style='display:flex;gap:6px;align-items:center;flex-wrap:wrap;'>"
+                + "          <span style='color:#64748b;font-weight:700;'>#${e.seq}</span>"
+                + "          <span style='color:#94a3b8;'>${escHtml(t)}</span>"
+                + "          <span class='apdu-tag ${srcCls}'>${escHtml(e.source)}</span>"
+                + "          <span style='font-weight:700;color:#f8fafc;'>${escHtml(e.label)}</span>"
+                + "        </div>"
+                + "        <div style='display:flex;gap:6px;align-items:center;'>"
+                + "          <span class='apdu-tag ${swBadgeClass(e.sw)}'>SW=${escHtml(e.sw)}</span>"
+                + "          <span style='color:#94a3b8;font-size:11px;'>${e.timeMs} ms</span>"
+                + "        </div>"
+                + "      </div>"
+                + "      <div class='apdu-hex'><span style='color:#38bdf8;font-weight:700;'>&gt;&gt;</span> ${escHtml(e.cmdHex)}</div>"
+                + "      <div class='apdu-hex'><span style='color:#34d399;font-weight:700;'>&lt;&lt;</span> ${escHtml(respShow)}</div>"
+                + "    </div>`;"
+                + "  }).join('');"
+                + "  box.innerHTML=html;"
+                + "}"
+                + "async function pollApduMonitor(){"
+                + "  if(!staffToken||!staffProfile||apduPaused)return;"
+                + "  try{"
+                + "    const r=await authFetch('/api/apdu/logs?since='+lastApduSeq);"
+                + "    if(!r.ok)return;"
+                + "    const d=await r.json();"
+                + "    const meta=document.getElementById('apduMonitorMeta');"
+                + "    if(meta)meta.textContent=`Đầu đọc: ${d.reader||'-'} • Thẻ active: ${d.activeStudentId||'-'} • Đang theo dõi trực tiếp /api/apdu`;"
+                + "    if(Array.isArray(d.entries)&&d.entries.length>0){"
+                + "      d.entries.forEach(item=>{apduEntries.push(item);});"
+                + "      if(apduEntries.length>200) apduEntries=apduEntries.slice(apduEntries.length-200);"
+                + "      lastApduSeq=d.lastSeq||lastApduSeq;"
+                + "      renderApduEntries();"
+                + "    }"
+                + "  }catch(e){}"
+                + "}"
+                + "function toggleApduPause(){"
+                + "  apduPaused=!apduPaused;"
+                + "  const btn=document.getElementById('btnToggleApduPause');"
+                + "  if(btn) btn.textContent=apduPaused?'▶ Tiếp tục':'⏸ Tạm dừng';"
+                + "}"
+                + "async function clearApduMonitor(){"
+                + "  try{await authFetch('/api/apdu/logs/clear',{method:'POST'});}catch(e){}"
+                + "  apduEntries=[]; lastApduSeq=0; renderApduEntries();"
+                + "}"
+                + "async function inspectChip(action){"
+                + "  const box=document.getElementById('inspectResultBox');"
+                + "  box.style.display='block';"
+                + "  box.textContent='Đang gửi lệnh kiểm chứng trực tiếp xuống thẻ...';"
+                + "  try{"
+                + "    const r=await authFetch('/api/apdu/inspect',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({action})});"
+                + "    const d=await r.json();"
+                + "    if(action==='AES_RAW'){"
+                + "      if(d.ok){"
+                + "        let diff='';"
+                + "        if(lastAesCipherHex){diff=(lastAesCipherHex!==d.cipherHex)?'\\n[SO SÁNH] ✓ BẢN MÃ AES ĐÃ THAY ĐỔI HOÀN TOÀN SO VỚI LẦN ĐỌC TRƯỚC!':'\\n[SO SÁNH] Bản mã giống lần đọc trước (chưa đổi PIN/hồ sơ).';}"
+                + "        lastAesCipherHex=d.cipherHex;"
+                + "        box.innerHTML=`<span style='color:#34d399;font-weight:700;'>✓ Đọc bản mã AES-128 CBC từ EEPROM (80 21 01) thành công (SW=${escHtml(d.sw)} • ${d.cipherLen} byte)</span><br>Thẻ: <b>${escHtml(d.activeStudentId)}</b> • Đầu đọc: ${escHtml(d.reader)}<br>Ciphertext Hex: <span style='color:#fde68a;'>${escHtml(d.cipherHex)}</span>${diff?('<br><span style=\"color:#38bdf8;font-weight:700;\">'+escHtml(diff.trim())+'</span>'):''}`;"
+                + "      }else{"
+                + "        box.innerHTML=`<span style='color:#fda4af;font-weight:700;'>✗ Không đọc được bản mã AES (SW=${escHtml(d.sw)})</span>`;"
+                + "      }"
+                + "    }else if(action==='RSA_CAMPUS'||action==='RSA_WALLET'){"
+                + "      const title=action==='RSA_WALLET'?'BankWalletApplet (...07 01)':'SmartCampusApplet (...06 01)';"
+                + "      if(d.ok){"
+                + "        box.innerHTML=`<span style='color:#34d399;font-weight:700;'>✓ Public Key RSA-1024 — ${escHtml(title)} (SW=${escHtml(d.sw)})</span><br>Modulus N (${d.modulusLen}B): <span style='color:#fde68a;'>${escHtml(d.modulusHex)}</span><br>Exponent E: <span style='color:#38bdf8;'>${escHtml(d.exponentHex)}</span>`;"
+                + "      }else{"
+                + "        box.innerHTML=`<span style='color:#fda4af;font-weight:700;'>✗ Không đọc được Public Key RSA (${escHtml(title)}, SW=${escHtml(d.sw)})</span>`;"
+                + "      }"
+                + "    }"
+                + "    pollApduMonitor();"
+                + "  }catch(err){box.textContent='Lỗi kết nối BridgeServer: '+err;}"
                 + "}"
                 + "async function initWebConsole(){"
                 + "  if(staffToken){"
@@ -2680,6 +2911,7 @@ public class BridgeServer {
                 + "setInterval(refreshSessions, 2000);"
                 + "setInterval(refreshDb, 3000);"
                 + "setInterval(refreshLibraryKiosk, 3000);"
+                + "setInterval(pollApduMonitor, 700);"
                 + "</script></body></html>";
     }
 
@@ -2967,6 +3199,188 @@ public class BridgeServer {
         }
         return String.format("[%s] >> %s | << %s (SW=%04X)",
                 label, bytesToHex(cmd), dataHex.isEmpty() ? "<empty>" : dataHex, sw);
+    }
+
+    private static String bytesToHexSpaced(byte[] bytes) {
+        if (bytes == null || bytes.length == 0) return "";
+        StringBuilder sb = new StringBuilder(bytes.length * 3);
+        for (int i = 0; i < bytes.length; i++) {
+            if (i > 0) sb.append(' ');
+            sb.append(String.format("%02X", bytes[i] & 0xFF));
+        }
+        return sb.toString();
+    }
+
+    private static String[] describeApdu(byte[] cmdBytes) {
+        if (cmdBytes == null || cmdBytes.length < 4) {
+            return new String[]{"RAW APDU", "OTHER"};
+        }
+        int cla = cmdBytes[0] & 0xFF;
+        int ins = cmdBytes[1] & 0xFF;
+        int p1 = cmdBytes[2] & 0xFF;
+        if (cla == 0x00 && ins == 0xA4) {
+            String cmdHex = bytesToHex(cmdBytes);
+            if (cmdHex.contains(VirtualSmartCardEmulator.WALLET_AID_HEX)) {
+                return new String[]{"SELECT BankWalletApplet (...07 01)", "SELECT"};
+            }
+            if (cmdHex.contains(VirtualSmartCardEmulator.CAMPUS_AID_HEX)) {
+                return new String[]{"SELECT SmartCampusApplet (...06 01)", "SELECT"};
+            }
+            return new String[]{"SELECT Applet (0xA4)", "SELECT"};
+        }
+        switch (ins) {
+            case 0x10:
+                return new String[]{"VERIFY_PIN (0x10)", "PIN"};
+            case 0x11:
+                return new String[]{"CHANGE_PIN + Re-encrypt (0x11)", "PIN"};
+            case 0x12:
+                return new String[]{p1 == 1 ? "PUK_LOCK (0x12 P1=01)" : (p1 == 2 ? "PUK_ADMIN_SESSION (0x12 P1=02)" : "UNBLOCK_PIN_PUK (0x12 P1=00)"), "PIN"};
+            case 0x13:
+                return new String[]{p1 == 0 ? "GEN_RSA_KEYPAIR (0x13 P1=00)" : (p1 == 1 ? "GET_RSA_MODULUS (0x13 P1=01)" : "GET_RSA_EXPONENT (0x13 P1=02)"), "RSA"};
+            case 0x14:
+                return new String[]{"SIGN_CHALLENGE RSA-1024 (0x14)", "RSA"};
+            case 0x15:
+                return new String[]{"RSA_DECRYPT K_priv (0x15)", "RSA"};
+            case 0x20:
+                return new String[]{"SET_STUDENT_INFO AES-128 (0x20)", "DATA"};
+            case 0x21:
+                return new String[]{p1 == 1 ? "GET_RAW_AES_CIPHERTEXT (0x21 P1=01)" : "GET_DECRYPTED_PROFILE (0x21 P1=00)", "DATA"};
+            case 0x22:
+                return new String[]{"UPLOAD_AVATAR_CHUNK AES-CTR (0x22)", "DATA"};
+            case 0x23:
+                return new String[]{"DOWNLOAD_AVATAR_CHUNK AES-CTR (0x23)", "DATA"};
+            case 0x30:
+                return new String[]{"GET_ACADEMIC_LIBRARY_STATUS (0x30)", "CAMPUS"};
+            case 0x31:
+                return new String[]{p1 == 2 ? "BORROW_BOOK + RSA (0x31 P1=02)" : "ATTENDANCE_SIGN + RSA (0x31 P1=01)", "CAMPUS"};
+            case 0x32:
+                return new String[]{p1 == 1 ? "RETURN_BOOK + RSA (0x32 P1=01)" : "LAB_ACCESS + RSA (0x32 P1=02)", "CAMPUS"};
+            case 0x33:
+                return new String[]{"GET_ACTIVITY_LOG (0x33)", "CAMPUS"};
+            case 0x40:
+                return new String[]{"WALLET_CREDIT + RSA (0x40)", "WALLET"};
+            case 0x41:
+                return new String[]{"WALLET_DEBIT + RSA (0x41)", "WALLET"};
+            case 0x42:
+                return new String[]{"WALLET_GET_BALANCE (0x42)", "WALLET"};
+            default:
+                return new String[]{String.format("APDU INS=0x%02X P1=0x%02X", ins, p1), "OTHER"};
+        }
+    }
+
+    static synchronized void recordApduTrace(String source, byte[] cmdBytes, byte[] dataBytes, int sw, long elapsedMs) {
+        String[] meta = describeApdu(cmdBytes);
+        long seq = apduTraceSeq.incrementAndGet();
+        String dataHex = bytesToHexSpaced(dataBytes);
+        ApduTraceEntry entry = new ApduTraceEntry(
+                seq,
+                System.currentTimeMillis(),
+                source != null ? source : "BRIDGE",
+                activeReaderName,
+                meta[0],
+                meta[1],
+                bytesToHexSpaced(cmdBytes),
+                dataHex,
+                dataBytes != null ? dataBytes.length : 0,
+                String.format("%04X", sw & 0xFFFF),
+                elapsedMs
+        );
+        if (apduTraceLog.size() >= MAX_APDU_TRACE) {
+            apduTraceLog.removeFirst();
+        }
+        apduTraceLog.addLast(entry);
+    }
+
+    static synchronized void clearApduTrace() {
+        apduTraceLog.clear();
+    }
+
+    static synchronized String getApduTraceJsonSince(long sinceSeq) {
+        StringBuilder entries = new StringBuilder("[");
+        boolean first = true;
+        long maxSeq = sinceSeq;
+        for (ApduTraceEntry e : apduTraceLog) {
+            if (e.seq > maxSeq) maxSeq = e.seq;
+            if (e.seq <= sinceSeq) continue;
+            if (!first) entries.append(",");
+            first = false;
+            entries.append("{")
+                    .append("\"seq\":").append(e.seq).append(",")
+                    .append("\"tsMs\":").append(e.tsMs).append(",")
+                    .append("\"source\":\"").append(escapeJson(e.source)).append("\",")
+                    .append("\"reader\":\"").append(escapeJson(e.reader)).append("\",")
+                    .append("\"label\":\"").append(escapeJson(e.label)).append("\",")
+                    .append("\"category\":\"").append(escapeJson(e.category)).append("\",")
+                    .append("\"cmdHex\":\"").append(escapeJson(e.cmdHex)).append("\",")
+                    .append("\"respDataHex\":\"").append(escapeJson(e.respDataHex)).append("\",")
+                    .append("\"respDataLen\":").append(e.respDataLen).append(",")
+                    .append("\"sw\":\"").append(escapeJson(e.swHex)).append("\",")
+                    .append("\"timeMs\":").append(e.timeMs)
+                    .append("}");
+        }
+        entries.append("]");
+        return "{"
+                + "\"reader\":\"" + escapeJson(activeReaderName) + "\","
+                + "\"activeStudentId\":\"" + escapeJson(virtualCard.activeCardId) + "\","
+                + "\"lastSeq\":" + maxSeq + ","
+                + "\"total\":" + apduTraceLog.size() + ","
+                + "\"entries\":" + entries
+                + "}";
+    }
+
+    private static synchronized byte[] transmitAndTraceInspect(byte[] cmdBytes) {
+        long startNs = System.nanoTime();
+        byte[] fullResp = transmitApdu(cmdBytes);
+        long elapsedMs = (System.nanoTime() - startNs) / 1_000_000;
+        int sw = extractSw(fullResp);
+        byte[] dataBytes = (fullResp != null && fullResp.length >= 2)
+                ? Arrays.copyOf(fullResp, fullResp.length - 2)
+                : new byte[0];
+        recordApduTrace("PC_INSPECT", cmdBytes, dataBytes, sw, elapsedMs);
+        return fullResp;
+    }
+
+    private static synchronized String inspectCardForMonitor(String action) {
+        if ("AES_RAW".equals(action)) {
+            byte[] cmd = hexToBytes("8021010000");
+            byte[] resp = transmitAndTraceInspect(cmd);
+            int sw = extractSw(resp);
+            if (sw == 0x6D00 || sw == 0x6E00) {
+                transmitAndTraceInspect(hexToBytes("00A404000AA00000006203010C060100"));
+                resp = transmitAndTraceInspect(cmd);
+                sw = extractSw(resp);
+            }
+            byte[] data = (resp != null && resp.length >= 2) ? Arrays.copyOf(resp, resp.length - 2) : new byte[0];
+            return String.format(
+                    "{\"ok\":%s,\"action\":\"AES_RAW\",\"sw\":\"%04X\",\"cipherHex\":\"%s\",\"cipherLen\":%d,\"reader\":\"%s\",\"activeStudentId\":\"%s\"}",
+                    sw == 0x9000, sw, bytesToHex(data), data.length,
+                    escapeJson(activeReaderName), escapeJson(virtualCard.activeCardId));
+        }
+        if ("RSA_CAMPUS".equals(action) || "RSA_WALLET".equals(action)) {
+            boolean isWallet = "RSA_WALLET".equals(action);
+            if (isWallet) {
+                transmitAndTraceInspect(hexToBytes("00A404000AA00000006203010C070100"));
+            }
+            byte[] modCmd = hexToBytes("8013010000");
+            byte[] modResp = transmitAndTraceInspect(modCmd);
+            int modSw = extractSw(modResp);
+            if (!isWallet && (modSw == 0x6D00 || modSw == 0x6E00)) {
+                transmitAndTraceInspect(hexToBytes("00A404000AA00000006203010C060100"));
+                modResp = transmitAndTraceInspect(modCmd);
+                modSw = extractSw(modResp);
+            }
+            byte[] expResp = transmitAndTraceInspect(hexToBytes("8013020000"));
+            int expSw = extractSw(expResp);
+            byte[] modData = (modResp != null && modResp.length >= 2) ? Arrays.copyOf(modResp, modResp.length - 2) : new byte[0];
+            byte[] expData = (expResp != null && expResp.length >= 2) ? Arrays.copyOf(expResp, expResp.length - 2) : new byte[0];
+            boolean ok = modSw == 0x9000 && expSw == 0x9000;
+            return String.format(
+                    "{\"ok\":%s,\"action\":\"%s\",\"sw\":\"%04X\",\"modulusHex\":\"%s\",\"modulusLen\":%d,\"exponentHex\":\"%s\",\"reader\":\"%s\",\"activeStudentId\":\"%s\"}",
+                    ok, action, ok ? 0x9000 : (modSw != 0x9000 ? modSw : expSw),
+                    bytesToHex(modData), modData.length, bytesToHex(expData),
+                    escapeJson(activeReaderName), escapeJson(virtualCard.activeCardId));
+        }
+        return "{\"ok\":false,\"error\":\"UNKNOWN_ACTION\",\"message\":\"Hành động inspect không hợp lệ.\"}";
     }
 
     private static String buildKioskErrorJson(String action, DatabaseManager.BookRecord book,
