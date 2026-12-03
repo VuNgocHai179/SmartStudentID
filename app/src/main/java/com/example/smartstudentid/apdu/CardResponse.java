@@ -30,6 +30,11 @@ public class CardResponse {
         return sw == ApduCommands.SW_NO_ERROR;
     }
 
+    /** True when the card may or may not have run the command (no answer, or the bridge lost the reader). */
+    public boolean isResultUnknown() {
+        return sw == ApduCommands.SW_NO_RESPONSE || sw == ApduCommands.SW_UNKNOWN_ERROR;
+    }
+
     public boolean isCardLocked() {
         return sw == ApduCommands.SW_AUTHENTICATION_METHOD_BLOCKED;
     }

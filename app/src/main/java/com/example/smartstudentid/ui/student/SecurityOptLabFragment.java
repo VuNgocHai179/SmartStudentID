@@ -480,6 +480,9 @@ public class SecurityOptLabFragment extends Fragment {
 
             // 1. Select BankWalletApplet (AID ...07 01) and verify independent Wallet PIN (INS 0x10)
             client.selectWalletApplet();
+            if (client.isOfflineCardSession()) {
+                return WalletOpResult.failure("Không kết nối được với thẻ nên chưa có giao dịch nào. Vui lòng kiểm tra kết nối máy chủ.");
+            }
             CardResponse pinResp = client.sendApdu(
                     ApduCommands.CLA_SMART_STUDENT,
                     ApduCommands.INS_VERIFY_PIN,
@@ -532,6 +535,9 @@ public class SecurityOptLabFragment extends Fragment {
             }
             if (opResp.getSw() == ApduCommands.SW_FILE_FULL) {
                 return WalletOpResult.failure("Số dư ví vượt quá hạn mức tối đa 50.000.000 đ.");
+            }
+            if (opResp.isResultUnknown()) {
+                return WalletOpResult.failure("Mất kết nối khi đang giao dịch, chưa biết kết quả. Hãy kiểm tra số dư trước khi thử lại.");
             }
             if (!opResp.isSuccess()) {
                 return WalletOpResult.failure("Giao dịch không thành công, vui lòng thử lại.");

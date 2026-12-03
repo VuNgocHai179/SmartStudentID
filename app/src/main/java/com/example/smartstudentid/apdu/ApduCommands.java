@@ -79,6 +79,10 @@ public final class ApduCommands {
 
     // Status Words (SW1-SW2)
     public static final int SW_NO_ERROR = 0x9000;
+    /** Not a card status word: the command was sent but no answer came back, so it may or may not have run. */
+    public static final int SW_NO_RESPONSE = 0x0000;
+    public static final int SW_UNKNOWN_ERROR = 0x6F00;
+    public static final int SW_FUNCTION_NOT_SUPPORTED = 0x6A81;
     public static final int SW_SECURITY_STATUS_NOT_SATISFIED = 0x6982;
     public static final int SW_AUTHENTICATION_METHOD_BLOCKED = 0x6983; // Card blocked after 3 failed PIN attempts
     public static final int SW_CONDITIONS_NOT_SATISFIED = 0x6985; // Insufficient wallet balance
