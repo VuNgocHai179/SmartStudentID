@@ -1,0 +1,94 @@
+// Fresh disposable instance. This script generates RSA keys and modifies demo records.
+
+// 03 00 9000.
+00 A4 04 00 0A A0 00 00 00 62 03 01 0C 06 01 00;
+
+// 6982 before PIN.
+80 30 00 00 00;
+
+// 9000.
+80 10 00 00 06 31 32 33 34 35 36;
+
+// 128-byte newly generated RSA modulus then 9000. Save as N.
+80 13 00 00 00;
+
+// 128 bytes identical to N then 9000.
+80 13 01 00 00;
+
+// 3-byte baseline exponent 01 00 01 then 9000. Record as E.
+80 13 02 00 00;
+
+// 128-byte RSA signature then 9000. Verify over 01..10 with N/E.
+80 14 00 00 10 01 02 03 04 05 06 07 08 09 0A 0B 0C 0D 0E 0F 10 00;
+
+// 9000. Upload first opaque avatar chunk at offset 0.
+80 22 00 00 04 52 49 46 46;
+
+// 9000. Upload second chunk at offset 4.
+80 22 00 04 03 41 42 43;
+
+// 52 49 46 46 41 42 43 9000.
+80 23 00 00 07;
+
+// 41 42 43 9000.
+80 23 00 04 03;
+
+// 9000 with empty response at end.
+80 23 00 07 00;
+
+// 00 55 00 00 01 00 9000.
+80 30 00 00 00;
+
+// 128-byte signature then 9000. Attendance item 0101.
+80 31 01 00 06 01 01 67 21 00 00 00;
+
+// 128-byte signature then 9000. Borrow book 0205.
+80 31 02 00 06 02 05 67 21 00 10 00;
+
+// 00 56 00 01 01 01 02 05 9000.
+80 30 00 00 00;
+
+// 128-byte signature then 9000. Return book 0205.
+80 32 01 00 06 02 05 67 21 00 20 00;
+
+// 128-byte signature then 9000. Lab item 0301.
+80 32 02 00 06 03 01 67 21 00 30 00;
+
+// 00 56 00 01 01 00 9000.
+80 30 00 00 00;
+
+// 29 bytes then 9000; exact 4-entry campus log listed in README.
+80 33 00 00 00;
+
+// 6D00. Wallet instructions now belong to BankWalletApplet.
+80 42 00 00 04;
+
+// 03 01 9000. Select BankWalletApplet (01 = not admin-locked); it has its own PIN and RSA key.
+00 A4 04 00 0A A0 00 00 00 62 03 01 0C 07 01 00;
+
+// 9000. Wallet PIN.
+80 10 00 00 06 31 32 33 34 35 36;
+
+// 128-byte wallet RSA modulus then 9000. Save as W.
+80 13 01 00 00;
+
+// 6985. Debit above available balance.
+80 41 00 00 08 00 07 A1 21 67 21 00 35 00;
+
+// 00 07 A1 20 9000. Check rejected debit had no effect.
+80 42 00 00 04;
+
+// 128-byte signature then 9000. Credit 1000; balance 501000.
+80 40 00 00 08 00 00 03 E8 67 21 00 40 00;
+
+// 00 07 A5 08 9000.
+80 42 00 00 04;
+
+// 128-byte signature then 9000. Debit 400; balance 500600.
+80 41 00 00 08 00 00 01 90 67 21 00 50 00;
+
+// 00 07 A3 78 9000.
+80 42 00 00 04;
+
+// 15 bytes then 9000; exact 2-entry wallet log listed in README.
+80 33 00 00 00;
