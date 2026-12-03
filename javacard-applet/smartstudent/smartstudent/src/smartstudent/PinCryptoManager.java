@@ -36,6 +36,8 @@ class PinCryptoManager {
     private final byte[] keyHashBuffer;
     private final AESKey aesKey;
     private final Cipher aesCipher;
+    private final byte[] wrappedAvatarKey;
+    private final byte[] avatarKeyScratch;
 
     private final KeyPair rsaKeyPair;
     private RSAPrivateKey rsaPrivateKey;
@@ -56,8 +58,8 @@ class PinCryptoManager {
 
         // Per-card random salt: equal PINs on different cards yield different AES keys
         pinSalt = new byte[ApduConstants.PIN_SALT_SIZE];
-        RandomData.getInstance(RandomData.ALG_SECURE_RANDOM)
-                .generateData(pinSalt, (short) 0, ApduConstants.PIN_SALT_SIZE);
+        RandomData rng = RandomData.getInstance(RandomData.ALG_SECURE_RANDOM);
+        rng.generateData(pinSalt, (short) 0, ApduConstants.PIN_SALT_SIZE);
 
         pinDigest = MessageDigest.getInstance(MessageDigest.ALG_SHA, false);
         pinHash = new byte[ApduConstants.SHA1_DIGEST_SIZE];
@@ -72,6 +74,13 @@ class PinCryptoManager {
         derivePinHashToScratch(defaultPin, (short) 0, (short) defaultPin.length);
         Util.arrayCopyNonAtomic(keyHashBuffer, (short) 0, pinHash, (short) 0, ApduConstants.SHA1_DIGEST_SIZE);
         Util.arrayFillNonAtomic(keyHashBuffer, (short) 0, ApduConstants.SHA1_DIGEST_SIZE, (byte) 0);
+
+        wrappedAvatarKey = new byte[ApduConstants.AES_KEY_SIZE];
+        avatarKeyScratch = JCSystem.makeTransientByteArray(
+                ApduConstants.AES_KEY_SIZE, JCSystem.CLEAR_ON_DESELECT);
+        rng.generateData(avatarKeyScratch, (short) 0, ApduConstants.AES_KEY_SIZE);
+        encryptAesCbc(avatarKeyScratch, (short) 0, ApduConstants.AES_KEY_SIZE, wrappedAvatarKey, (short) 0);
+        Util.arrayFillNonAtomic(avatarKeyScratch, (short) 0, ApduConstants.AES_KEY_SIZE, (byte) 0);
 
         rsaKeyPair = new KeyPair(KeyPair.ALG_RSA, KeyBuilder.LENGTH_RSA_1024);
         rsaKeyPair.genKeyPair();
@@ -192,6 +201,7 @@ class PinCryptoManager {
                 // Decrypt while pinHash still holds the old PIN-derived key
                 profileStore.decryptToTransient(this, transientBuffer);
             }
+            decryptAesCbc(wrappedAvatarKey, (short) 0, ApduConstants.AES_KEY_SIZE, avatarKeyScratch, (short) 0);
             derivePinHashToScratch(source, offset, length);
 
             JCSystem.beginTransaction();
@@ -202,6 +212,8 @@ class PinCryptoManager {
                 }
                 pin.update(source, offset, length);
                 Util.arrayCopy(keyHashBuffer, (short) 0, pinHash, (short) 0, ApduConstants.SHA1_DIGEST_SIZE);
+                encryptAesCbc(avatarKeyScratch, (short) 0, ApduConstants.AES_KEY_SIZE, avatarKeyScratch, (short) 0);
+                Util.arrayCopy(avatarKeyScratch, (short) 0, wrappedAvatarKey, (short) 0, ApduConstants.AES_KEY_SIZE);
                 if (hasProfile) {
                     profileStore.reEncryptFromTransientInTransaction(this, transientBuffer);
                 }
@@ -212,6 +224,7 @@ class PinCryptoManager {
                 }
             }
         } finally {
+            Util.arrayFillNonAtomic(avatarKeyScratch, (short) 0, ApduConstants.AES_KEY_SIZE, (byte) 0);
             Util.arrayFillNonAtomic(keyHashBuffer, (short) 0, ApduConstants.SHA1_DIGEST_SIZE, (byte) 0);
             Util.arrayFillNonAtomic(transientBuffer, (short) 0, ApduConstants.TRANSIENT_BUFFER_SIZE, (byte) 0);
         }
@@ -278,6 +291,42 @@ class PinCryptoManager {
         aesKey.setKey(pinHash, (short) 0);
         aesCipher.init(aesKey, Cipher.MODE_DECRYPT);
         aesCipher.doFinal(inBuf, inOff, len, outBuf, outOff);
+    }
+
+    /**
+     * Encrypts or decrypts an avatar chunk using AES-128 CTR keyed by the PIN-wrapped avatar key.
+     * Supports arbitrary chunk offsets without re-encrypting the 8 KB EEPROM buffer on PIN change.
+     */
+    void xorAvatarWithAesCtr(byte[] src, short srcOff, byte[] dst, short dstOff,
+                             short avatarOffset, short len, byte[] scratch16, short scratchOff) {
+        try {
+            decryptAesCbc(wrappedAvatarKey, (short) 0, ApduConstants.AES_KEY_SIZE, avatarKeyScratch, (short) 0);
+            aesKey.setKey(avatarKeyScratch, (short) 0);
+
+            short currentBlock = (short) -1;
+            for (short i = (short) 0; i < len; i++) {
+                short pos = (short) (avatarOffset + i);
+                short blockIdx = (short) ((pos >> 4) & (short) 0x0FFF);
+                short byteInBlock = (short) (pos & (short) 0x0F);
+                if (blockIdx != currentBlock) {
+                    currentBlock = blockIdx;
+                    Util.arrayFillNonAtomic(scratch16, scratchOff, ApduConstants.AES_BLOCK_SIZE, (byte) 0);
+                    scratch16[scratchOff] = (byte) 0x41; // 'A'
+                    scratch16[(short) (scratchOff + 1)] = (byte) 0x56; // 'V'
+                    scratch16[(short) (scratchOff + 2)] = (byte) 0x41; // 'A'
+                    scratch16[(short) (scratchOff + 3)] = (byte) 0x54; // 'T'
+                    scratch16[(short) (scratchOff + 14)] = (byte) ((blockIdx >> 8) & 0xFF);
+                    scratch16[(short) (scratchOff + 15)] = (byte) (blockIdx & 0xFF);
+                    aesCipher.init(aesKey, Cipher.MODE_ENCRYPT);
+                    aesCipher.doFinal(scratch16, scratchOff, ApduConstants.AES_BLOCK_SIZE, scratch16, scratchOff);
+                }
+                dst[(short) (dstOff + i)] = (byte) (src[(short) (srcOff + i)]
+                        ^ scratch16[(short) (scratchOff + byteInBlock)]);
+            }
+        } finally {
+            Util.arrayFillNonAtomic(avatarKeyScratch, (short) 0, ApduConstants.AES_KEY_SIZE, (byte) 0);
+            Util.arrayFillNonAtomic(scratch16, scratchOff, ApduConstants.AES_BLOCK_SIZE, (byte) 0);
+        }
     }
 
     void handleGetOrGenPublicKey(APDU apdu) {

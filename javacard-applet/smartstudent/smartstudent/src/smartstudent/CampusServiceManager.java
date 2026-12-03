@@ -62,6 +62,12 @@ class CampusServiceManager {
                 trainingScore++;
             }
         } else if (actionType == ApduConstants.P1_ACTION_BORROW_BOOK) {
+            for (byte i = (byte) 0; i < borrowedBookCount; i++) {
+                if (borrowedBooks[i] == itemCode) {
+                    JCSystem.abortTransaction();
+                    ISOException.throwIt(ISO7816.SW_CONDITIONS_NOT_SATISFIED);
+                }
+            }
             if (borrowedBookCount >= ApduConstants.MAX_BORROWED_BOOKS) {
                 JCSystem.abortTransaction();
                 ISOException.throwIt(ISO7816.SW_FILE_FULL);
@@ -98,12 +104,14 @@ class CampusServiceManager {
                     break;
                 }
             }
-            if (foundIndex >= (byte) 0) {
-                for (byte i = foundIndex; i < (byte) (borrowedBookCount - 1); i++) {
-                    borrowedBooks[i] = borrowedBooks[(byte) (i + 1)];
-                }
-                borrowedBookCount--;
+            if (foundIndex < (byte) 0) {
+                JCSystem.abortTransaction();
+                ISOException.throwIt(ISO7816.SW_RECORD_NOT_FOUND);
             }
+            for (byte i = foundIndex; i < (byte) (borrowedBookCount - 1); i++) {
+                borrowedBooks[i] = borrowedBooks[(byte) (i + 1)];
+            }
+            borrowedBookCount--;
             logStore.append(ApduConstants.LOG_TYPE_RETURN_BOOK, buffer, ISO7816.OFFSET_CDATA);
         } else if (p1 == ApduConstants.P1_ACTION_LAB_ACCESS) {
             if (labAccessPermission == (byte) 0) {
