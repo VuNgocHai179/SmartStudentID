@@ -105,6 +105,35 @@ public class BridgeRegressionTest {
             assertEquals("PIN_LOCKED", DatabaseManager.getCardStatus(SID));
         });
 
+        check("replaying a recorded wallet receipt does not bring the old balance back", () -> {
+            walletCard(500000);
+            record("CREDIT", 100000, 600000, 1000);
+            record("DEBIT", 90000, 510000, 1001);
+            record("CREDIT", 100000, 600000, 1000);
+            assertEquals("510000", balance());
+            assertEquals("2", count("wallet_transactions"));
+        });
+        check("a late receipt is stored but does not replace a newer balance", () -> {
+            walletCard(500000);
+            record("DEBIT", 90000, 510000, 1001);
+            record("CREDIT", 100000, 600000, 1000);
+            assertEquals("510000", balance());
+            assertEquals("2", count("wallet_transactions"));
+        });
+        check("two equal payments in the same second are both recorded", () -> {
+            walletCard(500000);
+            record("DEBIT", 10000, 490000, 1000);
+            record("DEBIT", 10000, 480000, 1000);
+            assertEquals("480000", balance());
+            assertEquals("2", count("wallet_transactions"));
+        });
+        check("a receipt that continues the balance counts even when the phone clock is slow", () -> {
+            walletCard(500000);
+            record("CREDIT", 100000, 600000, 2000);
+            record("DEBIT", 50000, 550000, 1500);
+            assertEquals("550000", balance());
+        });
+
         System.out.println("total=" + (passed + failed) + " passed=" + passed + " failed=" + failed);
         System.exit(failed == 0 ? 0 : 1);
     }
@@ -178,11 +207,41 @@ public class BridgeRegressionTest {
     }
 
     private static String apdu(String hexCommand) {
-        byte[] cmd = new byte[hexCommand.length() / 2];
-        for (int i = 0; i < cmd.length; i++) {
-            cmd[i] = (byte) Integer.parseInt(hexCommand.substring(2 * i, 2 * i + 2), 16);
+        return hex(card.processApdu(bytes(hexCommand)));
+    }
+
+    private static byte[] bytes(String hexText) {
+        byte[] out = new byte[hexText.length() / 2];
+        for (int i = 0; i < out.length; i++) {
+            out[i] = (byte) Integer.parseInt(hexText.substring(2 * i, 2 * i + 2), 16);
         }
-        return hex(card.processApdu(cmd));
+        return out;
+    }
+
+    private static void walletCard(int balance) throws Exception {
+        newCard("123456", true, false);
+        exec("DELETE FROM wallet_transactions WHERE student_id = '" + SID + "'");
+        exec("UPDATE cards SET wallet_balance = " + balance + " WHERE student_id = '" + SID + "'");
+    }
+
+    private static void record(String type, int amount, int balanceAfter, long ts) {
+        assertTrue("recorded", DatabaseManager.recordWalletTransaction(SID, type, amount, balanceAfter, "", ts,
+                "signature-" + ts, true));
+    }
+
+    private static String balance() {
+        return String.valueOf(DatabaseManager.getCardWalletBalance(SID));
+    }
+
+    private static String count(String table) throws Exception {
+        try (Connection c = DatabaseManager.getConnection();
+             PreparedStatement ps = c.prepareStatement("SELECT COUNT(*) FROM " + table + " WHERE student_id = ?")) {
+            ps.setString(1, SID);
+            try (ResultSet rs = ps.executeQuery()) {
+                rs.next();
+                return rs.getString(1);
+            }
+        }
     }
 
     private static String hex(byte[] bytes) {

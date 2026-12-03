@@ -1566,8 +1566,7 @@ public class DatabaseManager {
 
     /**
      * Records an RSA-signed E-Wallet transaction (CREDIT / DEBIT) and atomically updates `cards.wallet_balance`.
-     * If a matching record with the same (student_id, tx_type, amount, timestamp_seconds) was already created
-     * by the APDU handler, updates its description and verification status instead of inserting a duplicate.
+     * A receipt that is already stored only gets its description and metadata refreshed; see the full overload.
      */
     public static synchronized boolean recordWalletTransaction(String studentId, String txType, int amount,
                                                                  int balanceAfter, String description,
@@ -1580,6 +1579,8 @@ public class DatabaseManager {
     /**
      * Records an RSA-signed E-Wallet banking ledger entry (CREDIT / DEBIT) and atomically updates `cards.wallet_balance`.
      * Enforces accounting consistency (balance_before +/- amount == balance_after) and deduplicates matching APDU/POST pairs.
+     * The card balance moves only for a new receipt that continues the stored balance or is newer than every stored
+     * receipt, so a replayed or late receipt cannot bring an old balance back.
      */
     public static synchronized boolean recordWalletTransaction(String studentId, String txType, int amount,
                                                                  int balanceAfter, String description,
@@ -1632,12 +1633,13 @@ public class DatabaseManager {
 
             long existingId = -1L;
             String findSql = "SELECT id FROM wallet_transactions WHERE student_id = ? AND tx_type = ? "
-                    + "AND amount = ? AND timestamp_seconds = ? ORDER BY id DESC LIMIT 1";
+                    + "AND amount = ? AND timestamp_seconds = ? AND balance_after = ? ORDER BY id DESC LIMIT 1";
             try (PreparedStatement ps = conn.prepareStatement(findSql)) {
                 ps.setString(1, sid);
                 ps.setString(2, type);
                 ps.setInt(3, amount);
                 ps.setLong(4, ts);
+                ps.setInt(5, balanceAfter);
                 try (ResultSet rs = ps.executeQuery()) {
                     if (rs.next()) {
                         existingId = rs.getLong("id");
@@ -1666,6 +1668,18 @@ public class DatabaseManager {
                     ps.executeUpdate();
                 }
             } else {
+                String updateCardSql = "UPDATE cards SET wallet_balance = ?, updated_at = CURRENT_TIMESTAMP "
+                        + "WHERE student_id = ? AND (COALESCE(wallet_balance, 0) = ? OR ? > "
+                        + "(SELECT COALESCE(MAX(timestamp_seconds), 0) FROM wallet_transactions WHERE student_id = ?))";
+                try (PreparedStatement ps = conn.prepareStatement(updateCardSql)) {
+                    ps.setInt(1, balanceAfter);
+                    ps.setString(2, sid);
+                    ps.setInt(3, resolvedBalanceBefore);
+                    ps.setLong(4, ts);
+                    ps.setString(5, sid);
+                    ps.executeUpdate();
+                }
+
                 String insertSql = "INSERT INTO wallet_transactions (student_id, tx_type, amount, "
                         + "balance_before, balance_after, tx_ref, counterparty, description, "
                         + "timestamp_seconds, rsa_signature_hex, verified_by_server) "
@@ -1688,13 +1702,6 @@ public class DatabaseManager {
                 int itemCode = isCredit ? 0x0040 : 0x0041;
                 insertAuditLogInternal(conn, sid, "WALLET_" + type, itemCode,
                         "[" + ref + "] " + desc + " (" + amount + " VND)", sig);
-            }
-
-            String updateCardSql = "UPDATE cards SET wallet_balance = ?, updated_at = CURRENT_TIMESTAMP WHERE student_id = ?";
-            try (PreparedStatement ps = conn.prepareStatement(updateCardSql)) {
-                ps.setInt(1, balanceAfter);
-                ps.setString(2, sid);
-                ps.executeUpdate();
             }
 
             conn.commit();
