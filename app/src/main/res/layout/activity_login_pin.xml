@@ -184,7 +184,7 @@
                                 android:id="@+id/tvCardHolderName"
                                 android:layout_width="wrap_content"
                                 android:layout_height="wrap_content"
-                                android:text="Vũ Ngọc Hải • CT070315"
+                                android:text="Vũ Ngọc Hải • CT070318"
                                 android:textColor="@color/slate_900"
                                 android:textSize="15sp"
                                 android:textStyle="bold" />

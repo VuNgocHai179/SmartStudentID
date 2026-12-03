@@ -55,7 +55,7 @@
                         android:layout_height="wrap_content"
                         android:layout_marginStart="8dp"
                         android:layout_weight="1"
-                        android:text="Số tài khoản: CT070315"
+                        android:text="Số tài khoản: CT070318"
                         android:textColor="#D1FAE5"
                         android:textSize="11sp"
                         android:textStyle="bold" />
