@@ -171,6 +171,7 @@ public class BridgeServer {
             }
 
             List<String> logs = executeScrScript(scriptContent);
+            virtualCard.useKeyPairOfActiveCard();
             virtualCard.ephemeralIssuance = false;
             virtualCard.applyLockState(DatabaseManager.isCardLocked(virtualCard.activeCardId));
             syncActiveCardInfoToDatabase();
@@ -1650,7 +1651,7 @@ public class BridgeServer {
                 return;
             }
 
-            DatabaseManager.CardPublicKeyRecord dbKey = DatabaseManager.getCardPublicKey(ch.studentId);
+            DatabaseManager.CardPublicKeyRecord dbKey = getReaderCardPublicKey(ch.studentId);
             String modHex = dbKey != null && dbKey.modulusHex != null ? dbKey.modulusHex : "";
             DatabaseManager.recordApduTransaction(ch.studentId, "RSA_AUTH_SUCCESS", 0x0014,
                     "Xác thực Challenge-Response RSA-1024 qua Authentication Server + ID Database thành công", sigHex);
@@ -1709,7 +1710,7 @@ public class BridgeServer {
                 PublicKey pubKey = null;
                 String keySource = "ID_DATABASE";
                 String modHex = "";
-                DatabaseManager.CardPublicKeyRecord dbKey = DatabaseManager.getCardPublicKey(studentId);
+                DatabaseManager.CardPublicKeyRecord dbKey = getReaderCardPublicKey(studentId);
                 if (dbKey != null && dbKey.modulusHex != null && dbKey.exponentHex != null) {
                     String cleanMod = dbKey.modulusHex.replaceAll("[^0-9A-Fa-f]", "");
                     String cleanExp = dbKey.exponentHex.replaceAll("[^0-9A-Fa-f]", "");
@@ -2950,9 +2951,34 @@ public class BridgeServer {
         }
     }
 
+    /**
+     * Returns the key of the virtual card that staff mounted for this student, or null when a PC/SC
+     * reader is attached or that card was never mounted. Virtual keys live only as long as this
+     * process, while the DB may hold the key of an earlier run or of the physical chip.
+     * Looks up by student ID on purpose: INS 0x20 can rename the mounted card without changing its key.
+     */
+    private static DatabaseManager.CardPublicKeyRecord getVirtualCardPublicKey(String studentId) {
+        if (pcscChannel != null || studentId == null) return null;
+        KeyPair pair = virtualCard.perCardRsaKeyPairs.get(studentId.trim().toUpperCase(Locale.ROOT));
+        if (pair == null) return null;
+        RSAPublicKey pub = (RSAPublicKey) pair.getPublic();
+        return new DatabaseManager.CardPublicKeyRecord(
+                bytesToHex(extractRsaModulusBytes(pub)), bytesToHex(pub.getPublicExponent().toByteArray()));
+    }
+
+    /** Public key of the card that answers APDUs for this student: virtual card first, then the DB. */
+    private static DatabaseManager.CardPublicKeyRecord getReaderCardPublicKey(String studentId) {
+        DatabaseManager.CardPublicKeyRecord virtualKey = getVirtualCardPublicKey(studentId);
+        return virtualKey != null ? virtualKey : DatabaseManager.getCardPublicKey(studentId);
+    }
+
     private static boolean verifyIdentityQrSignature(String studentId, byte[] payload, byte[] sigBytes) {
         if (studentId == null || payload == null || sigBytes == null || sigBytes.length != 128) {
             return false;
+        }
+        DatabaseManager.CardPublicKeyRecord virtualKey = getVirtualCardPublicKey(studentId);
+        if (virtualKey != null && verifyWithHexKey(virtualKey.modulusHex, virtualKey.exponentHex, payload, sigBytes)) {
+            return true;
         }
         try {
             DatabaseManager.CardPublicKeyRecord dbKey = DatabaseManager.getCardPublicKey(studentId);
@@ -3422,6 +3448,21 @@ public class BridgeServer {
             perCardWalletPukTries.put(key, walletPukTries);
         }
 
+        /** Switches to the RSA key pair of the mounted card, creating it on first use. */
+        void useKeyPairOfActiveCard() {
+            if (activeCardId == null || activeCardId.trim().isEmpty()) return;
+            KeyPair cachedKp = perCardRsaKeyPairs.computeIfAbsent(activeCardId.trim().toUpperCase(Locale.ROOT), k -> {
+                try {
+                    KeyPairGenerator kpg = KeyPairGenerator.getInstance("RSA");
+                    kpg.initialize(1024);
+                    return kpg.generateKeyPair();
+                } catch (Exception e) {
+                    return rsaKeyPair;
+                }
+            });
+            if (cachedKp != null) this.rsaKeyPair = cachedKp;
+        }
+
         void loadSnapshot(String cardId, String infoUtf8, String pin) {
             boolean sameCard = cardId != null && cardId.equalsIgnoreCase(this.activeCardId);
             boolean wasEphemeral = this.ephemeralIssuance;
@@ -3436,18 +3477,7 @@ public class BridgeServer {
             this.walletPinValidated = false;
             this.activeCardId = cardId;
             String key = cardId != null ? cardId.trim().toUpperCase(Locale.ROOT) : "";
-            if (!key.isEmpty()) {
-                KeyPair cachedKp = perCardRsaKeyPairs.computeIfAbsent(key, k -> {
-                    try {
-                        KeyPairGenerator kpg = KeyPairGenerator.getInstance("RSA");
-                        kpg.initialize(1024);
-                        return kpg.generateKeyPair();
-                    } catch (Exception e) {
-                        return rsaKeyPair;
-                    }
-                });
-                if (cachedKp != null) this.rsaKeyPair = cachedKp;
-            }
+            useKeyPairOfActiveCard();
             this.activeInfoUtf8 = infoUtf8;
             boolean explicitPin = pin != null && !pin.trim().isEmpty();
             boolean lockedInDb = (dbInitialized && DatabaseManager.isCardLocked(cardId))

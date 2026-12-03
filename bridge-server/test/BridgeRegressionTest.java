@@ -1,0 +1,194 @@
+import java.io.File;
+import java.lang.reflect.Field;
+import java.lang.reflect.InvocationTargetException;
+import java.lang.reflect.Method;
+import java.nio.charset.StandardCharsets;
+import java.security.KeyPair;
+import java.security.KeyPairGenerator;
+import java.security.Signature;
+import java.security.interfaces.RSAPublicKey;
+import java.sql.Connection;
+import java.sql.PreparedStatement;
+import java.sql.ResultSet;
+import java.util.Arrays;
+
+/**
+ * Dependency-free regression tests for the virtual card reader. They write to
+ * bridge-server/data/smartcard.db under the working directory, so run them through
+ * bridge-server/run-tests.bat, which uses a throw-away directory.
+ */
+public class BridgeRegressionTest {
+
+    private interface Check {
+        void run() throws Exception;
+    }
+
+    private static final String SID = "TEST01";
+    private static final String INFO = "TEST01|Test Student|01/01/2003|CT7C|CNTT";
+    private static final byte[] CHALLENGE = "login-challenge".getBytes(StandardCharsets.UTF_8);
+
+    private static int passed;
+    private static int failed;
+    private static BridgeServer.VirtualSmartCardEmulator card;
+
+    public static void main(String[] args) throws Exception {
+        if (new File("bridge-server/data/smartcard.db").exists()) {
+            throw new IllegalStateException("Refusing to run against an existing smartcard.db");
+        }
+        DatabaseManager.initDatabase();
+        field("dbInitialized").set(null, true);
+        card = (BridgeServer.VirtualSmartCardEmulator) field("virtualCard").get(null);
+
+        check("virtual card login works when the DB holds a key from an earlier run", () -> {
+            newCard("123456", true, false);
+            storeForeignKey(SID);
+            mount(SID, INFO);
+            assertTrue("signature accepted", verify(SID, sign(card.rsaKeyPair)));
+        });
+        check("mounting a virtual card keeps the key registered in the DB", () -> {
+            newCard("123456", true, false);
+            String registered = storeForeignKey(SID);
+            mount(SID, INFO);
+            verify(SID, sign(card.rsaKeyPair));
+            assertEquals(registered, DatabaseManager.getCardPublicKey(SID).modulusHex);
+        });
+        check("a key that belongs to neither the card nor the DB is rejected", () -> {
+            newCard("123456", true, false);
+            mount(SID, INFO);
+            assertTrue("signature rejected", !verify(SID, sign(newKey())));
+        });
+        check("renaming the mounted card with INS 20 does not give it another student's identity", () -> {
+            newCard("123456", true, false);
+            DatabaseManager.upsertCardAtomic("VICTIM", "Victim", "01/01/2003", "C", "D", "", false, 80, 0, true,
+                    "", "", "", true);
+            storeForeignKey("VICTIM");
+            mount(SID, INFO);
+            assertSw("9000", apdu("8010000006313233343536"));
+            byte[] info = "VICTIM|Victim|01/01/2003|C|D".getBytes(StandardCharsets.UTF_8);
+            assertSw("9000", apdu(String.format("80200000%02X", info.length) + hex(info)));
+            assertTrue("signature rejected", !verify("VICTIM", sign(card.rsaKeyPair)));
+        });
+        System.out.println("total=" + (passed + failed) + " passed=" + passed + " failed=" + failed);
+        System.exit(failed == 0 ? 0 : 1);
+    }
+
+    private static void check(String name, Check body) {
+        try {
+            body.run();
+            passed++;
+            System.out.println("PASS " + name);
+        } catch (Throwable t) {
+            failed++;
+            Throwable cause = t instanceof InvocationTargetException ? t.getCause() : t;
+            System.out.println("FAIL " + name + " -> " + cause);
+        }
+    }
+
+    /** Puts a fresh SID row in the DB and clears what the emulator remembers about it. */
+    private static void newCard(String pin, boolean lab, boolean locked) throws Exception {
+        card.loadSnapshot("CT070318", "CT070318|A|15/08/2003|CT7C|CNTT", "123456");
+        exec("DELETE FROM enrollments WHERE student_id IN ('" + SID + "', 'VICTIM')");
+        exec("DELETE FROM cards WHERE student_id IN ('" + SID + "', 'VICTIM')");
+        for (Field f : card.getClass().getDeclaredFields()) {
+            if (f.getName().startsWith("perCard")) {
+                f.setAccessible(true);
+                ((java.util.Map<?, ?>) f.get(card)).remove(SID);
+            }
+        }
+        int res = DatabaseManager.upsertCardAtomic(SID, "Test Student", "01/01/2003", "CT7C", "CNTT", pin,
+                locked, 77, 3, lab, "", "", "", true);
+        assertEquals("1", String.valueOf(res));
+    }
+
+    /** Same steps as POST /api/activate-card without a PIN. */
+    private static void mount(String sid, String info) throws Exception {
+        card.loadSnapshot(sid, info, "");
+        card.applyLockState(DatabaseManager.isCardLocked(sid)
+                || "EXPIRED".equalsIgnoreCase(DatabaseManager.getCardStatus(sid)));
+        sync();
+    }
+
+    private static void sync() throws Exception {
+        Method m = BridgeServer.class.getDeclaredMethod("syncActiveCardInfoToDatabase");
+        m.setAccessible(true);
+        m.invoke(null);
+    }
+
+    private static boolean verify(String sid, byte[] signature) throws Exception {
+        Method m = BridgeServer.class.getDeclaredMethod("verifyIdentityQrSignature",
+                String.class, byte[].class, byte[].class);
+        m.setAccessible(true);
+        return (Boolean) m.invoke(null, sid, CHALLENGE, signature);
+    }
+
+    private static String storeForeignKey(String sid) throws Exception {
+        String modulus = ((RSAPublicKey) newKey().getPublic()).getModulus().toString(16).toUpperCase();
+        assertTrue("key stored", DatabaseManager.updateCardPublicKey(sid, modulus, "010001"));
+        return modulus;
+    }
+
+    private static KeyPair newKey() throws Exception {
+        KeyPairGenerator kpg = KeyPairGenerator.getInstance("RSA");
+        kpg.initialize(1024);
+        return kpg.generateKeyPair();
+    }
+
+    private static byte[] sign(KeyPair key) throws Exception {
+        Signature s = Signature.getInstance("SHA1withRSA");
+        s.initSign(key.getPrivate());
+        s.update(CHALLENGE);
+        return s.sign();
+    }
+
+    private static String apdu(String hexCommand) {
+        byte[] cmd = new byte[hexCommand.length() / 2];
+        for (int i = 0; i < cmd.length; i++) {
+            cmd[i] = (byte) Integer.parseInt(hexCommand.substring(2 * i, 2 * i + 2), 16);
+        }
+        return hex(card.processApdu(cmd));
+    }
+
+    private static String hex(byte[] bytes) {
+        StringBuilder sb = new StringBuilder();
+        for (byte b : bytes) sb.append(String.format("%02X", b & 0xFF));
+        return sb.toString();
+    }
+
+    private static String row() throws Exception {
+        try (Connection c = DatabaseManager.getConnection();
+             PreparedStatement ps = c.prepareStatement("SELECT default_pin, lab_access_granted, training_score, "
+                     + "attendance_count, card_locked, card_status FROM cards WHERE student_id = ?")) {
+            ps.setString(1, SID);
+            try (ResultSet rs = ps.executeQuery()) {
+                if (!rs.next()) return "missing";
+                String[] v = new String[6];
+                for (int i = 0; i < v.length; i++) v[i] = rs.getString(i + 1);
+                return String.join("|", Arrays.asList(v));
+            }
+        }
+    }
+
+    private static void exec(String sql) throws Exception {
+        try (Connection c = DatabaseManager.getConnection(); PreparedStatement ps = c.prepareStatement(sql)) {
+            ps.executeUpdate();
+        }
+    }
+
+    private static Field field(String name) throws Exception {
+        Field f = BridgeServer.class.getDeclaredField(name);
+        f.setAccessible(true);
+        return f;
+    }
+
+    private static void assertTrue(String what, boolean ok) {
+        if (!ok) throw new AssertionError("expected: " + what);
+    }
+
+    private static void assertSw(String sw, String response) {
+        if (!response.endsWith(sw)) throw new AssertionError("expected SW " + sw + " but got " + response);
+    }
+
+    private static void assertEquals(String expected, String actual) {
+        if (!expected.equals(actual)) throw new AssertionError("expected " + expected + " but got " + actual);
+    }
+}
