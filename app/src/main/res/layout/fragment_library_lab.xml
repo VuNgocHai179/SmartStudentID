@@ -213,7 +213,7 @@
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
                     android:lineSpacingExtra="2dp"
-                    android:text="Không kết nối được máy chủ Quầy Thư viện (cổng 8080). Hãy kiểm tra BridgeServer và thử lại."
+                    android:text="Không kết nối được máy chủ thư viện. Vui lòng kiểm tra mạng rồi thử lại."
                     android:textColor="@color/slate_800"
                     android:textSize="12sp" />
 

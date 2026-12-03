@@ -725,7 +725,7 @@ public class SecurityOptLabFragment extends Fragment {
                 tvWalletStatus.setVisibility(View.GONE);
                 if (showToast) {
                     Toast.makeText(requireContext(),
-                            "Đã cập nhật số dư mới nhất từ Applet Ví",
+                            "Đã cập nhật số dư mới nhất từ ví trên thẻ",
                             Toast.LENGTH_SHORT).show();
                 }
             } else {
@@ -751,7 +751,7 @@ public class SecurityOptLabFragment extends Fragment {
         container.setPadding(pad, (int) (12 * density), pad, 0);
 
         TextView tvNote = new TextView(requireContext());
-        tvNote.setText("Mã PIN Ví thuộc Applet Ngân hàng độc lập, tách biệt với mã PIN Thẻ sinh viên.");
+        tvNote.setText("Mã PIN ví tách biệt với mã PIN thẻ sinh viên.");
         tvNote.setTextSize(12f);
         tvNote.setTextColor(ContextCompat.getColor(requireContext(), R.color.slate_600));
         tvNote.setPadding(0, 0, 0, (int) (10 * density));

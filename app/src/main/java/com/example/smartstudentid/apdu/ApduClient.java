@@ -29,7 +29,6 @@ import java.security.Signature;
 import java.security.interfaces.RSAPublicKey;
 import java.util.ArrayList;
 import java.util.Arrays;
-import java.util.Collections;
 import java.util.List;
 import javax.crypto.Cipher;
 import javax.crypto.spec.IvParameterSpec;
@@ -68,10 +67,6 @@ public class ApduClient {
 
     // Reusable buffer for chunked avatar transfers to prevent memory churn (OPT-05)
     private final ByteArrayOutputStream reusableAvatarStream = new ByteArrayOutputStream(8192);
-
-    // Circular log of recent raw APDU commands/responses for the Security Lab viewer (SEC-01)
-    private final List<String> recentApduLogs = new ArrayList<>();
-    private static final int MAX_APDU_LOG_LINES = 30;
 
     // Local fallback simulator used when the Android device/emulator is offline from the PC Bridge
     private final LocalFallbackCardEngine localFallback = new LocalFallbackCardEngine();
@@ -217,7 +212,6 @@ public class ApduClient {
                 cardSession = null;
                 activeSelectedAidHex = "";
                 long elapsedMs = (System.nanoTime() - startNs) / 1_000_000;
-                recordApduLog(cmdHex, "(không có phản hồi)", elapsedMs);
                 return new CardResponse(null, ApduCommands.SW_NO_RESPONSE, elapsedMs, cmdHex, "");
             }
         }
@@ -232,7 +226,6 @@ public class ApduClient {
         }
         String rawRespHex = ApduCommands.bytesToHex(dataBytes)
                 + (dataBytes.length > 0 ? " " : "") + String.format("%04X", sw);
-        recordApduLog(cmdHex, rawRespHex, elapsedMs);
         return new CardResponse(dataBytes, sw, elapsedMs, cmdHex, rawRespHex);
     }
 
@@ -286,7 +279,6 @@ public class ApduClient {
                     long elapsedMs = (System.nanoTime() - startNs) / 1_000_000;
                     String rawRespHex = ApduCommands.bytesToHex(dataBytes)
                             + (dataBytes.length > 0 ? " " : "") + String.format("%04X", sw);
-                    recordApduLog(cmdHex, rawRespHex, elapsedMs);
                     return new CardResponse(dataBytes, sw, elapsedMs, cmdHex, rawRespHex);
                 }
             }
@@ -716,7 +708,7 @@ public class ApduClient {
             }
         }
         return AttendanceCheckInResult.error("OFFLINE",
-                "Không thể kết nối đến Máy chủ BridgeServer (cổng 8080). Vui lòng kết nối cùng mạng phòng học hoặc cáp USB.");
+                "Không kết nối được máy chủ điểm danh. Vui lòng kết nối mạng của phòng học rồi thử lại.");
     }
 
     private AttendanceCheckInResult tryPostAttendanceCheckIn(String fullUrl, String jsonBody) {
@@ -738,13 +730,13 @@ public class ApduClient {
                     : conn.getErrorStream();
             if (is == null) {
                 return AttendanceCheckInResult.error("HTTP_" + responseCode,
-                        "Lỗi máy chủ (Mã " + responseCode + ").");
+                        "Máy chủ gặp lỗi. Vui lòng thử lại.");
             }
             String respStr = new String(StreamUtils.readFully(is), StandardCharsets.UTF_8);
             AttendanceCheckInResult parsed = gson.fromJson(respStr, AttendanceCheckInResult.class);
             if (parsed == null) {
                 return AttendanceCheckInResult.error("PARSE_ERROR",
-                        "Phản hồi máy chủ không hợp lệ (Mã " + responseCode + ").");
+                        "Máy chủ phản hồi không hợp lệ. Vui lòng thử lại.");
             }
             return parsed;
         } catch (Exception e) {
@@ -826,7 +818,7 @@ public class ApduClient {
             }
         }
 
-        return new AdminAuthResult(false, "Không thể kết nối đến Máy chủ Trung tâm (BridgeServer). Vui lòng kiểm tra lại cáp kết nối hoặc mạng LAN.");
+        return new AdminAuthResult(false, "Không kết nối được máy chủ. Vui lòng kiểm tra mạng rồi thử lại.");
     }
 
     private AdminAuthResult tryPostAdminAuth(String fullUrl, String jsonBody) {
@@ -866,7 +858,7 @@ public class ApduClient {
                 }
                 return ok;
             } else {
-                return new AdminAuthResult(false, !message.isEmpty() ? message : "Tài khoản hoặc mật khẩu không đúng (Mã " + responseCode + ")");
+                return new AdminAuthResult(false, !message.isEmpty() ? message : "Tài khoản hoặc mật khẩu không đúng");
             }
         } catch (Exception e) {
             return null; // Network unreachable on this candidate URL, try next candidate
@@ -1112,17 +1104,6 @@ public class ApduClient {
         } catch (Exception ignored) {
         }
         return null;
-    }
-
-    private synchronized void recordApduLog(String cmdHex, String respHex, long timeMs) {
-        if (recentApduLogs.size() >= MAX_APDU_LOG_LINES) {
-            recentApduLogs.remove(0);
-        }
-        recentApduLogs.add(">> " + cmdHex + "\n<< " + respHex + " (" + timeMs + " ms)");
-    }
-
-    public synchronized List<String> getRecentApduLogs() {
-        return Collections.unmodifiableList(new ArrayList<>(recentApduLogs));
     }
 
     /**

@@ -38,7 +38,7 @@
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
                 android:layout_marginStart="5dp"
-                android:text="RSA-1024 • Chu kỳ 30s"
+                android:text="Đổi mã mỗi 30 giây"
                 android:textAppearance="@style/TextAppearance.SmartID.Pill" />
         </LinearLayout>
 
@@ -129,7 +129,7 @@
             android:background="@drawable/bg_soft_panel"
             android:paddingStart="12dp"
             android:paddingEnd="12dp"
-            android:text="Chống chụp màn hình (FLAG_SECURE)"
+            android:text="Chống chụp màn hình"
             android:textColor="@color/slate_700"
             android:textSize="12.5sp" />
 

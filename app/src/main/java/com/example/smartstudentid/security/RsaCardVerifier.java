@@ -61,7 +61,7 @@ public class RsaCardVerifier {
                 String resolvedSid = obj.has("studentId") ? obj.get("studentId").getAsString() : sid;
                 byte[] challengeBytes = ApduCommands.hexToBytes(challengeHex);
                 if (challengeId.isEmpty() || challengeBytes.length == 0) {
-                    return new VerificationResult(false, "", "", "", "Dữ liệu thử thách từ máy chủ không hợp lệ", true);
+                    return new VerificationResult(false, "", "", "", "Máy chủ phản hồi không hợp lệ. Vui lòng thử lại.", true);
                 }
 
                 CardResponse sigResp = apduClient.sendApdu(
@@ -73,7 +73,7 @@ public class RsaCardVerifier {
                 );
                 if (!sigResp.isSuccess() || sigResp.getData() == null || sigResp.getData().length != 128) {
                     return new VerificationResult(false, "", "", "",
-                            "Thẻ chip không ký được thử thách xác thực (SW=" + sigResp.getSwHex() + ")", true);
+                            "Thẻ không phản hồi khi xác thực. Vui lòng thử lại.", true);
                 }
 
                 String sigHex = ApduCommands.bytesToHexCompact(sigResp.getData());
@@ -83,19 +83,19 @@ public class RsaCardVerifier {
                     boolean ok = verObj.has("verified") && verObj.get("verified").getAsBoolean();
                     String modHex = verObj.has("publicKeyModulusHex") ? verObj.get("publicKeyModulusHex").getAsString() : "";
                     String msg = verObj.has("message") ? verObj.get("message").getAsString()
-                            : "RSA-1024 Challenge-Response (Authentication Server + ID Database)";
+                            : ok ? "Đã xác thực thẻ" : "Không xác thực được thẻ";
                     return new VerificationResult(ok, modHex, "010001", sigHex, msg, true);
                 }
                 if (!verRes.isNetworkError()) {
                     return new VerificationResult(false, "", "", sigHex,
-                            verRes.extractMessage("Xác thực Challenge-Response thất bại trên máy chủ"), true);
+                            verRes.extractMessage("Không xác thực được thẻ"), true);
                 }
             } catch (Exception e) {
-                return new VerificationResult(false, "", "", "", "Lỗi xử lý Challenge-Response: " + e.getMessage(), true);
+                return new VerificationResult(false, "", "", "", "Không xác thực được thẻ. Vui lòng thử lại.", true);
             }
         } else if (!chRes.isNetworkError()) {
             return new VerificationResult(false, "", "", "",
-                    chRes.extractMessage("Máy chủ từ chối cấp thử thách xác thực thẻ"), true);
+                    chRes.extractMessage("Máy chủ từ chối xác thực thẻ này"), true);
         }
 
         return performLocalOfflineChallengeResponse();
@@ -120,7 +120,7 @@ public class RsaCardVerifier {
 
         if (!modResp.isSuccess() || !expResp.isSuccess()
                 || modResp.getData().length == 0 || expResp.getData().length == 0) {
-            return new VerificationResult(false, "", "", "", "Failed to retrieve RSA Public Key from card", false);
+            return new VerificationResult(false, "", "", "", "Không đọc được thẻ. Vui lòng thử lại.", false);
         }
 
         byte[] nonce = CryptoManager.generateRandomBytes(16);
@@ -133,7 +133,7 @@ public class RsaCardVerifier {
         );
 
         if (!sigResp.isSuccess() || sigResp.getData().length == 0) {
-            return new VerificationResult(false, "", "", "", "Card failed to sign challenge nonce", false);
+            return new VerificationResult(false, "", "", "", "Thẻ không phản hồi khi xác thực. Vui lòng thử lại.", false);
         }
 
         boolean valid = verifySignature(modResp.getData(), expResp.getData(), nonce, sigResp.getData());
@@ -142,7 +142,7 @@ public class RsaCardVerifier {
                 ApduCommands.bytesToHex(modResp.getData()),
                 ApduCommands.bytesToHex(expResp.getData()),
                 ApduCommands.bytesToHex(sigResp.getData()),
-                valid ? "RSA-1024 Challenge-Response Authenticated (Offline Fallback)" : "Signature Verification Failed",
+                valid ? "Đã xác thực thẻ" : "Không xác thực được thẻ",
                 false
         );
     }

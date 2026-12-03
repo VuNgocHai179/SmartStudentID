@@ -270,7 +270,7 @@
                     <ImageView
                         android:layout_width="18dp"
                         android:layout_height="18dp"
-                        android:contentDescription="Xác thực RSA"
+                        android:contentDescription="Đã xác thực"
                         android:src="@drawable/ic_verified"
                         app:tint="@color/emerald_600" />
 
