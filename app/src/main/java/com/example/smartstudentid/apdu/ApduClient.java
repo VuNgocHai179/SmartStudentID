@@ -58,6 +58,10 @@ public class ApduClient {
     private volatile String serverBaseUrl = "http://127.0.0.1:8080";
     private volatile String adminAuthToken = "";
     private volatile String activeSelectedAidHex = "";
+    // Where the last SELECT was answered: a bridge base URL, LOCAL_SESSION, or null when there is no card session.
+    // Every other command goes only there, because PIN state and balance belong to that one card.
+    private static final String LOCAL_SESSION = "local";
+    private volatile String cardSession = null;
     private volatile String transientWalletPin = null;
     private volatile boolean autoWalletPinSyncBlocked = false;
     private final Gson gson = new Gson();
@@ -85,6 +89,7 @@ public class ApduClient {
     public void setServerBaseUrl(String url) {
         if (url != null && !url.trim().isEmpty()) {
             this.serverBaseUrl = url.trim();
+            this.cardSession = null;
         }
     }
 
@@ -161,7 +166,7 @@ public class ApduClient {
     }
 
     public synchronized void ensureCampusAppletSelected(String sessionPin) {
-        if (!ApduCommands.APPLET_AID_HEX.equalsIgnoreCase(activeSelectedAidHex)) {
+        if (!ApduCommands.APPLET_AID_HEX.equalsIgnoreCase(activeSelectedAidHex) || isOfflineCardSession()) {
             selectCampusAppletWithPin(sessionPin);
         }
     }
@@ -174,32 +179,46 @@ public class ApduClient {
         }
     }
 
+    /** True when the last SELECT was answered by the simulator inside the app, not by a card on the bridge. */
+    public boolean isOfflineCardSession() {
+        return LOCAL_SESSION.equals(cardSession);
+    }
+
     /**
-     * Transmits a raw APDU byte frame over HTTP to the Bridge Server, or falls back to the local card engine.
+     * Transmits a raw APDU frame. A SELECT looks for a card (current bridge, other known bridges, then the local
+     * simulator); later commands go only to the card that answered it. A command is never sent twice: if its answer
+     * is lost, the session ends and the result is {@link ApduCommands#SW_NO_RESPONSE}.
      */
     public synchronized CardResponse transmitRawFrame(byte[] frame) {
         long startNs = System.nanoTime();
         String cmdHex = ApduCommands.bytesToHex(frame);
+        boolean isSelect = frame.length >= 5
+                && frame[0] == ApduCommands.CLA_ISO && frame[1] == ApduCommands.INS_SELECT;
 
-        if (frame != null && frame.length >= 5
-                && frame[0] == ApduCommands.CLA_ISO && frame[1] == ApduCommands.INS_SELECT) {
+        if (isSelect) {
             int lc = frame[4] & 0xFF;
             if (frame.length >= 5 + lc && lc > 0) {
                 activeSelectedAidHex = ApduCommands.bytesToHexCompact(Arrays.copyOfRange(frame, 5, 5 + lc));
             }
-        }
-
-        CardResponse remoteResp = tryTransmitApdu(serverBaseUrl, cmdHex, frame, startNs);
-        if (remoteResp != null) {
-            return remoteResp;
-        }
-
-        for (String candidate : CANDIDATE_BASE_URLS) {
-            if (candidate.equalsIgnoreCase(serverBaseUrl)) continue;
-            remoteResp = tryTransmitApdu(candidate, cmdHex, frame, startNs);
+            CardResponse remoteResp = discoverCard(cmdHex, frame, startNs);
             if (remoteResp != null) {
-                this.serverBaseUrl = candidate;
                 return remoteResp;
+            }
+            cardSession = LOCAL_SESSION;
+        } else {
+            if (cardSession == null) {
+                selectCampusApplet();
+            }
+            if (!isOfflineCardSession()) {
+                CardResponse remoteResp = tryTransmitApdu(cardSession, cmdHex, frame, startNs);
+                if (remoteResp != null) {
+                    return remoteResp;
+                }
+                cardSession = null;
+                activeSelectedAidHex = "";
+                long elapsedMs = (System.nanoTime() - startNs) / 1_000_000;
+                recordApduLog(cmdHex, "(không có phản hồi)", elapsedMs);
+                return new CardResponse(null, ApduCommands.SW_NO_RESPONSE, elapsedMs, cmdHex, "");
             }
         }
 
@@ -217,19 +236,45 @@ public class ApduClient {
         return new CardResponse(dataBytes, sw, elapsedMs, cmdHex, rawRespHex);
     }
 
+    private CardResponse discoverCard(String cmdHex, byte[] frame, long startNs) {
+        CardResponse resp = tryTransmitApdu(serverBaseUrl, cmdHex, frame, startNs);
+        if (resp != null) {
+            cardSession = serverBaseUrl;
+            return resp;
+        }
+        for (String candidate : CANDIDATE_BASE_URLS) {
+            if (candidate.equalsIgnoreCase(serverBaseUrl)) continue;
+            resp = tryTransmitApdu(candidate, cmdHex, frame, startNs);
+            if (resp != null) {
+                this.serverBaseUrl = candidate;
+                cardSession = candidate;
+                return resp;
+            }
+        }
+        return null;
+    }
+
+    private static int apduReadTimeoutMs(byte[] frame) {
+        if (frame[1] == ApduCommands.INS_SELECT) return 3500;
+        boolean generatesKey = frame[1] == ApduCommands.INS_GET_PUBLIC_KEY && frame[2] == ApduCommands.P1_GEN_RSA_KEYPAIR;
+        return generatesKey ? 30000 : 10000;
+    }
+
     private CardResponse tryTransmitApdu(String baseUrl, String cmdHex, byte[] frame, long startNs) {
         try {
             URL url = new URL(baseUrl + "/api/apdu");
             HttpURLConnection conn = (HttpURLConnection) url.openConnection();
             conn.setRequestMethod("POST");
             conn.setConnectTimeout(1800);
-            conn.setReadTimeout(3500);
+            conn.setReadTimeout(apduReadTimeoutMs(frame));
             conn.setRequestProperty("Content-Type", "application/json; charset=utf-8");
             conn.setDoOutput(true);
 
-            String payload = "{\"apdu\":\"" + cmdHex.replace(" ", "") + "\"}";
+            byte[] payload = ("{\"apdu\":\"" + cmdHex.replace(" ", "") + "\"}").getBytes(StandardCharsets.UTF_8);
+            // Streaming mode stops HttpURLConnection from resending the body by itself.
+            conn.setFixedLengthStreamingMode(payload.length);
             try (OutputStream os = conn.getOutputStream()) {
-                os.write(payload.getBytes(StandardCharsets.UTF_8));
+                os.write(payload);
             }
 
             if (conn.getResponseCode() == 200) {
@@ -960,6 +1005,9 @@ public class ApduClient {
         return executeHttpWithResult("DELETE", path, null);
     }
 
+    private static final String NO_REPLY_JSON = "{\"message\":\"Máy chủ không trả lời nên chưa biết kết quả. "
+            + "Hãy kiểm tra lại trước khi thao tác lần nữa.\"}";
+
     private HttpJsonResult executeHttpWithResult(String method, String path, String jsonBody) {
         HttpJsonResult res = tryHttpWithResult(method, serverBaseUrl + path, jsonBody);
         if (res != null) return res;
@@ -975,13 +1023,18 @@ public class ApduClient {
         return new HttpJsonResult(0, "");
     }
 
+    /**
+     * Returns null when the next server may be tried: the server was not reached, or a GET failed.
+     * Once a change was sent it is not sent again, because the server may have applied it.
+     */
     private HttpJsonResult tryHttpWithResult(String method, String fullUrl, String jsonBody) {
+        boolean changeSent = false;
         try {
             URL url = new URL(fullUrl);
             HttpURLConnection conn = (HttpURLConnection) url.openConnection();
             conn.setRequestMethod(method);
             conn.setConnectTimeout(2200);
-            conn.setReadTimeout(4000);
+            conn.setReadTimeout("GET".equals(method) ? 4000 : 15000);
             String token = this.adminAuthToken;
             if (token != null && !token.isEmpty()) {
                 conn.setRequestProperty("Authorization", "Bearer " + token);
@@ -989,9 +1042,16 @@ public class ApduClient {
             if (jsonBody != null && ("POST".equals(method) || "PUT".equals(method))) {
                 conn.setRequestProperty("Content-Type", "application/json; charset=utf-8");
                 conn.setDoOutput(true);
+                byte[] payload = jsonBody.getBytes(StandardCharsets.UTF_8);
+                conn.setFixedLengthStreamingMode(payload.length);
+                conn.connect();
+                changeSent = true;
                 try (OutputStream os = conn.getOutputStream()) {
-                    os.write(jsonBody.getBytes(StandardCharsets.UTF_8));
+                    os.write(payload);
                 }
+            } else if (!"GET".equals(method)) {
+                conn.connect();
+                changeSent = true;
             }
             int code = conn.getResponseCode();
             InputStream is = (code >= 200 && code < 300) ? conn.getInputStream() : conn.getErrorStream();
@@ -1003,7 +1063,7 @@ public class ApduClient {
             }
             return new HttpJsonResult(code, respBody);
         } catch (Exception ignored) {
-            return null;
+            return changeSent ? new HttpJsonResult(0, NO_REPLY_JSON) : null;
         }
     }
 
@@ -1013,37 +1073,7 @@ public class ApduClient {
     }
 
     private void postJsonSilently(String path, String jsonBody) {
-        if (tryPost(serverBaseUrl + path, jsonBody)) return;
-
-        for (String candidate : CANDIDATE_BASE_URLS) {
-            if (candidate.equalsIgnoreCase(serverBaseUrl)) continue;
-            if (tryPost(candidate + path, jsonBody)) {
-                this.serverBaseUrl = candidate;
-                return;
-            }
-        }
-    }
-
-    private boolean tryPost(String fullUrl, String jsonBody) {
-        try {
-            URL url = new URL(fullUrl);
-            HttpURLConnection conn = (HttpURLConnection) url.openConnection();
-            conn.setRequestMethod("POST");
-            conn.setConnectTimeout(2000);
-            conn.setReadTimeout(3500);
-            conn.setRequestProperty("Content-Type", "application/json; charset=utf-8");
-            String token = this.adminAuthToken;
-            if (token != null && !token.isEmpty()) {
-                conn.setRequestProperty("Authorization", "Bearer " + token);
-            }
-            conn.setDoOutput(true);
-            try (OutputStream os = conn.getOutputStream()) {
-                os.write(jsonBody.getBytes(StandardCharsets.UTF_8));
-            }
-            return conn.getResponseCode() == 200;
-        } catch (Exception ignored) {
-            return false;
-        }
+        postJsonWithResult(path, jsonBody);
     }
 
     private String getJsonSilently(String path) {
@@ -1648,9 +1678,9 @@ public class ApduClient {
                     return withSw(bos.toByteArray(), 0x9000);
                 }
                 case 0x40:
-                    return handleWalletMutation(true, cdata);
                 case 0x41:
-                    return handleWalletMutation(false, cdata);
+                    // Money moves only on a real card: a payment made here would never reach it.
+                    return swOnly(ApduCommands.SW_FUNCTION_NOT_SUPPORTED);
                 case 0x42: {
                     if (!walletPinValidated || walletAdminLocked) return swOnly(0x6982);
                     return withSw(new byte[]{
@@ -1663,54 +1693,6 @@ public class ApduClient {
                 default:
                     return swOnly(0x6D00);
             }
-        }
-
-        private static final int MAX_WALLET_BALANCE = 50_000_000;
-
-        private byte[] handleWalletMutation(boolean isCredit, byte[] cdata) throws Exception {
-            if (!walletPinValidated || walletAdminLocked) return swOnly(0x6982);
-            if (cdata.length < 8) return swOnly(0x6700);
-            int amount = ((cdata[0] & 0xFF) << 24)
-                    | ((cdata[1] & 0xFF) << 16)
-                    | ((cdata[2] & 0xFF) << 8)
-                    | (cdata[3] & 0xFF);
-            int tsInt = ((cdata[4] & 0xFF) << 24)
-                    | ((cdata[5] & 0xFF) << 16)
-                    | ((cdata[6] & 0xFF) << 8)
-                    | (cdata[7] & 0xFF);
-            if (amount <= 0) return swOnly(0x6984);
-
-            if (isCredit) {
-                if ((long) walletBalance + amount > MAX_WALLET_BALANCE) {
-                    return swOnly(ApduCommands.SW_FILE_FULL);
-                }
-                walletBalance += amount;
-            } else {
-                if (walletBalance < amount) return swOnly(ApduCommands.SW_CONDITIONS_NOT_SATISFIED);
-                walletBalance -= amount;
-            }
-            if (activeCardId != null) {
-                perCardBalances.put(activeCardId.toUpperCase(java.util.Locale.US), walletBalance);
-            }
-
-            byte logType = (byte) (isCredit ? 5 : 6);
-            byte logCode = (byte) (isCredit ? ApduCommands.INS_WALLET_CREDIT : ApduCommands.INS_WALLET_DEBIT);
-            addWalletLog(logType, new byte[]{0x00, logCode, cdata[4], cdata[5], cdata[6], cdata[7]});
-
-            byte[] canonicalPayload = ApduCommands.buildCanonicalWalletReceipt(logCode, amount, walletBalance, tsInt);
-            Signature sig = Signature.getInstance("SHA1withRSA");
-            sig.initSign(walletRsaKeyPair.getPrivate());
-            sig.update(canonicalPayload);
-            return withSw(sig.sign(), 0x9000);
-        }
-
-        private void addWalletLog(byte type, byte[] cdata) {
-            int pos = walletLogHead * 7;
-            walletLogs[pos] = type;
-            int copyLen = Math.min(6, cdata.length);
-            System.arraycopy(cdata, 0, walletLogs, pos + 1, copyLen);
-            walletLogHead = (byte) ((walletLogHead + 1) % 10);
-            if (walletLogCount < 10) walletLogCount++;
         }
 
         private void addLog(byte type, byte[] cdata) {
