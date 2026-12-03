@@ -1,6 +1,5 @@
 package com.example.smartstudentid.ui.admin;
 
-import android.app.AlertDialog;
 import android.app.DatePickerDialog;
 import android.content.Intent;
 import android.graphics.Bitmap;
@@ -20,15 +19,18 @@ import android.widget.CheckBox;
 import android.widget.EditText;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
-import android.widget.ScrollView;
-import android.widget.Spinner;
+import android.widget.RadioButton;
+import android.widget.RadioGroup;
 import android.widget.TextView;
 import android.widget.Toast;
 
 import androidx.activity.result.ActivityResultLauncher;
 import androidx.activity.result.PickVisualMediaRequest;
 import androidx.activity.result.contract.ActivityResultContracts;
+import androidx.annotation.DrawableRes;
 import androidx.annotation.NonNull;
+import androidx.appcompat.app.AlertDialog;
+import androidx.core.content.ContextCompat;
 import androidx.core.content.FileProvider;
 import androidx.recyclerview.widget.LinearLayoutManager;
 import androidx.recyclerview.widget.RecyclerView;
@@ -47,6 +49,7 @@ import com.example.smartstudentid.security.BaseSecureActivity;
 import com.example.smartstudentid.security.EncryptedCacheManager;
 import com.example.smartstudentid.ui.student.QrScannerActivity;
 import com.google.android.material.button.MaterialButton;
+import com.google.android.material.card.MaterialCardView;
 import com.google.android.material.tabs.TabLayout;
 import com.google.android.material.textfield.TextInputLayout;
 import com.google.gson.JsonArray;
@@ -71,8 +74,8 @@ import java.util.Locale;
  *    into the Server's `cards` table (`POST /api/cards`).
  * 2. Unblock Card by Admin PUK: Sends 8-digit PUK (INS 0x12) to invoke OwnerPIN.resetAndUnblock()
  *    and updates the Server's `cards` table (`POST /api/cards/unblock`).
- * 3. Card Action Sheet: Tapping an issued card opens 3 actions (edit student info, unlock with PUK,
- *    lock with PUK). The card is mounted on the reader automatically inside each action.
+ * 3. Card Action Sheet: Tapping an issued card opens the actions its status allows. The card is mounted
+ *    on the reader automatically inside each action that needs the chip.
  * 4. Academic & Library Summary: Queries `cards`, `attendance_logs`, and `book_loans` from Server SQLite.
  */
 public class AdminDashboardActivity extends BaseSecureActivity {
@@ -84,6 +87,8 @@ public class AdminDashboardActivity extends BaseSecureActivity {
     private EditText etIssueInitialBalance;
     private AutoCompleteTextView actvIssueDepartment;
     private TextView tvIssueCardLog;
+    private View llCardActionBanner;
+    private ImageView ivCardActionIcon;
     private TextView tvCardActionStatus;
     private TextView tvIssuedCardsCount;
     private RecyclerView rvIssuedCards;
@@ -121,12 +126,16 @@ public class AdminDashboardActivity extends BaseSecureActivity {
     private long lastInteractionTouchMs = 0L;
 
     private EditText etSearchCards;
-    private MaterialButton btnFilterAll;
-    private MaterialButton btnFilterActive;
-    private MaterialButton btnFilterLocked;
-    private MaterialButton btnFilterRevoked;
-    private MaterialButton btnFilterExpired;
-    private String activeStatusFilter = "ALL";
+    private TextView tvTotalCards;
+    private LinearLayout llStatusBar;
+    private View btnFilterAll;
+    /** Overview tiles, indexed by {@link AdminCardStatus#ordinal()}. */
+    private final MaterialCardView[] statusTiles = new MaterialCardView[AdminCardStatus.values().length];
+    /** Status the list is limited to; null shows every card. */
+    private AdminCardStatus activeStatusFilter;
+    private View llListState;
+    private boolean cardsLoading = true;
+    private String cardsLoadError;
     private String searchQuery = "";
     private String activeReaderStudentId = "";
     private ActivityResultLauncher<Intent> scanIdentityQrLauncher;
@@ -242,7 +251,10 @@ public class AdminDashboardActivity extends BaseSecureActivity {
         actvIssueDepartment.setText(DEPARTMENTS[0], false);
 
         tvIssueCardLog = findViewById(R.id.tvIssueCardLog);
+        llCardActionBanner = findViewById(R.id.llCardActionBanner);
+        ivCardActionIcon = findViewById(R.id.ivCardActionIcon);
         tvCardActionStatus = findViewById(R.id.tvCardActionStatus);
+        findViewById(R.id.btnCloseCardAction).setOnClickListener(v -> hideCardActionStatus());
         tvIssuedCardsCount = findViewById(R.id.tvIssuedCardsCount);
         rvIssuedCards = findViewById(R.id.rvIssuedCards);
 
@@ -256,7 +268,7 @@ public class AdminDashboardActivity extends BaseSecureActivity {
         TextView tvAdminIdentitySubtitle = findViewById(R.id.tvAdminIdentitySubtitle);
         if (tvAdminIdentitySubtitle != null) {
             AdminSessionManager adm = AdminSessionManager.getInstance(this);
-            tvAdminIdentitySubtitle.setText(adm.getFullName());
+            tvAdminIdentitySubtitle.setText(adm.getFullName() + " • " + AdminLabels.role(adm.getRole()));
         }
 
         Button btnBackToLogin = findViewById(R.id.btnBackToLogin);
@@ -270,6 +282,7 @@ public class AdminDashboardActivity extends BaseSecureActivity {
             tabLayoutAdmin.addOnTabSelectedListener(new TabLayout.OnTabSelectedListener() {
                 @Override
                 public void onTabSelected(TabLayout.Tab tab) {
+                    hideCardActionStatus();
                     if (tab.getPosition() == 0) {
                         if (scrollTabManageCards != null) scrollTabManageCards.setVisibility(View.VISIBLE);
                         if (scrollTabCreateCard != null) scrollTabCreateCard.setVisibility(View.GONE);
@@ -301,16 +314,20 @@ public class AdminDashboardActivity extends BaseSecureActivity {
         btnIssueNewCard.setOnClickListener(v -> handleIssueNewCard());
 
         etSearchCards = findViewById(R.id.etSearchCards);
+        tvTotalCards = findViewById(R.id.tvTotalCards);
+        llStatusBar = findViewById(R.id.llStatusBar);
+        llListState = findViewById(R.id.llListState);
         btnFilterAll = findViewById(R.id.btnFilterAll);
-        btnFilterActive = findViewById(R.id.btnFilterActive);
-        btnFilterLocked = findViewById(R.id.btnFilterLocked);
-        btnFilterRevoked = findViewById(R.id.btnFilterRevoked);
-        btnFilterExpired = findViewById(R.id.btnFilterExpired);
+        btnFilterAll.setOnClickListener(v -> setStatusFilter(null));
+        bindStatusTile(R.id.tileFilterActive, AdminCardStatus.ACTIVE);
+        bindStatusTile(R.id.tileFilterLocked, AdminCardStatus.PIN_LOCKED);
+        bindStatusTile(R.id.tileFilterRevoked, AdminCardStatus.REVOKED);
+        bindStatusTile(R.id.tileFilterExpired, AdminCardStatus.EXPIRED);
 
-        View btnScanIdentityQr = findViewById(R.id.btnScanIdentityQr);
-        View btnViewAuditLogs = findViewById(R.id.btnViewAuditLogs);
-        View btnManageStaff = findViewById(R.id.btnManageStaff);
-        View btnRefreshCards = findViewById(R.id.btnRefreshCards);
+        View btnScanIdentityQr = bindTool(R.id.btnScanIdentityQr, AdminUi.Tone.BLUE, R.drawable.ic_nav_qr, "Quét QR");
+        View btnViewAuditLogs = bindTool(R.id.btnViewAuditLogs, AdminUi.Tone.VIOLET, R.drawable.ic_history, "Nhật ký");
+        View btnManageStaff = bindTool(R.id.btnManageStaff, AdminUi.Tone.AMBER, R.drawable.ic_group, "Nhân sự");
+        View btnRefreshCards = bindTool(R.id.btnRefreshCards, AdminUi.Tone.GREEN, R.drawable.ic_refresh, "Làm mới");
 
         if (btnScanIdentityQr != null) {
             btnScanIdentityQr.setOnClickListener(v -> {
@@ -338,12 +355,26 @@ public class AdminDashboardActivity extends BaseSecureActivity {
                 public void afterTextChanged(Editable s) {}
             });
         }
-        if (btnFilterAll != null) btnFilterAll.setOnClickListener(v -> setStatusFilter("ALL"));
-        if (btnFilterActive != null) btnFilterActive.setOnClickListener(v -> setStatusFilter("ACTIVE"));
-        if (btnFilterLocked != null) btnFilterLocked.setOnClickListener(v -> setStatusFilter("PIN_LOCKED"));
-        if (btnFilterRevoked != null) btnFilterRevoked.setOnClickListener(v -> setStatusFilter("REVOKED"));
-        if (btnFilterExpired != null) btnFilterExpired.setOnClickListener(v -> setStatusFilter("EXPIRED"));
-        updateFilterButtonsUi();
+        updateOverview();
+    }
+
+    private void bindStatusTile(int tileId, AdminCardStatus status) {
+        MaterialCardView tile = findViewById(tileId);
+        ((TextView) tile.findViewById(R.id.tvStatLabel)).setText(status.label);
+        tile.findViewById(R.id.vStatDot).setBackgroundTintList(
+                ContextCompat.getColorStateList(this, status.markColor));
+        tile.setOnClickListener(v -> setStatusFilter(activeStatusFilter == status ? null : status));
+        statusTiles[status.ordinal()] = tile;
+    }
+
+    private View bindTool(int toolId, AdminUi.Tone tone, @DrawableRes int icon, String label) {
+        View tool = findViewById(toolId);
+        tool.findViewById(R.id.flToolTile).setBackgroundResource(tone.tile);
+        ImageView iconView = tool.findViewById(R.id.ivToolIcon);
+        iconView.setImageResource(icon);
+        AdminUi.tint(iconView, tone.color);
+        ((TextView) tool.findViewById(R.id.tvToolLabel)).setText(label);
+        return tool;
     }
 
     private void setupRecyclerView() {
@@ -355,30 +386,52 @@ public class AdminDashboardActivity extends BaseSecureActivity {
         updateIssuedCardsCount();
     }
 
-    private void setStatusFilter(String status) {
+    private void setStatusFilter(AdminCardStatus status) {
         activeStatusFilter = status;
-        updateFilterButtonsUi();
+        updateOverview();
         applyCardFilters();
     }
 
-    private void updateFilterButtonsUi() {
-        MaterialButton[] btns = {btnFilterAll, btnFilterActive, btnFilterLocked, btnFilterRevoked, btnFilterExpired};
-        String[] keys = {"ALL", "ACTIVE", "PIN_LOCKED", "REVOKED", "EXPIRED"};
-        for (int i = 0; i < btns.length; i++) {
-            if (btns[i] == null) continue;
-            boolean active = keys[i].equals(activeStatusFilter);
-            btns[i].setBackgroundTintList(android.content.res.ColorStateList.valueOf(
-                    active ? 0xFF2563EB : 0xFFEFF6FF));
-            btns[i].setTextColor(active ? 0xFFFFFFFF : 0xFF1D4ED8);
+    /** Counts per status, their shares in the bar, and which tile is the active filter. */
+    private void updateOverview() {
+        boolean known = !cardsLoading && cardsLoadError == null || !allIssuedCards.isEmpty();
+        int[] counts = AdminCardStatus.count(allIssuedCards);
+        tvTotalCards.setText(known ? String.valueOf(allIssuedCards.size()) : "–");
+        btnFilterAll.setVisibility(activeStatusFilter != null ? View.VISIBLE : View.INVISIBLE);
+
+        llStatusBar.removeAllViews();
+        for (AdminCardStatus status : AdminCardStatus.values()) {
+            int count = counts[status.ordinal()];
+            boolean selected = status == activeStatusFilter;
+            MaterialCardView tile = statusTiles[status.ordinal()];
+            ((TextView) tile.findViewById(R.id.tvStatValue)).setText(known ? String.valueOf(count) : "–");
+            tile.setCardBackgroundColor(getColor(selected ? R.color.brand_50 : R.color.slate_50));
+            tile.setStrokeColor(getColor(selected ? R.color.brand_600 : R.color.slate_200));
+            tile.setStrokeWidth(AdminUi.dp(this, selected ? 2 : 1));
+            tile.setContentDescription(status.label + ": " + (known ? count + " thẻ" : "chưa có dữ liệu")
+                    + (selected ? ", đang lọc" : ""));
+            if (count > 0) addStatusBarSegment(status.markColor, count);
         }
+        if (llStatusBar.getChildCount() == 0) addStatusBarSegment(R.color.slate_200, 1);
+    }
+
+    private void addStatusBarSegment(int color, int weight) {
+        View segment = new View(this);
+        android.graphics.drawable.GradientDrawable shape = new android.graphics.drawable.GradientDrawable();
+        shape.setColor(getColor(color));
+        shape.setCornerRadius(AdminUi.dp(this, 4));
+        segment.setBackground(shape);
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.MATCH_PARENT, weight);
+        if (llStatusBar.getChildCount() > 0) lp.setMarginStart(AdminUi.dp(this, 2));
+        llStatusBar.addView(segment, lp);
     }
 
     private void applyCardFilters() {
         issuedCards.clear();
         String q = searchQuery != null ? searchQuery.toLowerCase(Locale.ROOT) : "";
         for (StudentCardRecord rec : allIssuedCards) {
-            String eff = rec.getEffectiveStatus();
-            if (!"ALL".equals(activeStatusFilter) && !activeStatusFilter.equals(eff)) {
+            if (activeStatusFilter != null && activeStatusFilter != AdminCardStatus.of(rec)) {
                 continue;
             }
             if (!q.isEmpty()) {
@@ -403,12 +456,53 @@ public class AdminDashboardActivity extends BaseSecureActivity {
                 tvIssuedCardsCount.setText(issuedCards.size() + "/" + allIssuedCards.size() + " thẻ");
             }
         }
+        updateListState();
+    }
+
+    /** Explains an empty list: still loading, server error, nothing issued yet, or nothing matches. */
+    private void updateListState() {
+        tvIssuedCardsCount.setVisibility(allIssuedCards.isEmpty() ? View.GONE : View.VISIBLE);
+        if (!issuedCards.isEmpty()) {
+            llListState.setVisibility(View.GONE);
+            return;
+        }
+        if (cardsLoading && allIssuedCards.isEmpty()) {
+            showListState(R.drawable.ic_cached, "Đang tải danh sách thẻ...", "", null, null);
+        } else if (cardsLoadError != null) {
+            showListState(R.drawable.ic_info, "Không tải được danh sách thẻ", cardsLoadError,
+                    "Thử lại", this::loadCentralDatabaseFromServer);
+        } else if (allIssuedCards.isEmpty()) {
+            showListState(R.drawable.ic_nav_card, "Chưa có thẻ nào", "Phát hành thẻ đầu tiên cho sinh viên.",
+                    "Tạo thẻ mới", () -> {
+                        TabLayout.Tab tab = tabLayoutAdmin.getTabAt(1);
+                        if (tab != null) tab.select();
+                    });
+        } else {
+            showListState(R.drawable.ic_search, "Không có thẻ phù hợp",
+                    "Thử từ khóa khác hoặc bỏ bộ lọc trạng thái.", "Xóa tìm kiếm và bộ lọc", () -> {
+                        etSearchCards.setText("");
+                        setStatusFilter(null);
+                    });
+        }
+    }
+
+    private void showListState(@DrawableRes int icon, String title, String subtitle, String action, Runnable onAction) {
+        llListState.setVisibility(View.VISIBLE);
+        ((ImageView) findViewById(R.id.ivListStateIcon)).setImageResource(icon);
+        ((TextView) findViewById(R.id.tvListStateTitle)).setText(title);
+        AdminUi.setTextOrHide(findViewById(R.id.tvListStateSub), subtitle);
+        MaterialButton button = findViewById(R.id.btnListState);
+        AdminUi.setTextOrHide(button, action);
+        button.setOnClickListener(onAction == null ? null : v -> onAction.run());
     }
 
     /**
      * Fetches `cards` directly from the central Server SQLite (`smartcard.db`) with Bearer token auth.
      */
     private void loadCentralDatabaseFromServer() {
+        cardsLoading = true;
+        cardsLoadError = null;
+        updateListState();
         ApduThreadPool.getInstance().execute(() -> {
             ApduClient client = ApduClient.getInstance();
             ApduClient.HttpJsonResult res = client.fetchCardsWithResult();
@@ -426,19 +520,17 @@ public class AdminDashboardActivity extends BaseSecureActivity {
             activeReaderStudentId = result.activeReaderStudentId != null
                     ? result.activeReaderStudentId
                     : "";
+            cardsLoading = false;
             allIssuedCards.clear();
             if (result.cards == null) {
-                issuedCards.clear();
-                adapter.notifyDataSetChanged();
-                updateIssuedCardsCount();
-                String errMsg = result.errorMessage != null
+                cardsLoadError = result.errorMessage != null
                         ? result.errorMessage
-                        : "Không kết nối được Máy chủ CSDL (BridgeServer cổng 8080)";
-                Toast.makeText(this, errMsg, Toast.LENGTH_SHORT).show();
-                return;
+                        : "Không kết nối được máy chủ. Vui lòng kiểm tra mạng rồi thử lại.";
+                Toast.makeText(this, cardsLoadError, Toast.LENGTH_SHORT).show();
+            } else {
+                allIssuedCards.addAll(result.cards);
             }
-
-            allIssuedCards.addAll(result.cards);
+            updateOverview();
             applyCardFilters();
         });
     }
@@ -484,7 +576,6 @@ public class AdminDashboardActivity extends BaseSecureActivity {
         DatePickerDialog dpd = new DatePickerDialog(this, (view, year, month, dayOfMonth) -> {
             String formatted = String.format(Locale.getDefault(), "%02d/%02d/%04d", dayOfMonth, month + 1, year);
             targetInput.setText(formatted);
-            targetInput.setError(null);
         }, c.get(Calendar.YEAR), c.get(Calendar.MONTH), c.get(Calendar.DAY_OF_MONTH));
 
         // Limit date to realistic student age (at least 15 years old)
@@ -512,10 +603,7 @@ public class AdminDashboardActivity extends BaseSecureActivity {
                         }
                     }
                     if (activeEditAvatarHint != null) {
-                        activeEditAvatarHint.setText(String.format(Locale.US,
-                                "Đã chọn ảnh mới (WebP %.1f KB • %d gói APDU)",
-                                webpBytes.length / 1024.0,
-                                ImageOptimizer.calculateApduPacketCount(webpBytes.length)));
+                        activeEditAvatarHint.setText("Đã chọn ảnh mới");
                     }
                 });
     }
@@ -550,7 +638,7 @@ public class AdminDashboardActivity extends BaseSecureActivity {
      */
     private void showIssueAvatarSourceDialog() {
         String[] options = new String[]{"Chọn ảnh từ thư viện", "Chụp ảnh mới"};
-        new AlertDialog.Builder(this)
+        AdminUi.dialog(this)
                 .setTitle("Ảnh chân dung thẻ sinh viên")
                 .setItems(options, (dialog, which) -> {
                     if (which == 0) {
@@ -576,8 +664,7 @@ public class AdminDashboardActivity extends BaseSecureActivity {
                     getPackageName() + ".fileprovider", captureFile);
             takeIssuePhotoLauncher.launch(pendingCameraUri);
         } catch (Exception e) {
-            Toast.makeText(this, "Không mở được camera: " + e.getMessage(),
-                    Toast.LENGTH_SHORT).show();
+            Toast.makeText(this, "Không mở được camera.", Toast.LENGTH_SHORT).show();
         }
     }
 
@@ -588,8 +675,7 @@ public class AdminDashboardActivity extends BaseSecureActivity {
         if (uri == null) return;
         issueAvatarProcessing = true;
         if (tvIssueCardLog != null) {
-            tvIssueCardLog.setVisibility(View.VISIBLE);
-            tvIssueCardLog.setText("Đang xử lý ảnh: Resize 150×150 → WebP 75%...");
+            setIssueLog("Đang xử lý ảnh...");
         }
 
         ApduThreadPool.getInstance().execute(
@@ -600,7 +686,7 @@ public class AdminDashboardActivity extends BaseSecureActivity {
                     if (webpBytes == null || webpBytes.length == 0) {
                         pendingIssueAvatarWebp = null;
                         if (tvIssueCardLog != null) {
-                            tvIssueCardLog.setText("❌ Không đọc được ảnh đã chọn. Vui lòng chọn ảnh khác.");
+                            setIssueLog("❌ Không đọc được ảnh đã chọn. Vui lòng chọn ảnh khác.");
                         }
                         Toast.makeText(this, "Không thể giải mã ảnh đã chọn!",
                                 Toast.LENGTH_SHORT).show();
@@ -616,15 +702,10 @@ public class AdminDashboardActivity extends BaseSecureActivity {
                         ivIssueAvatarPreview.setImageBitmap(preview);
                     }
                     if (tvIssueAvatarHint != null) {
-                        tvIssueAvatarHint.setText(String.format(Locale.US,
-                                "WebP %.1f KB • %d gói APDU (240 B)",
-                                webpBytes.length / 1024.0,
-                                ImageOptimizer.calculateApduPacketCount(webpBytes.length)));
+                        tvIssueAvatarHint.setText("Đã chọn ảnh");
                     }
                     if (tvIssueCardLog != null) {
-                        tvIssueCardLog.setText(String.format(Locale.US,
-                                "✓ Đã nạp ảnh WebP %.1f KB sẵn sàng ghi lên thẻ.",
-                                webpBytes.length / 1024.0));
+                        setIssueLog("✓ Ảnh đã sẵn sàng để ghi lên thẻ.");
                     }
                 });
     }
@@ -638,7 +719,7 @@ public class AdminDashboardActivity extends BaseSecureActivity {
         ivIssueAvatarPreview.setPadding(pad, pad, pad, pad);
         ivIssueAvatarPreview.setScaleType(ImageView.ScaleType.CENTER_INSIDE);
         if (tvIssueAvatarHint != null) {
-            tvIssueAvatarHint.setText("Tự động Resize 150×150 → WebP 75% (~3.5 KB)");
+            tvIssueAvatarHint.setText("Ảnh được tự thu nhỏ để ghi vừa lên thẻ");
         }
     }
 
@@ -660,18 +741,18 @@ public class AdminDashboardActivity extends BaseSecureActivity {
 
         // 1. Strict validation: Student ID
         if (studentId.isEmpty()) {
-            etIssueStudentId.setError("Vui lòng nhập Mã sinh viên!");
+            AdminUi.setFieldError(etIssueStudentId, "Vui lòng nhập Mã sinh viên!");
             etIssueStudentId.requestFocus();
             return;
         }
         if (!studentId.matches("^[a-zA-Z0-9_-]{4,20}$")) {
-            etIssueStudentId.setError("Mã sinh viên phải từ 4-20 ký tự (chữ, số, gạch nối, không chứa ký tự đặc biệt)!");
+            AdminUi.setFieldError(etIssueStudentId, "Mã sinh viên phải từ 4-20 ký tự (chữ, số, gạch nối, không chứa ký tự đặc biệt)!");
             etIssueStudentId.requestFocus();
             return;
         }
         for (StudentCardRecord existing : allIssuedCards) {
             if (existing.getStudentId() != null && existing.getStudentId().equalsIgnoreCase(studentId)) {
-                etIssueStudentId.setError("Mã sinh viên đã tồn tại! Hãy dùng chức năng Cấp lại thẻ nếu sinh viên làm mất/hỏng thẻ.");
+                AdminUi.setFieldError(etIssueStudentId, "Mã sinh viên đã tồn tại! Hãy dùng chức năng Cấp lại thẻ nếu sinh viên làm mất/hỏng thẻ.");
                 etIssueStudentId.requestFocus();
                 return;
             }
@@ -679,31 +760,31 @@ public class AdminDashboardActivity extends BaseSecureActivity {
 
         // 2. Strict validation: Class Name
         if (className.isEmpty()) {
-            etIssueClassName.setError("Vui lòng nhập Lớp!");
+            AdminUi.setFieldError(etIssueClassName, "Vui lòng nhập Lớp!");
             etIssueClassName.requestFocus();
             return;
         }
         if (className.contains("|") || className.contains(";")) {
-            etIssueClassName.setError("Tên lớp không hợp lệ!");
+            AdminUi.setFieldError(etIssueClassName, "Tên lớp không hợp lệ!");
             etIssueClassName.requestFocus();
             return;
         }
 
         // 3. Strict validation: Full Name
         if (fullName.isEmpty()) {
-            etIssueFullName.setError("Vui lòng nhập Họ và tên sinh viên!");
+            AdminUi.setFieldError(etIssueFullName, "Vui lòng nhập Họ và tên sinh viên!");
             etIssueFullName.requestFocus();
             return;
         }
         if (fullName.length() < 2 || fullName.contains("|") || fullName.matches(".*\\d.*")) {
-            etIssueFullName.setError("Họ và tên không hợp lệ (không chứa số hoặc ký tự đặc biệt)!");
+            AdminUi.setFieldError(etIssueFullName, "Họ và tên không hợp lệ (không chứa số hoặc ký tự đặc biệt)!");
             etIssueFullName.requestFocus();
             return;
         }
 
         // 4. Strict validation: Date of Birth
         if (dob.isEmpty() || !isValidDateOfBirth(dob)) {
-            etIssueDob.setError("Ngày sinh không hợp lệ! Vui lòng chọn ngày sinh chuẩn (dd/mm/yyyy, độ tuổi 16-70)");
+            AdminUi.setFieldError(etIssueDob, "Ngày sinh không hợp lệ! Vui lòng chọn ngày sinh chuẩn (dd/mm/yyyy, độ tuổi 16-70)");
             showDatePickerDialog();
             return;
         }
@@ -723,21 +804,20 @@ public class AdminDashboardActivity extends BaseSecureActivity {
             try {
                 long parsedBal = Long.parseLong(rawInitBal);
                 if (parsedBal < 0 || parsedBal > 50_000_000L || (parsedBal > 0 && parsedBal % 1000L != 0)) {
-                    etIssueInitialBalance.setError("Số dư phải từ 0 đến 50.000.000 đ (bội số 1.000 đ)!");
+                    AdminUi.setFieldError(etIssueInitialBalance, "Số dư phải từ 0 đến 50.000.000 đ (bội số 1.000 đ)!");
                     etIssueInitialBalance.requestFocus();
                     return;
                 }
                 initialBalance = (int) parsedBal;
             } catch (NumberFormatException e) {
-                etIssueInitialBalance.setError("Số dư không hợp lệ!");
+                AdminUi.setFieldError(etIssueInitialBalance, "Số dư không hợp lệ!");
                 etIssueInitialBalance.requestFocus();
                 return;
             }
         }
         final int finalInitialBalance = initialBalance;
 
-        tvIssueCardLog.setVisibility(View.VISIBLE);
-        tvIssueCardLog.setText("Đang phát hành thẻ...");
+        setIssueLog("Đang phát hành thẻ...");
         StudentCardRecord newCard = new StudentCardRecord(
                 studentId, fullName, dob, className, dept, "123456", false, 85, 0
         );
@@ -752,16 +832,16 @@ public class AdminDashboardActivity extends BaseSecureActivity {
                     studentId, newCard.toPipeDelimitedString(), "123456");
             if (!actRes.isOk()) {
                 return new IssueCardOutcome(false, actRes.statusCode,
-                        actRes.extractMessage("Không thể chuẩn bị phôi thẻ mới (Mã " + actRes.statusCode + ")"), null);
+                        actRes.extractMessage("Không thể chuẩn bị phôi thẻ mới. Vui lòng thử lại."));
             }
             CardResponse selCampus = client.selectCampusApplet();
             if (!selCampus.isSuccess()) {
-                return new IssueCardOutcome(false, 200, "Không chọn được SmartCampusApplet (SW=" + selCampus.getSwHex() + ")", null);
+                return new IssueCardOutcome(false, 200, "Không đọc được thẻ sinh viên. Vui lòng thử lại.");
             }
             CardResponse pinResp = client.sendApdu(ApduCommands.CLA_SMART_STUDENT, ApduCommands.INS_VERIFY_PIN,
                     (byte) 0x00, (byte) 0x00, "123456".getBytes(StandardCharsets.UTF_8));
             if (!pinResp.isSuccess()) {
-                return new IssueCardOutcome(false, 200, "Xác thực PIN khởi tạo thất bại (SW=" + pinResp.getSwHex() + ")", null);
+                return new IssueCardOutcome(false, 200, "Không xác thực được PIN mặc định của thẻ mới.");
             }
 
             // 2. Encrypt and store student profile in EEPROM using AES-128 (INS 0x20)
@@ -769,7 +849,7 @@ public class AdminDashboardActivity extends BaseSecureActivity {
             CardResponse infoResp = client.sendApdu(ApduCommands.CLA_SMART_STUDENT, ApduCommands.INS_SET_STUDENT_INFO,
                     (byte) 0x00, (byte) 0x00, utf8Info);
             if (!infoResp.isSuccess()) {
-                return new IssueCardOutcome(false, 200, "Ghi thông tin AES xuống thẻ thất bại (SW=" + infoResp.getSwHex() + ")", null);
+                return new IssueCardOutcome(false, 200, "Ghi thông tin sinh viên lên thẻ thất bại.");
             }
 
             // 3. Generate a new on-card RSA-1024 key pair on SmartCampusApplet (INS 0x13)
@@ -778,7 +858,7 @@ public class AdminDashboardActivity extends BaseSecureActivity {
             CardResponse expResp = client.sendApdu(ApduCommands.CLA_SMART_STUDENT,
                     ApduCommands.INS_GET_PUBLIC_KEY, ApduCommands.P1_GET_EXPONENT, (byte) 0x00, null);
             if (!modResp.isSuccess() || !expResp.isSuccess()) {
-                return new IssueCardOutcome(false, 200, "Sinh cặp khóa RSA-1024 trên SmartCampusApplet thất bại", null);
+                return new IssueCardOutcome(false, 200, "Không tạo được khóa bảo mật cho thẻ.");
             }
 
             newCard.setPublicKeyModulusHex(ApduCommands.bytesToHex(modResp.getData()));
@@ -794,44 +874,42 @@ public class AdminDashboardActivity extends BaseSecureActivity {
             }
             int packets = client.uploadAvatarInChunks(webpBytes);
             if (packets < 0) {
-                return new IssueCardOutcome(false, 200, "Ghi ảnh chân dung WebP lên thẻ thất bại", null);
+                return new IssueCardOutcome(false, 200, "Ghi ảnh chân dung lên thẻ thất bại.");
             }
 
             // 5. Generate independent RSA-1024 key pair on BankWalletApplet (AID ...07 01)
             CardResponse selWallet = client.selectWalletApplet();
             if (!selWallet.isSuccess()) {
-                return new IssueCardOutcome(false, 200, "Không chọn được BankWalletApplet (SW=" + selWallet.getSwHex() + ")", null);
+                return new IssueCardOutcome(false, 200, "Không đọc được ví trên thẻ. Vui lòng thử lại.");
             }
             CardResponse walletPinResp = client.sendApdu(ApduCommands.CLA_SMART_STUDENT, ApduCommands.INS_VERIFY_PIN,
                     (byte) 0x00, (byte) 0x00, "123456".getBytes(StandardCharsets.UTF_8));
             if (!walletPinResp.isSuccess()) {
-                return new IssueCardOutcome(false, 200, "Xác thực PIN ví khởi tạo thất bại (SW=" + walletPinResp.getSwHex() + ")", null);
+                return new IssueCardOutcome(false, 200, "Không xác thực được PIN mặc định của ví.");
             }
             CardResponse walletModResp = client.sendApdu(ApduCommands.CLA_SMART_STUDENT,
                     ApduCommands.INS_GET_PUBLIC_KEY, ApduCommands.P1_GEN_RSA_KEYPAIR, (byte) 0x00, null);
             CardResponse walletExpResp = client.sendApdu(ApduCommands.CLA_SMART_STUDENT,
                     ApduCommands.INS_GET_PUBLIC_KEY, ApduCommands.P1_GET_EXPONENT, (byte) 0x00, null);
             if (!walletModResp.isSuccess() || !walletExpResp.isSuccess()) {
-                return new IssueCardOutcome(false, 200, "Sinh cặp khóa RSA-1024 trên BankWalletApplet thất bại", null);
+                return new IssueCardOutcome(false, 200, "Không tạo được khóa bảo mật cho ví.");
             }
             newCard.setWalletPublicKeyModulusHex(ApduCommands.bytesToHex(walletModResp.getData()));
             newCard.setWalletPublicKeyExponentHex(ApduCommands.bytesToHex(walletExpResp.getData()));
             CardResponse selCampusBack = client.selectCampusApplet();
             if (!selCampusBack.isSuccess()) {
                 return new IssueCardOutcome(false, 200,
-                        "Không chọn lại được SmartCampusApplet (SW=" + selCampusBack.getSwHex() + ")", null);
+                        "Mất kết nối với thẻ khi đang phát hành. Vui lòng thử lại.");
             }
 
             // 6. Persist new card record into Server SQLite (`smartcard.db`) with createOnly=true
             ApduClient.HttpJsonResult syncRes = client.syncCardToServerDbWithResult(newCard, true, finalInitialBalance);
             if (!syncRes.isOk()) {
                 return new IssueCardOutcome(false, syncRes.statusCode,
-                        syncRes.extractMessage("Không thể lưu thẻ lên Máy chủ CSDL (Mã " + syncRes.statusCode + ")"), null);
+                        syncRes.extractMessage("Không lưu được thẻ lên máy chủ. Vui lòng thử lại."));
             }
 
-            String summary = "Modulus(" + modResp.getData().length + "B) | WebP("
-                    + (webpBytes.length / 1024.0) + "KB, " + packets + " APDU packets)";
-            return new IssueCardOutcome(true, syncRes.statusCode, summary, summary);
+            return new IssueCardOutcome(true, syncRes.statusCode, null);
         }, (outcome, mainBlockedMs, totalMs) -> {
             if (isFinishing() || isDestroyed()) return;
             if (outcome.statusCode == 401) {
@@ -839,8 +917,7 @@ public class AdminDashboardActivity extends BaseSecureActivity {
                 return;
             }
             if (!outcome.success) {
-                tvIssueCardLog.setVisibility(View.VISIBLE);
-                tvIssueCardLog.setText("❌ " + outcome.message);
+                setIssueLog("❌ " + outcome.message);
                 Toast.makeText(this, outcome.message, Toast.LENGTH_LONG).show();
                 return;
             }
@@ -850,8 +927,7 @@ public class AdminDashboardActivity extends BaseSecureActivity {
             pendingIssueAvatarWebp = null;
             resetIssueAvatarPreview();
 
-            tvIssueCardLog.setVisibility(View.VISIBLE);
-            tvIssueCardLog.setText("✓ Đã phát hành thẻ cho " + newCard.getFullName());
+            setIssueLog("✓ Đã phát hành thẻ cho " + newCard.getFullName());
             Toast.makeText(this, "Đã phát hành thẻ " + newCard.getStudentId() + "!",
                     Toast.LENGTH_SHORT).show();
 
@@ -877,96 +953,121 @@ public class AdminDashboardActivity extends BaseSecureActivity {
         final boolean success;
         final int statusCode;
         final String message;
-        final String summary;
 
-        IssueCardOutcome(boolean success, int statusCode, String message, String summary) {
+        IssueCardOutcome(boolean success, int statusCode, String message) {
             this.success = success;
             this.statusCode = statusCode;
             this.message = message;
-            this.summary = summary;
         }
+    }
+
+    private void setIssueLog(String message) {
+        AdminUi.Tone tone = AdminUi.noticeTone(message);
+        tvIssueCardLog.setVisibility(View.VISIBLE);
+        tvIssueCardLog.setText(message);
+        tvIssueCardLog.setTextColor(getColor(tone.color));
+        tvIssueCardLog.setBackgroundResource(tone.tile);
     }
 
     private void setCardActionStatus(String message, boolean success) {
         if (tvCardActionStatus == null) return;
-        tvCardActionStatus.setVisibility(View.VISIBLE);
-        tvCardActionStatus.setText(message);
-        tvCardActionStatus.setTextColor(success ? 0xFF059669 : 0xFFDC2626);
+        AdminUi.Tone tone = success ? AdminUi.noticeTone(message) : AdminUi.Tone.RED;
+        llCardActionBanner.setVisibility(View.VISIBLE);
+        llCardActionBanner.setBackgroundResource(tone.tile);
+        ivCardActionIcon.setImageResource(tone == AdminUi.Tone.GREEN ? R.drawable.ic_verified
+                : tone == AdminUi.Tone.RED ? R.drawable.ic_info : R.drawable.ic_cached);
+        AdminUi.tint(ivCardActionIcon, tone.color);
+        // The icon already says success or failure
+        tvCardActionStatus.setText(message.replaceFirst("^[✓❌⚠]\\s*", ""));
+        tvCardActionStatus.setTextColor(getColor(tone.color));
+    }
+
+    private void hideCardActionStatus() {
+        llCardActionBanner.setVisibility(View.GONE);
     }
 
     private String resolveCardPin(StudentCardRecord card) {
         return "";
     }
 
-    private EditText createCardDialogInput(String hint, String value) {
-        EditText et = new EditText(this);
-        et.setHint(hint);
-        et.setText(value != null ? value : "");
-        et.setTextSize(14f);
-        et.setMaxLines(1);
-        return et;
-    }
+    private static final int INPUT_TEXT = InputType.TYPE_CLASS_TEXT;
+    private static final int INPUT_PASSWORD = InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD;
+    private static final int INPUT_NUMBER = InputType.TYPE_CLASS_NUMBER;
+    private static final int INPUT_PIN = InputType.TYPE_CLASS_NUMBER | InputType.TYPE_NUMBER_VARIATION_PASSWORD;
 
     /**
      * Tapping a card in the list opens card lifecycle & management actions.
      */
     private void showCardActionsDialog(StudentCardRecord item) {
-        String status = item.getEffectiveStatus();
-        boolean isRevoked = "REVOKED".equals(status);
-        boolean isExpired = "EXPIRED".equals(status);
-        String title = item.getFullName() + " • " + item.getStudentId()
-                + (isRevoked ? " [Đã thu hồi]"
-                : (isExpired ? " [Hết hạn]" : (item.isCardLocked() ? " [Đang khóa]" : "")));
+        AdminCardStatus status = AdminCardStatus.of(item);
+        boolean isRevoked = status == AdminCardStatus.REVOKED;
+        boolean isExpired = status == AdminCardStatus.EXPIRED;
 
-        List<String> actionList = new ArrayList<>();
-        actionList.add("Xem chi tiết hồ sơ & lịch sử");
-        actionList.add("Gắn thẻ lên đầu đọc");
-        if (!isRevoked) {
-            if (!isExpired) {
-                actionList.add("Nạp tiền tại quầy (Cash-In)");
-            }
-            actionList.add("Sửa thông tin & ảnh thẻ");
-            actionList.add("Mở thẻ bằng PUK quản trị");
-            actionList.add("Khóa thẻ bằng PUK quản trị");
-            if (!isExpired) {
-                actionList.add("Mở khóa Ví riêng (BankWallet PUK)");
-            }
-            actionList.add("Thu hồi thẻ (Báo mất / Hỏng)");
+        AdminUi.Sheet sheet = AdminUi.sheet(this, "Thao tác với thẻ", "");
+        AdminUi.addCardSummary(sheet.content, item);
+        if (isRevoked && !safeStr(item.getRevokeReason()).isEmpty()) {
+            addGap(sheet.content);
+            AdminUi.addNote(sheet.content, AdminUi.Tone.RED, "Lý do thu hồi: " + item.getRevokeReason());
         }
-        actionList.add("Cấp lại thẻ mới (Re-issue)");
-        String[] actions = actionList.toArray(new String[0]);
 
-        new AlertDialog.Builder(this)
-                .setTitle(title)
-                .setItems(actions, (dialog, which) -> {
-                    String chosen = actions[which];
-                    if (chosen.startsWith("Xem chi tiết")) {
-                        loadAndShowCardDetail(item);
-                    } else if (chosen.startsWith("Gắn thẻ")) {
-                        mountCardOnReader(item);
-                    } else if (chosen.startsWith("Nạp tiền tại quầy")) {
-                        showCounterTopUpDialog(item);
-                    } else if (chosen.startsWith("Sửa thông tin")) {
+        AdminUi.addSection(sheet.content, "Thường dùng");
+        LinearLayout common = AdminUi.addPanel(sheet.content);
+        addSheetAction(sheet, common, AdminUi.Tone.BLUE, R.drawable.ic_person, "Xem chi tiết",
+                "Hồ sơ, giao dịch ví, sách mượn, nhật ký", () -> loadAndShowCardDetail(item));
+        if (!isRevoked && !isExpired) {
+            addSheetAction(sheet, common, AdminUi.Tone.GREEN, R.drawable.ic_nav_wallet, "Nạp tiền tại quầy",
+                    "Thu tiền mặt và cộng vào ví", () -> showCounterTopUpDialog(item));
+        }
+        if (!isRevoked) {
+            addSheetAction(sheet, common, AdminUi.Tone.BLUE, R.drawable.ic_edit, "Sửa thông tin và ảnh",
+                    item.isCardLocked() ? "Thẻ đang khóa, cần mở bằng PUK trước" : "Ghi lại hồ sơ lên chip, cần mã PUK",
+                    () -> {
                         if (item.isCardLocked()) {
                             setCardActionStatus("❌ Thẻ đang bị khóa. Hãy chọn \"Mở thẻ bằng PUK\" trước khi sửa thông tin.", false);
                             Toast.makeText(this, "Thẻ đang khóa, cần mở bằng PUK trước!", Toast.LENGTH_SHORT).show();
                             return;
                         }
                         showEditStudentInfoDialog(item);
-                    } else if (chosen.startsWith("Mở khóa Ví riêng")) {
-                        promptWalletUnlockDialog(item);
-                    } else if (chosen.startsWith("Mở thẻ")) {
-                        promptPukDialog(item, false);
-                    } else if (chosen.startsWith("Khóa thẻ")) {
-                        promptPukDialog(item, true);
-                    } else if (chosen.startsWith("Thu hồi thẻ")) {
-                        showRevokeCardDialog(item);
-                    } else if (chosen.startsWith("Cấp lại thẻ")) {
-                        showReissueCardDialog(item);
-                    }
-                })
-                .setNegativeButton("Hủy", null)
-                .show();
+                    });
+        }
+        addSheetAction(sheet, common, AdminUi.Tone.SLATE, R.drawable.ic_nav_card, "Gắn thẻ lên đầu đọc",
+                "Chọn thẻ này làm thẻ đang dùng trên đầu đọc ảo", () -> mountCardOnReader(item));
+
+        if (!isRevoked) {
+            AdminUi.addSection(sheet.content, "Bảo mật");
+            LinearLayout security = AdminUi.addPanel(sheet.content);
+            addSheetAction(sheet, security, AdminUi.Tone.GREEN, R.drawable.ic_lock_open, "Mở thẻ bằng PUK",
+                    "Đưa PIN về mặc định 123456", () -> promptPukDialog(item, false));
+            if (!isExpired) {
+                addSheetAction(sheet, security, AdminUi.Tone.GREEN, R.drawable.ic_key, "Mở khóa riêng ví",
+                        "Chỉ đặt lại PIN ví, giữ nguyên PIN thẻ", () -> promptWalletUnlockDialog(item));
+            }
+            addSheetAction(sheet, security, AdminUi.Tone.AMBER, R.drawable.ic_lock, "Khóa thẻ bằng PUK",
+                    "Tạm chặn mọi thao tác cần PIN", () -> promptPukDialog(item, true));
+        }
+
+        AdminUi.addSection(sheet.content, "Vòng đời thẻ");
+        LinearLayout lifecycle = AdminUi.addPanel(sheet.content);
+        addSheetAction(sheet, lifecycle, AdminUi.Tone.VIOLET, R.drawable.ic_cached, "Cấp lại thẻ mới",
+                "Serial và khóa mới, giữ số dư và lịch sử", () -> showReissueCardDialog(item));
+        if (!isRevoked) {
+            addSheetAction(sheet, lifecycle, AdminUi.Tone.RED, R.drawable.ic_block, "Thu hồi thẻ",
+                    "Khi mất thẻ, hỏng chip hoặc thôi học", () -> showRevokeCardDialog(item));
+        }
+        sheet.show();
+    }
+
+    private void addSheetAction(AdminUi.Sheet sheet, LinearLayout panel, AdminUi.Tone tone, @DrawableRes int icon,
+                                String title, String subtitle, Runnable action) {
+        AdminUi.addActionRow(panel, tone, icon, title, subtitle, () -> {
+            sheet.dismiss();
+            action.run();
+        });
+    }
+
+    private void addGap(LinearLayout parent) {
+        parent.addView(new View(this), new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, AdminUi.dp(this, 10)));
     }
 
     private void mountCardOnReader(StudentCardRecord item) {
@@ -987,7 +1088,7 @@ public class AdminDashboardActivity extends BaseSecureActivity {
                 setCardActionStatus("✓ Đã gắn thẻ " + item.getStudentId() + " lên đầu đọc ảo.", true);
                 Toast.makeText(this, "Đã gắn thẻ " + item.getStudentId() + " lên đầu đọc!", Toast.LENGTH_SHORT).show();
             } else {
-                String msg = res.extractMessage("Không thể gắn thẻ (Mã " + res.statusCode + ")");
+                String msg = res.extractMessage("Không thể gắn thẻ. Vui lòng thử lại.");
                 setCardActionStatus("❌ " + msg, false);
                 Toast.makeText(this, msg, Toast.LENGTH_SHORT).show();
             }
@@ -1004,97 +1105,116 @@ public class AdminDashboardActivity extends BaseSecureActivity {
                         return;
                     }
                     if (!res.isOk()) {
-                        String msg = res.extractMessage("Không tải được chi tiết thẻ (Mã " + res.statusCode + ")");
+                        String msg = res.extractMessage("Không tải được chi tiết thẻ. Vui lòng thử lại.");
                         setCardActionStatus("❌ " + msg, false);
                         Toast.makeText(this, msg, Toast.LENGTH_SHORT).show();
                         return;
                     }
-                    setCardActionStatus("✓ Đã tải chi tiết hồ sơ " + item.getStudentId(), true);
+                    hideCardActionStatus();
                     showCardDetailDialog(item, res.body);
                 });
     }
 
     private void showCardDetailDialog(StudentCardRecord item, String jsonBody) {
-        StringBuilder sb = new StringBuilder();
+        JsonObject root;
+        StudentCardRecord card = item;
         try {
-            JsonObject root = JsonParser.parseString(jsonBody).getAsJsonObject();
-            JsonObject card = root.has("card") && root.get("card").isJsonObject()
-                    ? root.getAsJsonObject("card") : new JsonObject();
-
-            sb.append("HỌ TÊN: ").append(getStr(card, "fullName", item.getFullName())).append("\n");
-            sb.append("MSSV: ").append(getStr(card, "studentId", item.getStudentId()))
-                    .append(" • Lớp: ").append(getStr(card, "className", item.getClassName())).append("\n");
-            sb.append("KHOA: ").append(getStr(card, "department", item.getDepartment())).append("\n");
-            sb.append("NGÀY SINH: ").append(getStr(card, "dob", item.getDob())).append("\n");
-            sb.append("SERIAL THẺ: ").append(getStr(card, "cardSerial", item.getCardSerial())).append("\n");
-            sb.append("TRẠNG THÁI: ").append(getStr(card, "cardStatus", item.getEffectiveStatus())).append("\n");
-            String revReason = getStr(card, "revokeReason", "");
-            if (!revReason.isEmpty()) {
-                sb.append("LÝ DO THU HỒI: ").append(revReason).append("\n");
+            root = JsonParser.parseString(jsonBody).getAsJsonObject();
+            if (root.has("card") && root.get("card").isJsonObject()) {
+                List<StudentCardRecord> fresh = ApduClient.getInstance().parseCardsList("[" + root.get("card") + "]");
+                if (fresh != null && !fresh.isEmpty() && fresh.get(0).getStudentId() != null) card = fresh.get(0);
             }
-            sb.append("NGÀY CẤP: ").append(formatUnixTs(getLong(card, "issuedAt", item.getIssuedAt()))).append("\n");
-            sb.append("HẾT HẠN: ").append(formatUnixTs(getLong(card, "expiresAt", item.getExpiresAt()))).append("\n");
-            sb.append("SỐ DƯ VÍ: ").append(String.format(Locale.US, "%,d đ", getInt(card, "walletBalance", item.getWalletBalance()))).append("\n");
-            sb.append("ĐIỂM RÈN LUYỆN: ").append(getInt(card, "trainingScore", item.getTrainingScore())).append("/100")
-                    .append(" • ĐIỂM DANH: ").append(getInt(card, "attendanceCount", item.getAttendanceCount())).append(" buổi\n");
-            sb.append("QUYỀN PHÒNG LAB: ").append(getBool(card, "labAccessGranted", item.isLabAccessGranted()) ? "Được phép" : "Bị khóa").append("\n\n");
-
-            JsonArray wtx = root.has("walletTransactions") && root.get("walletTransactions").isJsonArray()
-                    ? root.getAsJsonArray("walletTransactions") : new JsonArray();
-            sb.append("═══ GIAO DỊCH VÍ GẦN ĐÂY (").append(wtx.size()).append(") ═══\n");
-            if (wtx.size() == 0) sb.append("• Chưa có giao dịch\n");
-            for (int i = 0; i < Math.min(8, wtx.size()); i++) {
-                JsonObject o = wtx.get(i).getAsJsonObject();
-                String sign = "CREDIT".equalsIgnoreCase(getStr(o, "txType", "")) ? "+" : "-";
-                sb.append("• ").append(formatUnixTs(getLong(o, "timestampSeconds", 0)))
-                        .append(" | ").append(sign).append(String.format(Locale.US, "%,d đ", getInt(o, "amount", 0)))
-                        .append(" | ").append(getStr(o, "counterparty", ""))
-                        .append("\n");
-            }
-
-            JsonArray books = root.has("bookLoans") && root.get("bookLoans").isJsonArray()
-                    ? root.getAsJsonArray("bookLoans") : new JsonArray();
-            sb.append("\n═══ SÁCH ĐANG MƯỢN (").append(books.size()).append(") ═══\n");
-            if (books.size() == 0) sb.append("• Không mượn sách nào\n");
-            for (JsonElement el : books) {
-                JsonObject o = el.getAsJsonObject();
-                sb.append("• ").append(getStr(o, "bookTitle", ""))
-                        .append(getBool(o, "borrowed", false) ? " [Đang mượn]" : " [Đã trả]").append("\n");
-            }
-
-            JsonArray audits = root.has("auditLogs") && root.get("auditLogs").isJsonArray()
-                    ? root.getAsJsonArray("auditLogs") : new JsonArray();
-            sb.append("\n═══ NHẬT KÝ HOẠT ĐỘNG (").append(audits.size()).append(") ═══\n");
-            if (audits.size() == 0) sb.append("• Chưa có nhật ký\n");
-            for (int i = 0; i < Math.min(10, audits.size()); i++) {
-                JsonObject o = audits.get(i).getAsJsonObject();
-                sb.append("• [").append(getStr(o, "actionType", "")).append("] ")
-                        .append(getStr(o, "description", ""))
-                        .append(" (").append(getStr(o, "actor", "")).append(")\n");
-            }
-        } catch (Exception e) {
-            sb.append("Lỗi phân tích chi tiết: ").append(e.getMessage());
+        } catch (RuntimeException e) {
+            setCardActionStatus("❌ Không đọc được chi tiết thẻ.", false);
+            return;
         }
 
-        TextView tv = new TextView(this);
-        tv.setText(sb.toString());
-        tv.setTextSize(12.5f);
-        tv.setTextColor(0xFF0F172A);
-        int pad = (int) (18 * getResources().getDisplayMetrics().density);
-        tv.setPadding(pad, pad / 2, pad, pad);
-        ScrollView sv = new ScrollView(this);
-        sv.addView(tv);
+        AdminUi.Sheet sheet = AdminUi.sheet(this, "Chi tiết thẻ", "");
+        AdminUi.addCardSummary(sheet.content, card);
 
-        new AlertDialog.Builder(this)
-                .setTitle("Chi tiết thẻ • " + item.getStudentId())
-                .setView(sv)
-                .setPositiveButton("Đóng", null)
-                .show();
+        AdminUi.addSection(sheet.content, "Hồ sơ");
+        LinearLayout profile = AdminUi.addPanel(sheet.content);
+        AdminUi.addKeyValue(profile, "Khoa / Viện", card.getDepartment());
+        AdminUi.addKeyValue(profile, "Ngày sinh", card.getDob());
+        AdminUi.addKeyValue(profile, "Điểm rèn luyện", card.getTrainingScore() + "/100");
+        AdminUi.addKeyValue(profile, "Điểm danh", card.getAttendanceCount() + " buổi");
+        AdminUi.addKeyValue(profile, "Phòng Lab", card.isLabAccessGranted() ? "Được phép vào" : "Không được vào");
+        AdminUi.addKeyValue(profile, "Ngày cấp", AdminLabels.dateTime(card.getIssuedAt()));
+        AdminUi.addKeyValue(profile, "Hết hạn", AdminLabels.dateTime(card.getExpiresAt()));
+        AdminUi.addKeyValue(profile, "Lý do thu hồi", card.getRevokeReason());
+
+        JsonArray transactions = getArray(root, "walletTransactions");
+        LinearLayout wallet = addListSection(sheet.content, "Giao dịch ví", transactions.size(), 8, "Chưa có giao dịch");
+        for (int i = 0; i < Math.min(8, transactions.size()); i++) {
+            JsonObject o = transactions.get(i).getAsJsonObject();
+            boolean credit = "CREDIT".equalsIgnoreCase(getStr(o, "txType", ""));
+            View row = AdminUi.addRow(wallet, credit ? AdminUi.Tone.GREEN : AdminUi.Tone.SLATE,
+                    R.drawable.ic_nav_wallet, credit ? "Nạp tiền" : "Thanh toán",
+                    joinLines(getStr(o, "counterparty", ""), AdminLabels.dateTime(getLong(o, "timestampSeconds", 0))));
+            AdminUi.setTrailing(row, (credit ? "+" : "-") + AdminLabels.money(getInt(o, "amount", 0)),
+                    credit ? R.color.emerald_700 : R.color.slate_900);
+        }
+
+        JsonArray books = getArray(root, "bookLoans");
+        LinearLayout loans = addListSection(sheet.content, "Sách mượn", books.size(), books.size(), "Chưa mượn sách nào");
+        for (JsonElement el : books) {
+            JsonObject o = el.getAsJsonObject();
+            boolean borrowed = getBool(o, "borrowed", false);
+            View row = AdminUi.addRow(loans, AdminUi.Tone.VIOLET, R.drawable.ic_book, getStr(o, "bookTitle", ""), "");
+            AdminUi.setTrailingPill(row, borrowed ? "Đang mượn" : "Đã trả",
+                    borrowed ? AdminUi.Tone.AMBER : AdminUi.Tone.GREEN);
+        }
+
+        JsonArray audits = withoutTechnicalRows(getArray(root, "auditLogs"), Integer.MAX_VALUE);
+        LinearLayout logs = addListSection(sheet.content, "Nhật ký", audits.size(), 10, "Chưa có nhật ký");
+        for (int i = 0; i < Math.min(10, audits.size()); i++) {
+            JsonObject o = audits.get(i).getAsJsonObject();
+            addAuditRow(logs, o, joinLines(getStr(o, "description", ""),
+                    joinDot(getStr(o, "actor", ""), AdminLabels.dateTime(getLong(o, "timestampSeconds", 0)))));
+        }
+        sheet.show();
+    }
+
+    /** Titled panel; says how many entries are shown when the list is cut short. */
+    private LinearLayout addListSection(LinearLayout parent, String title, int total, int limit, String emptyText) {
+        AdminUi.addSection(parent, total > limit ? title + " (" + limit + " gần nhất / " + total + ")"
+                : total > 0 ? title + " (" + total + ")" : title);
+        LinearLayout panel = AdminUi.addPanel(parent);
+        if (total == 0) AdminUi.addEmptyText(panel, emptyText);
+        return panel;
+    }
+
+    /** An older server still returns its internal protocol rows; keeps the first {@code limit} real ones. */
+    private static JsonArray withoutTechnicalRows(JsonArray entries, int limit) {
+        JsonArray visible = new JsonArray();
+        for (JsonElement el : entries) {
+            if (visible.size() >= limit) break;
+            if (!AdminLabels.isTechnicalAudit(getStr(el.getAsJsonObject(), "actionType", ""))) visible.add(el);
+        }
+        return visible;
+    }
+
+    private View addAuditRow(LinearLayout panel, JsonObject entry, String subtitle) {
+        String action = getStr(entry, "actionType", "");
+        return AdminUi.addRow(panel, AdminUi.auditTone(action), AdminUi.auditIcon(action),
+                AdminLabels.auditAction(action), subtitle);
+    }
+
+    private static String joinLines(String a, String b) {
+        return a.isEmpty() ? b : b.isEmpty() ? a : a + "\n" + b;
+    }
+
+    private static String joinDot(String a, String b) {
+        return a.isEmpty() ? b : b.isEmpty() ? a : a + " • " + b;
+    }
+
+    private static JsonArray getArray(JsonObject o, String key) {
+        return o.has(key) && o.get(key).isJsonArray() ? o.getAsJsonArray(key) : new JsonArray();
     }
 
     private void showAuditLogsDialog() {
         setCardActionStatus("Đang tải nhật ký hệ thống...", true);
-        ApduThreadPool.getInstance().execute(() -> ApduClient.getInstance().fetchAuditLogs("", 60),
+        ApduThreadPool.getInstance().execute(() -> ApduClient.getInstance().fetchAuditLogs("", 200),
                 (res, m, t) -> {
                     if (isFinishing() || isDestroyed()) return;
                     if (res.isUnauthorized()) {
@@ -1107,37 +1227,43 @@ public class AdminDashboardActivity extends BaseSecureActivity {
                         Toast.makeText(this, err, Toast.LENGTH_SHORT).show();
                         return;
                     }
-                    setCardActionStatus("✓ Đã tải nhật ký hệ thống.", true);
-                    StringBuilder sb = new StringBuilder();
+                    hideCardActionStatus();
+                    JsonArray entries;
                     try {
-                        JsonArray arr = JsonParser.parseString(res.body).getAsJsonArray();
-                        for (int i = 0; i < arr.size(); i++) {
-                            JsonObject o = arr.get(i).getAsJsonObject();
-                            sb.append("• [").append(getStr(o, "source", "")).append("] ")
-                                    .append(formatUnixTs(getLong(o, "timestampSeconds", 0))).append("\n  ")
-                                    .append(getStr(o, "actionType", "")).append(" | ")
-                                    .append(getStr(o, "actor", "")).append(" → ")
-                                    .append(getStr(o, "studentId", "")).append("\n  ")
-                                    .append(getStr(o, "description", "")).append("\n\n");
-                        }
-                        if (arr.size() == 0) sb.append("Chưa có dữ liệu nhật ký.");
-                    } catch (Exception e) {
-                        sb.append("Lỗi đọc nhật ký: ").append(e.getMessage());
+                        entries = withoutTechnicalRows(JsonParser.parseString(res.body).getAsJsonArray(), 60);
+                    } catch (RuntimeException e) {
+                        setCardActionStatus("❌ Không đọc được nhật ký.", false);
+                        return;
                     }
-                    TextView tv = new TextView(this);
-                    tv.setText(sb.toString());
-                    tv.setTextSize(12f);
-                    tv.setTextColor(0xFF0F172A);
-                    int pad = (int) (16 * getResources().getDisplayMetrics().density);
-                    tv.setPadding(pad, pad / 2, pad, pad);
-                    ScrollView sv = new ScrollView(this);
-                    sv.addView(tv);
-                    new AlertDialog.Builder(this)
-                            .setTitle("Nhật ký Thẻ & Quản trị")
-                            .setView(sv)
-                            .setPositiveButton("Đóng", null)
-                            .show();
+                    showAuditLogsSheet(entries);
                 });
+    }
+
+    private void showAuditLogsSheet(JsonArray entries) {
+        AdminUi.Sheet sheet = AdminUi.sheet(this, "Nhật ký hệ thống",
+                entries.size() == 0 ? "" : entries.size() + " hoạt động gần nhất");
+        if (entries.size() == 0) {
+            AdminUi.addEmptyText(AdminUi.addPanel(sheet.content), "Chưa có hoạt động nào");
+        }
+        long now = System.currentTimeMillis();
+        String currentDay = null;
+        LinearLayout panel = null;
+        for (JsonElement el : entries) {
+            JsonObject o = el.getAsJsonObject();
+            long at = getLong(o, "timestampSeconds", 0);
+            String day = AdminLabels.day(at, now);
+            if (!day.equals(currentDay)) {
+                currentDay = day;
+                AdminUi.addSection(sheet.content, day);
+                panel = AdminUi.addPanel(sheet.content);
+            }
+            String actor = getStr(o, "actor", "");
+            String studentId = getStr(o, "studentId", "");
+            String who = actor.equals(studentId) ? actor : joinDot(actor, studentId);
+            View row = addAuditRow(panel, o, joinLines(getStr(o, "description", ""), who));
+            AdminUi.setTrailing(row, AdminLabels.time(at), R.color.slate_500);
+        }
+        sheet.show();
     }
 
     private void showStaffAccountsDialog() {
@@ -1152,91 +1278,60 @@ public class AdminDashboardActivity extends BaseSecureActivity {
                 redirectToAdminLogin("Phiên quản trị đã hết hạn.");
                 return;
             }
-            LinearLayout root = new LinearLayout(this);
-            root.setOrientation(LinearLayout.VERTICAL);
-            float d = getResources().getDisplayMetrics().density;
-            int pad = (int) (18 * d);
-            root.setPadding(pad, (int) (10 * d), pad, (int) (8 * d));
+            AdminUi.Sheet sheet = AdminUi.sheet(this, isSuper ? "Nhân sự và bảo mật" : "Tài khoản của tôi", "");
 
-            TextView tvSelf = new TextView(this);
-            tvSelf.setText("Tài khoản hiện tại: " + sm.getFullName() + " (" + sm.getRole() + ")");
-            tvSelf.setTextColor(0xFF0F172A);
-            tvSelf.setTextSize(13f);
-            root.addView(tvSelf);
-
-            if (isSuper && res.isOk()) {
-                TextView tvStaffHeader = new TextView(this);
-                tvStaffHeader.setText("\nDanh sách tài khoản cán bộ:");
-                tvStaffHeader.setTextColor(0xFF1D4ED8);
-                tvStaffHeader.setTextSize(12.5f);
-                root.addView(tvStaffHeader);
-                StringBuilder listSb = new StringBuilder();
-                try {
-                    JsonArray arr = JsonParser.parseString(res.body).getAsJsonArray();
-                    for (JsonElement el : arr) {
-                        JsonObject o = el.getAsJsonObject();
-                        listSb.append("• ").append(getStr(o, "username", ""))
-                                .append(" (").append(getStr(o, "role", "")).append(") - ")
-                                .append(getStr(o, "fullName", "")).append("\n");
-                    }
-                } catch (Exception ignored) {
-                }
-                TextView tvList = new TextView(this);
-                tvList.setText(listSb.toString());
-                tvList.setTextSize(12f);
-                tvList.setTextColor(0xFF334155);
-                root.addView(tvList);
-            }
-
-            Button btnChangePass = new Button(this);
-            btnChangePass.setText("Đổi mật khẩu cá nhân");
-            btnChangePass.setOnClickListener(v -> showChangeOwnPasswordDialog());
-            root.addView(btnChangePass);
+            AdminUi.addSection(sheet.content, "Tài khoản của tôi");
+            LinearLayout self = AdminUi.addPanel(sheet.content);
+            View selfRow = AdminUi.addRow(self, AdminUi.Tone.BLUE, R.drawable.ic_shield, sm.getFullName(), sm.getUsername());
+            AdminUi.setTrailingPill(selfRow, AdminLabels.role(sm.getRole()), AdminUi.Tone.BLUE);
+            AdminUi.addActionRow(self, AdminUi.Tone.AMBER, R.drawable.ic_key, "Đổi mật khẩu",
+                    "Mật khẩu đăng nhập quản trị của bạn", this::showChangeOwnPasswordDialog);
 
             if (isSuper) {
-                Button btnCreateStaff = new Button(this);
-                btnCreateStaff.setText("Tạo tài khoản nhân sự mới");
-                btnCreateStaff.setOnClickListener(v -> showCreateStaffAccountDialog());
-                root.addView(btnCreateStaff);
+                addStaffList(sheet, res);
             }
-
-            ScrollView sv = new ScrollView(this);
-            sv.addView(root);
-            AlertDialog staffDlg = new AlertDialog.Builder(this)
-                    .setTitle("Quản lý Nhân sự & Bảo mật")
-                    .setView(sv)
-                    .setPositiveButton("Đóng", null)
-                    .create();
-            if (isSuper) {
-                for (int idx = 0; idx < root.getChildCount(); idx++) {
-                    View child = root.getChildAt(idx);
-                    if (child instanceof Button && "Tạo tài khoản nhân sự mới".equals(((Button) child).getText().toString())) {
-                        child.setOnClickListener(v -> showCreateStaffAccountDialog(() -> {
-                            staffDlg.dismiss();
-                            showStaffAccountsDialog();
-                        }));
-                    }
-                }
-            }
-            staffDlg.show();
+            sheet.show();
         });
     }
 
-    private void showChangeOwnPasswordDialog() {
-        LinearLayout container = new LinearLayout(this);
-        container.setOrientation(LinearLayout.VERTICAL);
-        int pad = (int) (18 * getResources().getDisplayMetrics().density);
-        container.setPadding(pad, pad / 2, pad, 0);
-        EditText etOld = createCardDialogInput("Mật khẩu hiện tại", "");
-        etOld.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD);
-        EditText etNew = createCardDialogInput("Mật khẩu mới (>= 6 ký tự)", "");
-        etNew.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD);
-        container.addView(etOld);
-        container.addView(etNew);
+    private void addStaffList(AdminUi.Sheet sheet, ApduClient.HttpJsonResult res) {
+        JsonArray accounts = null;
+        if (res.isOk()) {
+            try {
+                accounts = JsonParser.parseString(res.body).getAsJsonArray();
+            } catch (RuntimeException ignored) {
+                // Shown as a load failure below
+            }
+        }
+        AdminUi.addSection(sheet.content, accounts == null ? "Cán bộ" : "Cán bộ (" + accounts.size() + ")");
+        LinearLayout staff = AdminUi.addPanel(sheet.content);
+        AdminUi.addActionRow(staff, AdminUi.Tone.GREEN, R.drawable.ic_add, "Tạo tài khoản mới",
+                "Cho quản lý thẻ, giảng viên hoặc thủ thư", () -> showCreateStaffAccountDialog(() -> {
+                    sheet.dismiss();
+                    showStaffAccountsDialog();
+                }));
+        if (accounts == null) {
+            AdminUi.addEmptyText(staff, res.extractMessage("Không tải được danh sách cán bộ"));
+            return;
+        }
+        for (JsonElement el : accounts) {
+            JsonObject o = el.getAsJsonObject();
+            String role = getStr(o, "role", "");
+            View row = AdminUi.addRow(staff, AdminUi.roleTone(role), R.drawable.ic_person,
+                    getStr(o, "fullName", ""), getStr(o, "username", ""));
+            AdminUi.setTrailingPill(row, AdminLabels.role(role), AdminUi.roleTone(role));
+        }
+    }
 
-        AlertDialog dlg = new AlertDialog.Builder(this)
-                .setTitle("Đổi mật khẩu cá nhân")
-                .setView(container)
+    private void showChangeOwnPasswordDialog() {
+        LinearLayout form = AdminUi.form(this);
+        EditText etOld = AdminUi.addInput(form, "Mật khẩu hiện tại", "", INPUT_PASSWORD);
+        EditText etNew = AdminUi.addInput(form, "Mật khẩu mới", "", INPUT_PASSWORD);
+        AdminUi.setHelper(etNew, "Ít nhất 6 ký tự");
+
+        AlertDialog dlg = AdminUi.dialog(this)
+                .setTitle("Đổi mật khẩu")
+                .setView(AdminUi.scroll(form))
                 .setPositiveButton("Cập nhật", null)
                 .setNegativeButton("Hủy", null)
                 .create();
@@ -1244,7 +1339,7 @@ public class AdminDashboardActivity extends BaseSecureActivity {
             String oldP = etOld.getText().toString();
             String newP = etNew.getText().toString();
             if (newP.length() < 6) {
-                Toast.makeText(this, "Mật khẩu mới tối thiểu 6 ký tự!", Toast.LENGTH_SHORT).show();
+                AdminUi.setFieldError(etNew, "Mật khẩu mới tối thiểu 6 ký tự!");
                 return;
             }
             dlg.dismiss();
@@ -1266,30 +1361,21 @@ public class AdminDashboardActivity extends BaseSecureActivity {
         dlg.show();
     }
 
-    private void showCreateStaffAccountDialog() {
-        showCreateStaffAccountDialog(null);
-    }
-
     private void showCreateStaffAccountDialog(Runnable onCreated) {
-        LinearLayout container = new LinearLayout(this);
-        container.setOrientation(LinearLayout.VERTICAL);
-        int pad = (int) (18 * getResources().getDisplayMetrics().density);
-        container.setPadding(pad, pad / 2, pad, 0);
-        EditText etUser = createCardDialogInput("Tên đăng nhập", "");
-        EditText etPass = createCardDialogInput("Mật khẩu (>= 6 ký tự)", "");
-        etPass.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD);
-        EditText etName = createCardDialogInput("Họ tên hiển thị", "");
-        Spinner spRole = new Spinner(this);
         String[] roles = new String[]{"CARD_ADMIN", "LECTURER", "LIBRARIAN", "SUPER_ADMIN"};
-        spRole.setAdapter(new ArrayAdapter<>(this, android.R.layout.simple_spinner_dropdown_item, roles));
-        container.addView(etUser);
-        container.addView(etPass);
-        container.addView(etName);
-        container.addView(spRole);
+        List<String> roleLabels = new ArrayList<>();
+        for (String role : roles) roleLabels.add(AdminLabels.role(role));
 
-        AlertDialog dlg = new AlertDialog.Builder(this)
-                .setTitle("Tạo tài khoản nhân sự mới")
-                .setView(container)
+        LinearLayout form = AdminUi.form(this);
+        EditText etName = AdminUi.addInput(form, "Họ tên hiển thị", "", INPUT_TEXT);
+        EditText etUser = AdminUi.addInput(form, "Tên đăng nhập", "", INPUT_TEXT);
+        EditText etPass = AdminUi.addInput(form, "Mật khẩu", "", INPUT_PASSWORD);
+        AdminUi.setHelper(etPass, "Ít nhất 6 ký tự");
+        AutoCompleteTextView acRole = AdminUi.addDropdown(form, "Vai trò", roleLabels, 0);
+
+        AlertDialog dlg = AdminUi.dialog(this)
+                .setTitle("Tạo tài khoản cán bộ")
+                .setView(AdminUi.scroll(form))
                 .setPositiveButton("Tạo tài khoản", null)
                 .setNegativeButton("Hủy", null)
                 .create();
@@ -1297,11 +1383,11 @@ public class AdminDashboardActivity extends BaseSecureActivity {
             String u = etUser.getText().toString().trim();
             String p = etPass.getText().toString();
             String fn = etName.getText().toString().trim();
-            String r = spRole.getSelectedItem() != null ? spRole.getSelectedItem().toString() : "CARD_ADMIN";
-            if (u.length() < 3 || p.length() < 6 || fn.isEmpty()) {
-                Toast.makeText(this, "Kiểm tra lại thông tin tài khoản!", Toast.LENGTH_SHORT).show();
-                return;
-            }
+            String r = roles[Math.max(0, roleLabels.indexOf(acRole.getText().toString()))];
+            if (fn.isEmpty()) AdminUi.setFieldError(etName, "Vui lòng nhập họ tên!");
+            if (u.length() < 3) AdminUi.setFieldError(etUser, "Tên đăng nhập tối thiểu 3 ký tự!");
+            if (p.length() < 6) AdminUi.setFieldError(etPass, "Mật khẩu tối thiểu 6 ký tự!");
+            if (u.length() < 3 || p.length() < 6 || fn.isEmpty()) return;
             dlg.dismiss();
             ApduThreadPool.getInstance().execute(
                     () -> ApduClient.getInstance().createAdminAccount(u, p, fn, r),
@@ -1312,7 +1398,8 @@ public class AdminDashboardActivity extends BaseSecureActivity {
                             return;
                         }
                         if (res.isOk()) {
-                            Toast.makeText(this, "Đã tạo tài khoản " + u + " (" + r + ")!", Toast.LENGTH_SHORT).show();
+                            Toast.makeText(this, "Đã tạo tài khoản " + u + " (" + AdminLabels.role(r) + ")!",
+                                    Toast.LENGTH_SHORT).show();
                             if (onCreated != null) onCreated.run();
                         } else {
                             Toast.makeText(this, res.extractMessage("Không tạo được tài khoản"), Toast.LENGTH_LONG).show();
@@ -1323,7 +1410,7 @@ public class AdminDashboardActivity extends BaseSecureActivity {
     }
 
     private void verifyScannedIdentityQr(String qrRaw) {
-        setCardActionStatus("Đang xác thực chữ ký RSA-1024 QR định danh...", true);
+        setCardActionStatus("Đang xác thực QR định danh...", true);
         ApduThreadPool.getInstance().execute(
                 () -> ApduClient.getInstance().verifyIdentityQrOnServer(qrRaw),
                 (res, m, t) -> {
@@ -1349,24 +1436,21 @@ public class AdminDashboardActivity extends BaseSecureActivity {
                         String cardStatus = getStr(o, "cardStatus", st);
 
                         setCardActionStatus((valid ? "✓ " : "❌ ") + msg, valid);
-                        new AlertDialog.Builder(this)
-                                .setTitle(valid ? "✓ THẺ SINH VIÊN HỢP LỆ" : "⚠ CẢNH BÁO XÁC THỰC (" + st + ")")
-                                .setMessage("Trạng thái: " + cardStatus
-                                        + (sid.isEmpty() ? "" : "\nMSSV: " + sid)
-                                        + (name.isEmpty() ? "" : "\nHọ tên: " + name)
-                                        + (serial.isEmpty() ? "" : "\nSerial: " + serial)
-                                        + "\n\n" + msg)
-                                .setPositiveButton("Đóng", null)
-                                .show();
+                        AdminUi.Sheet sheet = AdminUi.sheet(this,
+                                valid ? "Thẻ sinh viên hợp lệ" : "Cảnh báo xác thực", "");
+                        AdminUi.addNote(sheet.content, valid ? AdminUi.Tone.GREEN : AdminUi.Tone.RED, msg);
+                        addGap(sheet.content);
+                        LinearLayout info = AdminUi.addPanel(sheet.content);
+                        AdminUi.addKeyValue(info, "Họ tên", name);
+                        AdminUi.addKeyValue(info, "MSSV", sid);
+                        AdminUi.addKeyValue(info, "Serial", serial);
+                        AdminUi.addKeyValue(info, "Trạng thái thẻ", AdminCardStatus.labelOf(cardStatus));
+                        if (!valid) AdminUi.addKeyValue(info, "Mã kết quả", st);
+                        sheet.show();
                     } catch (Exception e) {
                         Toast.makeText(this, "Phản hồi xác thực không hợp lệ!", Toast.LENGTH_SHORT).show();
                     }
                 });
-    }
-
-    private String formatUnixTs(long tsSec) {
-        if (tsSec <= 0) return "--";
-        return new SimpleDateFormat("dd/MM/yyyy HH:mm", Locale.getDefault()).format(new Date(tsSec * 1000L));
     }
 
     private static String safeStr(String s) { return s != null ? s : ""; }
@@ -1391,54 +1475,34 @@ public class AdminDashboardActivity extends BaseSecureActivity {
     }
 
     private void showCounterTopUpDialog(StudentCardRecord item) {
-        LinearLayout container = new LinearLayout(this);
-        container.setOrientation(LinearLayout.VERTICAL);
-        float density = getResources().getDisplayMetrics().density;
-        int pad = (int) (20 * density);
-        container.setPadding(pad, (int) (12 * density), pad, 0);
-
-        TextView tvCurrentBal = new TextView(this);
-        tvCurrentBal.setText("Số dư hiện tại: " + String.format(Locale.US, "%,d đ", item.getWalletBalance())
-                + "\nHạn mức tối đa ví: 50.000.000 đ");
-        tvCurrentBal.setTextSize(13f);
-        tvCurrentBal.setTextColor(0xFF0F172A);
-        container.addView(tvCurrentBal);
+        LinearLayout form = AdminUi.form(this);
+        AdminUi.addNote(form, AdminUi.Tone.GREEN, item.getFullName()
+                + "\nSố dư hiện tại: " + AdminLabels.money(item.getWalletBalance())
+                + "\nHạn mức ví: " + AdminLabels.money(50_000_000));
 
         LinearLayout presetsRow = new LinearLayout(this);
-        presetsRow.setOrientation(LinearLayout.HORIZONTAL);
-        presetsRow.setPadding(0, (int) (10 * density), 0, (int) (8 * density));
-
-        EditText etAmount = createCardDialogInput("Số tiền nạp (đ, bội số 1.000)", "100000");
-        etAmount.setInputType(InputType.TYPE_CLASS_NUMBER);
-
+        presetsRow.setPadding(0, AdminUi.dp(this, 12), 0, 0);
+        form.addView(presetsRow);
+        EditText etAmount = AdminUi.addInput(form, "Số tiền nạp (đ)", "100000", INPUT_NUMBER);
+        AdminUi.setHelper(etAmount, "Bội số của 1.000 đ");
         int[] presets = new int[]{50_000, 100_000, 200_000, 500_000};
-        String[] presetLabels = new String[]{"50k", "100k", "200k", "500k"};
         for (int i = 0; i < presets.length; i++) {
             final int amt = presets[i];
-            Button btnPreset = new Button(this);
-            btnPreset.setText(presetLabels[i]);
-            btnPreset.setTextSize(11f);
-            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
-                    0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
-            if (i > 0) lp.leftMargin = (int) (6 * density);
-            btnPreset.setLayoutParams(lp);
-            btnPreset.setOnClickListener(v -> etAmount.setText(String.valueOf(amt)));
-            presetsRow.addView(btnPreset);
+            MaterialButton preset = (MaterialButton) getLayoutInflater()
+                    .inflate(R.layout.view_admin_preset_button, presetsRow, false);
+            preset.setText((amt / 1000) + "k");
+            preset.setOnClickListener(v -> etAmount.setText(String.valueOf(amt)));
+            if (i > 0) ((LinearLayout.LayoutParams) preset.getLayoutParams()).setMarginStart(AdminUi.dp(this, 6));
+            presetsRow.addView(preset);
         }
-        container.addView(presetsRow);
-        container.addView(etAmount);
+        EditText etNote = AdminUi.addInput(form, "Ghi chú (tùy chọn)", "Nạp tiền mặt tại quầy quản trị", INPUT_TEXT);
+        EditText etWalletPin = AdminUi.addInput(form, "PIN ví của sinh viên", "", INPUT_PIN);
+        AdminUi.setHelper(etWalletPin, "Chỉ cần khi thẻ đang đặt trên đầu đọc");
 
-        EditText etNote = createCardDialogInput("Ghi chú thu ngân (tùy chọn)", "Nạp tiền mặt tại quầy quản trị");
-        container.addView(etNote);
-
-        EditText etWalletPin = createCardDialogInput("PIN ví của sinh viên (khi thẻ đặt trên đầu đọc)", "");
-        etWalletPin.setInputType(InputType.TYPE_CLASS_NUMBER | InputType.TYPE_NUMBER_VARIATION_PASSWORD);
-        container.addView(etWalletPin);
-
-        AlertDialog dialog = new AlertDialog.Builder(this)
-                .setTitle("Nạp tiền tại quầy • " + item.getStudentId())
-                .setView(container)
-                .setPositiveButton("Xác nhận nạp tiền", null)
+        AlertDialog dialog = AdminUi.dialog(this)
+                .setTitle("Nạp tiền • " + item.getStudentId())
+                .setView(AdminUi.scroll(form))
+                .setPositiveButton("Nạp tiền", null)
                 .setNegativeButton("Hủy", null)
                 .create();
 
@@ -1448,15 +1512,15 @@ public class AdminDashboardActivity extends BaseSecureActivity {
             try {
                 amtLong = Long.parseLong(raw);
             } catch (NumberFormatException e) {
-                Toast.makeText(this, "Vui lòng nhập số tiền hợp lệ!", Toast.LENGTH_SHORT).show();
+                AdminUi.setFieldError(etAmount, "Vui lòng nhập số tiền hợp lệ!");
                 return;
             }
             if (amtLong < 1000 || amtLong > 50_000_000L || amtLong % 1000L != 0) {
-                Toast.makeText(this, "Số tiền nạp phải từ 1.000 đ và là bội số của 1.000 đ!", Toast.LENGTH_LONG).show();
+                AdminUi.setFieldError(etAmount, "Số tiền phải từ 1.000 đ đến 50.000.000 đ và là bội số của 1.000 đ!");
                 return;
             }
             if ((long) item.getWalletBalance() + amtLong > 50_000_000L) {
-                Toast.makeText(this, "Số dư sau nạp vượt quá hạn mức 50.000.000 đ!", Toast.LENGTH_LONG).show();
+                AdminUi.setFieldError(etAmount, "Số dư sau nạp vượt quá hạn mức 50.000.000 đ!");
                 return;
             }
             String note = etNote.getText().toString().trim();
@@ -1467,7 +1531,7 @@ public class AdminDashboardActivity extends BaseSecureActivity {
     }
 
     private void executeCounterTopUp(StudentCardRecord item, int amount, String note, String walletPin) {
-        setCardActionStatus("Đang nạp " + String.format(Locale.US, "%,d đ", amount)
+        setCardActionStatus("Đang nạp " + AdminLabels.money(amount)
                 + " cho " + item.getStudentId() + "...", true);
         ApduThreadPool.getInstance().execute(() -> {
             ApduClient client = ApduClient.getInstance();
@@ -1487,14 +1551,14 @@ public class AdminDashboardActivity extends BaseSecureActivity {
                     if (obj.has("txRef")) txRef = obj.get("txRef").getAsString();
                 } catch (Exception ignored) {
                 }
-                setCardActionStatus("✓ Đã nạp +" + String.format(Locale.US, "%,d đ", amount)
+                setCardActionStatus("✓ Đã nạp +" + AdminLabels.money(amount)
                         + " cho " + item.getStudentId()
                         + (txRef.isEmpty() ? "" : " (" + txRef + ")")
-                        + ". Số dư mới: " + String.format(Locale.US, "%,d đ", balAfter), true);
+                        + ". Số dư mới: " + AdminLabels.money(balAfter), true);
                 Toast.makeText(this, "Nạp tiền tại quầy thành công!", Toast.LENGTH_SHORT).show();
                 loadCentralDatabaseFromServer();
             } else {
-                String msg = res.extractMessage("Nạp tiền thất bại (Mã " + res.statusCode + ")");
+                String msg = res.extractMessage("Nạp tiền thất bại. Vui lòng thử lại.");
                 setCardActionStatus("❌ " + msg, false);
                 Toast.makeText(this, msg, Toast.LENGTH_LONG).show();
             }
@@ -1507,117 +1571,57 @@ public class AdminDashboardActivity extends BaseSecureActivity {
      */
     private void showEditStudentInfoDialog(StudentCardRecord item) {
         pendingEditAvatarWebp = null;
-        ScrollView scroll = new ScrollView(this);
-        LinearLayout container = new LinearLayout(this);
-        container.setOrientation(LinearLayout.VERTICAL);
-        float density = getResources().getDisplayMetrics().density;
-        int pad = (int) (20 * density);
-        container.setPadding(pad, pad / 2, pad, (int) (8 * density));
-        scroll.addView(container);
+        LinearLayout form = AdminUi.form(this);
 
-        LinearLayout avatarRow = new LinearLayout(this);
-        avatarRow.setOrientation(LinearLayout.HORIZONTAL);
-        avatarRow.setGravity(android.view.Gravity.CENTER_VERTICAL);
-        avatarRow.setPadding(0, 0, 0, (int) (10 * density));
+        View avatarRow = getLayoutInflater().inflate(R.layout.view_admin_avatar_picker, form, false);
+        activeEditAvatarPreview = avatarRow.findViewById(R.id.ivEditAvatarPreview);
+        activeEditAvatarHint = avatarRow.findViewById(R.id.tvEditAvatarHint);
+        avatarRow.findViewById(R.id.btnPickEditAvatar).setOnClickListener(v ->
+                pickEditAvatarLauncher.launch(new PickVisualMediaRequest.Builder()
+                        .setMediaType(ActivityResultContracts.PickVisualMedia.ImageOnly.INSTANCE)
+                        .build()));
+        form.addView(avatarRow);
 
-        ImageView ivPreview = new ImageView(this);
-        int imgPx = (int) (56 * density);
-        ivPreview.setLayoutParams(new LinearLayout.LayoutParams(imgPx, imgPx));
-        ivPreview.setImageResource(R.drawable.ic_person);
-        ivPreview.setScaleType(ImageView.ScaleType.CENTER_INSIDE);
-        activeEditAvatarPreview = ivPreview;
-
-        LinearLayout avatarMeta = new LinearLayout(this);
-        avatarMeta.setOrientation(LinearLayout.VERTICAL);
-        LinearLayout.LayoutParams metaLp = new LinearLayout.LayoutParams(
-                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
-        metaLp.leftMargin = (int) (12 * density);
-        avatarMeta.setLayoutParams(metaLp);
-
-        TextView tvAvatarHint = new TextView(this);
-        tvAvatarHint.setText("Giữ nguyên ảnh thẻ hiện tại (tối ưu WebP <= 8KB)");
-        tvAvatarHint.setTextSize(11.5f);
-        tvAvatarHint.setTextColor(0xFF64748B);
-        activeEditAvatarHint = tvAvatarHint;
-
-        Button btnPickPhoto = new Button(this);
-        btnPickPhoto.setText("Chọn ảnh chân dung mới");
-        btnPickPhoto.setTextSize(12f);
-        btnPickPhoto.setOnClickListener(v -> pickEditAvatarLauncher.launch(new PickVisualMediaRequest.Builder()
-                .setMediaType(ActivityResultContracts.PickVisualMedia.ImageOnly.INSTANCE)
-                .build()));
-
-        avatarMeta.addView(tvAvatarHint);
-        avatarMeta.addView(btnPickPhoto);
-        avatarRow.addView(ivPreview);
-        avatarRow.addView(avatarMeta);
-        container.addView(avatarRow);
-
-        EditText etName = createCardDialogInput("Họ và tên", item.getFullName());
-        EditText etDob = createCardDialogInput("Ngày sinh (dd/MM/yyyy)", item.getDob());
+        EditText etName = AdminUi.addInput(form, "Họ và tên", item.getFullName(), INPUT_TEXT);
+        EditText etDob = AdminUi.addInput(form, "Ngày sinh", item.getDob(), InputType.TYPE_NULL);
         etDob.setFocusable(false);
         etDob.setCursorVisible(false);
         etDob.setOnClickListener(v -> showDatePickerForInput(etDob));
+        TextInputLayout dobLayout = AdminUi.inputLayoutOf(etDob);
+        dobLayout.setEndIconMode(TextInputLayout.END_ICON_CUSTOM);
+        dobLayout.setEndIconDrawable(R.drawable.ic_event);
+        dobLayout.setEndIconContentDescription("Chọn ngày sinh");
+        dobLayout.setEndIconOnClickListener(v -> showDatePickerForInput(etDob));
+        EditText etClass = AdminUi.addInput(form, "Lớp", item.getClassName(), INPUT_TEXT);
 
-        EditText etClass = createCardDialogInput("Lớp", item.getClassName());
-
-        TextView tvDeptLabel = new TextView(this);
-        tvDeptLabel.setText("Khoa / Viện");
-        tvDeptLabel.setTextSize(12f);
-        tvDeptLabel.setTextColor(0xFF64748B);
-        tvDeptLabel.setPadding(0, (int) (6 * density), 0, 0);
-
-        Spinner spDept = new Spinner(this);
-        List<String> deptOptions = new ArrayList<>();
+        List<String> deptOptions = new ArrayList<>(java.util.Arrays.asList(DEPARTMENTS));
+        String currentDept = safeStr(item.getDepartment()).trim();
         int selectedDeptIdx = 0;
-        for (int i = 0; i < DEPARTMENTS.length; i++) {
-            deptOptions.add(DEPARTMENTS[i]);
-            if (DEPARTMENTS[i].equalsIgnoreCase(item.getDepartment())) {
+        boolean found = currentDept.isEmpty();
+        for (int i = 0; i < deptOptions.size(); i++) {
+            if (deptOptions.get(i).equalsIgnoreCase(currentDept)) {
                 selectedDeptIdx = i;
+                found = true;
             }
         }
-        if (item.getDepartment() != null && !item.getDepartment().trim().isEmpty()) {
-            boolean found = false;
-            for (String dOpt : deptOptions) {
-                if (dOpt.equalsIgnoreCase(item.getDepartment().trim())) {
-                    found = true;
-                    break;
-                }
-            }
-            if (!found) {
-                deptOptions.add(0, item.getDepartment().trim());
-                selectedDeptIdx = 0;
-            }
-        }
-        ArrayAdapter<String> spAdapter = new ArrayAdapter<>(this,
-                android.R.layout.simple_spinner_dropdown_item, deptOptions);
-        spDept.setAdapter(spAdapter);
-        spDept.setSelection(selectedDeptIdx);
+        if (!found) deptOptions.add(0, currentDept);
+        AutoCompleteTextView acDept = AdminUi.addDropdown(form, "Khoa / Viện", deptOptions, selectedDeptIdx);
 
-        EditText etScore = createCardDialogInput("Điểm rèn luyện (0 - 100)",
-                String.valueOf(item.getTrainingScore()));
-        etScore.setInputType(InputType.TYPE_CLASS_NUMBER);
+        EditText etScore = AdminUi.addInput(form, "Điểm rèn luyện (0 - 100)",
+                String.valueOf(item.getTrainingScore()), INPUT_NUMBER);
 
         CheckBox cbLabAccess = new CheckBox(this);
-        cbLabAccess.setText("Cấp quyền vào Phòng Lab / Khu thực hành");
+        cbLabAccess.setText("Cho phép vào phòng Lab / khu thực hành");
         cbLabAccess.setChecked(item.isLabAccessGranted());
-        cbLabAccess.setPadding(0, (int) (8 * density), 0, 0);
+        AdminUi.styleChoice(cbLabAccess);
+        form.addView(cbLabAccess);
 
-        EditText etAdminPuk = createCardDialogInput("Mã PUK quản trị xác thực (8 chữ số)", "");
-        etAdminPuk.setInputType(InputType.TYPE_CLASS_NUMBER | InputType.TYPE_NUMBER_VARIATION_PASSWORD);
+        EditText etAdminPuk = AdminUi.addInput(form, "Mã PUK quản trị", "", INPUT_PIN);
+        AdminUi.setHelper(etAdminPuk, "8 chữ số, dùng để xác nhận việc ghi thẻ");
 
-        container.addView(etName);
-        container.addView(etDob);
-        container.addView(etClass);
-        container.addView(tvDeptLabel);
-        container.addView(spDept);
-        container.addView(etScore);
-        container.addView(cbLabAccess);
-        container.addView(etAdminPuk);
-
-        AlertDialog dialog = new AlertDialog.Builder(this)
+        AlertDialog dialog = AdminUi.dialog(this)
                 .setTitle("Sửa thông tin • " + item.getStudentId())
-                .setView(scroll)
+                .setView(AdminUi.scroll(form))
                 .setPositiveButton("Lưu lên thẻ", null)
                 .setNegativeButton("Hủy", null)
                 .create();
@@ -1632,26 +1636,25 @@ public class AdminDashboardActivity extends BaseSecureActivity {
                     String fullName = etName.getText().toString().trim();
                     String dob = etDob.getText().toString().trim();
                     String className = etClass.getText().toString().trim();
-                    String dept = spDept.getSelectedItem() != null
-                            ? spDept.getSelectedItem().toString().trim() : "";
+                    String dept = acDept.getText().toString().trim();
 
-                    if (!validateCardInfoInputs(fullName, dob, className, dept)) {
+                    if (!validateCardInfoInputs(etName, etDob, etClass, dept)) {
                         return;
                     }
                     int score;
                     try {
                         score = Integer.parseInt(etScore.getText().toString().trim());
                     } catch (NumberFormatException e) {
-                        Toast.makeText(this, "Điểm rèn luyện phải là số từ 0 đến 100!", Toast.LENGTH_SHORT).show();
+                        showFieldError(etScore, "Điểm rèn luyện phải là số từ 0 đến 100!");
                         return;
                     }
                     if (score < 0 || score > 100) {
-                        Toast.makeText(this, "Điểm rèn luyện phải trong khoảng 0 - 100!", Toast.LENGTH_SHORT).show();
+                        showFieldError(etScore, "Điểm rèn luyện phải trong khoảng 0 - 100!");
                         return;
                     }
                     String puk = etAdminPuk.getText().toString().trim();
                     if (!puk.matches("\\d{8}")) {
-                        etAdminPuk.setError("Nhập đúng mã PUK 8 chữ số!");
+                        showFieldError(etAdminPuk, "Nhập đúng mã PUK 8 chữ số!");
                         return;
                     }
                     boolean labAccess = cbLabAccess.isChecked();
@@ -1663,19 +1666,19 @@ public class AdminDashboardActivity extends BaseSecureActivity {
         dialog.show();
     }
 
-    private boolean validateCardInfoInputs(String fullName, String dob, String className, String dept) {
+    private boolean validateCardInfoInputs(EditText etName, EditText etDob, EditText etClass, String dept) {
+        String fullName = etName.getText().toString().trim();
+        String className = etClass.getText().toString().trim();
         if (fullName.length() < 2 || fullName.matches(".*\\d.*") || fullName.contains("|")) {
-            Toast.makeText(this, "Họ tên không hợp lệ (tối thiểu 2 ký tự, không chứa số hoặc '|')!",
-                    Toast.LENGTH_SHORT).show();
+            showFieldError(etName, "Họ tên không hợp lệ (tối thiểu 2 ký tự, không chứa số hoặc '|')!");
             return false;
         }
-        if (!isValidDateOfBirth(dob)) {
-            Toast.makeText(this, "Ngày sinh không hợp lệ (dd/MM/yyyy, độ tuổi 16-70)!",
-                    Toast.LENGTH_SHORT).show();
+        if (!isValidDateOfBirth(etDob.getText().toString().trim())) {
+            showFieldError(etDob, "Ngày sinh không hợp lệ (dd/MM/yyyy, độ tuổi 16-70)!");
             return false;
         }
         if (className.isEmpty() || className.contains("|")) {
-            Toast.makeText(this, "Tên lớp không hợp lệ!", Toast.LENGTH_SHORT).show();
+            showFieldError(etClass, "Tên lớp không hợp lệ!");
             return false;
         }
         if (dept.isEmpty() || dept.contains("|")) {
@@ -1683,6 +1686,14 @@ public class AdminDashboardActivity extends BaseSecureActivity {
             return false;
         }
         return true;
+    }
+
+    /** The field may be scrolled out of view in a long dialog, so bring it back with its error. */
+    private void showFieldError(EditText input, String message) {
+        AdminUi.setFieldError(input, message);
+        View field = AdminUi.inputLayoutOf(input);
+        field.post(() -> field.requestRectangleOnScreen(
+                new android.graphics.Rect(0, 0, field.getWidth(), field.getHeight())));
     }
 
     /**
@@ -1703,33 +1714,33 @@ public class AdminDashboardActivity extends BaseSecureActivity {
                 ApduClient.HttpJsonResult actRes = client.activateVirtualCardWithResult(
                         original.getStudentId(), original.toPipeDelimitedString(), "");
                 if (!actRes.isOk() && !actRes.isNetworkError()) {
-                    return new CardInfoUpdateResult(false, null, null, actRes.statusCode,
+                    return new CardInfoUpdateResult(false, null, actRes.statusCode,
                             actRes.extractMessage("Không có quyền thao tác thẻ"));
                 }
             }
             CardResponse selCampus = client.selectCampusApplet();
             if (!selCampus.isSuccess()) {
-                return new CardInfoUpdateResult(false, selCampus, null, 200,
-                        "Không chọn được SmartCampusApplet (SW=" + selCampus.getSwHex() + ")");
+                return new CardInfoUpdateResult(false, null, 200,
+                        "Không đọc được thẻ sinh viên. Vui lòng thử lại.");
             }
 
             CardResponse adminAuth = client.openPukAdminSession(puk);
             if (!adminAuth.isSuccess()) {
                 String pukErr = formatPukFailureMessage(adminAuth);
-                return new CardInfoUpdateResult(false, adminAuth, null, 200, pukErr);
+                return new CardInfoUpdateResult(false, null, 200, pukErr);
             }
 
             CardResponse writeResp = client.sendApdu(ApduCommands.CLA_SMART_STUDENT,
                     ApduCommands.INS_SET_STUDENT_INFO, (byte) 0x00, (byte) 0x00,
                     infoUtf8.getBytes(StandardCharsets.UTF_8));
             if (!writeResp.isSuccess()) {
-                return new CardInfoUpdateResult(false, writeResp, null, 200, null);
+                return new CardInfoUpdateResult(false, null, 200, null);
             }
 
             if (newAvatarWebp != null && newAvatarWebp.length > 0) {
                 int packets = client.uploadAvatarInChunks(newAvatarWebp);
                 if (packets < 0) {
-                    return new CardInfoUpdateResult(false, writeResp, null, 200,
+                    return new CardInfoUpdateResult(false, null, 200,
                             "Ghi ảnh chân dung mới lên thẻ thất bại");
                 }
             }
@@ -1750,10 +1761,10 @@ public class AdminDashboardActivity extends BaseSecureActivity {
             updated.setExpiresAt(original.getExpiresAt());
             ApduClient.HttpJsonResult syncRes = client.syncCardToServerDbWithResult(updated);
             if (!syncRes.isOk()) {
-                return new CardInfoUpdateResult(false, writeResp, null, syncRes.statusCode,
-                        syncRes.extractMessage("Lưu lên máy chủ CSDL thất bại"));
+                return new CardInfoUpdateResult(false, null, syncRes.statusCode,
+                        syncRes.extractMessage("Đã ghi lên thẻ nhưng chưa lưu được lên máy chủ."));
             }
-            return new CardInfoUpdateResult(true, writeResp, updated, syncRes.statusCode, null);
+            return new CardInfoUpdateResult(true, updated, syncRes.statusCode, null);
         }, (result, mainBlockedMs, totalMs) -> {
             if (isFinishing() || isDestroyed()) return;
             if (result.httpStatus == 401) {
@@ -1762,7 +1773,7 @@ public class AdminDashboardActivity extends BaseSecureActivity {
             }
             if (result.success) {
                 setCardActionStatus("✓ Đã cập nhật thông tin thẻ " + original.getStudentId()
-                        + " trên chip và CSDL trung tâm.", true);
+                        + ".", true);
                 Toast.makeText(this, "Đã lưu thông tin sinh viên lên thẻ!",
                         Toast.LENGTH_SHORT).show();
                 loadCentralDatabaseFromServer();
@@ -1770,9 +1781,7 @@ public class AdminDashboardActivity extends BaseSecureActivity {
                 setCardActionStatus("❌ " + result.errorMessage, false);
                 Toast.makeText(this, result.errorMessage, Toast.LENGTH_LONG).show();
             } else {
-                String sw = result.response != null ? result.response.getSwHex() : "----";
-                setCardActionStatus("❌ Ghi thông tin thất bại (SW=" + sw
-                        + "). Kiểm tra thẻ đang khóa hoặc PIN đã thay đổi.", false);
+                setCardActionStatus("❌ Ghi thông tin thất bại. Kiểm tra thẻ đang khóa hoặc PIN đã thay đổi.", false);
                 Toast.makeText(this, "Không ghi được thông tin lên thẻ!",
                         Toast.LENGTH_SHORT).show();
             }
@@ -1783,28 +1792,17 @@ public class AdminDashboardActivity extends BaseSecureActivity {
      * Asks for the 8-digit Admin PUK before locking or unlocking the selected card.
      */
     private void promptPukDialog(StudentCardRecord item, boolean lock) {
-        LinearLayout container = new LinearLayout(this);
-        container.setOrientation(LinearLayout.VERTICAL);
-        int pad = (int) (20 * getResources().getDisplayMetrics().density);
-        container.setPadding(pad, pad / 2, pad, 0);
-
-        TextView hint = new TextView(this);
-        hint.setText(lock
+        LinearLayout form = AdminUi.form(this);
+        AdminUi.addNote(form, lock ? AdminUi.Tone.AMBER : AdminUi.Tone.BLUE, lock
                 ? "Nhập PUK quản trị để khóa thẻ. Sau khi khóa, mọi thao tác PIN đều bị từ chối."
                 : "Nhập PUK quản trị để mở thẻ. PIN sẽ được khôi phục về mặc định 123456.");
-        hint.setTextSize(12f);
-        hint.setTextColor(0xFF64748B);
-        hint.setPadding(0, 0, 0, (int) (8 * getResources().getDisplayMetrics().density));
-
-        EditText etPuk = createCardDialogInput("Mã PUK quản trị (8 chữ số)", "");
-        etPuk.setInputType(InputType.TYPE_CLASS_NUMBER | InputType.TYPE_NUMBER_VARIATION_PASSWORD);
-        container.addView(hint);
-        container.addView(etPuk);
+        EditText etPuk = AdminUi.addInput(form, "Mã PUK quản trị", "", INPUT_PIN);
+        AdminUi.setHelper(etPuk, "8 chữ số. Nhập sai 5 lần PUK sẽ bị khóa vĩnh viễn.");
 
         String actionLabel = lock ? "Khóa thẻ" : "Mở thẻ";
-        AlertDialog dialog = new AlertDialog.Builder(this)
+        AlertDialog dialog = (lock ? AdminUi.dangerDialog(this) : AdminUi.dialog(this))
                 .setTitle(actionLabel + " • " + item.getStudentId())
-                .setView(container)
+                .setView(AdminUi.scroll(form))
                 .setPositiveButton(actionLabel, null)
                 .setNegativeButton("Hủy", null)
                 .create();
@@ -1813,7 +1811,7 @@ public class AdminDashboardActivity extends BaseSecureActivity {
                 .setOnClickListener(v -> {
                     String puk = etPuk.getText().toString().trim();
                     if (puk.length() != 8 || !puk.matches("\\d{8}")) {
-                        etPuk.setError("Mã PUK phải gồm đúng 8 chữ số!");
+                        AdminUi.setFieldError(etPuk, "Mã PUK phải gồm đúng 8 chữ số!");
                         return;
                     }
                     dialog.dismiss();
@@ -1850,7 +1848,7 @@ public class AdminDashboardActivity extends BaseSecureActivity {
             CardResponse selCampus = client.selectCampusApplet();
             if (!selCampus.isSuccess()) {
                 return new PukActionResult(selCampus, false, 200,
-                        "Không chọn được SmartCampusApplet (SW=" + selCampus.getSwHex() + ")");
+                        "Không đọc được thẻ sinh viên. Vui lòng thử lại.");
             }
 
             CardResponse resp = client.sendPukAdminAction(puk, lock);
@@ -1859,23 +1857,23 @@ public class AdminDashboardActivity extends BaseSecureActivity {
                 CardResponse selWallet = client.selectWalletApplet();
                 if (!selWallet.isSuccess()) {
                     client.syncPukLockStateOnServer(item.getStudentId(), lock);
-                    return new PukActionResult(selWallet, false, 200,
-                            "Đã cập nhật SmartCampusApplet & CSDL, nhưng không chọn được BankWalletApplet (SW="
-                                    + selWallet.getSwHex() + "). Vui lòng dùng 'Mở khóa Ví riêng'.");
+                    return PukActionResult.partlyDone(selWallet, "Đã " + (lock ? "khóa" : "mở")
+                            + " thẻ sinh viên nhưng không đọc được ví."
+                            + (lock ? "" : " Vui lòng dùng 'Mở khóa riêng ví'."));
                 }
                 CardResponse walletResp = client.sendPukAdminAction(puk, lock);
                 CardResponse selCampusBack = client.selectCampusApplet();
                 if (!walletResp.isSuccess()) {
                     client.syncPukLockStateOnServer(item.getStudentId(), lock);
-                    return new PukActionResult(walletResp, false, 200,
-                            "Đã " + (lock ? "khóa" : "mở") + " SmartCampusApplet & đồng bộ CSDL, NHƯNG BankWalletApplet thất bại ("
-                                    + formatPukFailureMessage(walletResp) + "). Vui lòng dùng 'Mở khóa Ví riêng'.");
+                    return PukActionResult.partlyDone(walletResp, "Đã " + (lock ? "khóa" : "mở")
+                            + " thẻ sinh viên nhưng chưa " + (lock ? "khóa" : "mở") + " được ví: "
+                            + formatPukFailureMessage(walletResp)
+                            + (lock ? "" : " Vui lòng dùng 'Mở khóa riêng ví'."));
                 }
                 if (!selCampusBack.isSuccess()) {
                     client.syncPukLockStateOnServer(item.getStudentId(), lock);
-                    return new PukActionResult(selCampusBack, false, 200,
-                            "Đã mở cả hai applet & đồng bộ CSDL, nhưng không chọn lại được SmartCampusApplet (SW="
-                                    + selCampusBack.getSwHex() + ").");
+                    return PukActionResult.partlyDone(selCampusBack, "Đã " + (lock ? "khóa" : "mở")
+                            + " thẻ và ví nhưng mất kết nối với thẻ. Vui lòng gắn lại thẻ.");
                 }
 
                 ApduClient.HttpJsonResult syncRes = client.syncPukLockStateOnServer(item.getStudentId(), lock);
@@ -1893,16 +1891,16 @@ public class AdminDashboardActivity extends BaseSecureActivity {
                 return;
             }
             if (result.outdatedServer) {
-                setCardActionStatus("⚠ BridgeServer đang chạy bản cũ (chưa hỗ trợ khóa thẻ bằng PUK). "
-                        + "Hãy dừng và chạy lại bridge-server/start-bridge-server.bat rồi thử lại.", false);
-                Toast.makeText(this, "BridgeServer cần được khởi động lại để cập nhật!",
+                setCardActionStatus("⚠ Máy chủ đang chạy phiên bản cũ, chưa hỗ trợ khóa thẻ bằng PUK. "
+                        + "Vui lòng khởi động lại máy chủ rồi thử lại.", false);
+                Toast.makeText(this, "Máy chủ cần được khởi động lại để cập nhật!",
                         Toast.LENGTH_LONG).show();
                 return;
             }
             if (result.errorMessage != null) {
                 setCardActionStatus("❌ " + result.errorMessage, false);
                 Toast.makeText(this, result.errorMessage, Toast.LENGTH_LONG).show();
-                if (result.errorMessage.contains("CSDL")) {
+                if (result.cardChanged) {
                     loadCentralDatabaseFromServer();
                 }
                 return;
@@ -1928,39 +1926,28 @@ public class AdminDashboardActivity extends BaseSecureActivity {
         if (resp == null) return "Không nhận được phản hồi từ thẻ.";
         int sw = resp.getSw();
         if (sw == ApduCommands.SW_PUK_BLOCKED) {
-            return "Mã PUK quản trị đã bị khóa vĩnh viễn do nhập sai 5 lần (SW=6984)!";
+            return "Mã PUK quản trị đã bị khóa vĩnh viễn do nhập sai 5 lần!";
         }
         if ((sw & 0xFFF0) == ApduCommands.SW_PIN_TRIES_PREFIX) {
             int rem = sw & 0x0F;
             return "Sai mã PUK quản trị! Còn " + rem + " lần thử trước khi khóa PUK.";
         }
         if (sw == ApduCommands.SW_WRONG_PUK) {
-            return "Mã PUK quản trị không đúng (SW=6300).";
+            return "Mã PUK quản trị không đúng.";
         }
-        return "Thao tác PUK thất bại (SW=" + resp.getSwHex() + ").";
+        return "Thao tác PUK thất bại. Vui lòng thử lại.";
     }
 
     private void promptWalletUnlockDialog(StudentCardRecord item) {
-        LinearLayout container = new LinearLayout(this);
-        container.setOrientation(LinearLayout.VERTICAL);
-        int pad = (int) (20 * getResources().getDisplayMetrics().density);
-        container.setPadding(pad, pad / 2, pad, 0);
+        LinearLayout form = AdminUi.form(this);
+        AdminUi.addNote(form, AdminUi.Tone.BLUE, "Chỉ mở khóa ví và đưa PIN ví về mặc định 123456. PIN thẻ sinh viên được giữ nguyên.");
+        EditText etPuk = AdminUi.addInput(form, "Mã PUK quản trị", "", INPUT_PIN);
+        AdminUi.setHelper(etPuk, "8 chữ số. Nhập sai 5 lần PUK sẽ bị khóa vĩnh viễn.");
 
-        TextView hint = new TextView(this);
-        hint.setText("Chỉ mở khóa BankWalletApplet bằng PUK quản trị (khôi phục PIN Ví về 123456). PIN Thẻ sinh viên được giữ nguyên.");
-        hint.setTextSize(12f);
-        hint.setTextColor(0xFF64748B);
-        hint.setPadding(0, 0, 0, (int) (8 * getResources().getDisplayMetrics().density));
-
-        EditText etPuk = createCardDialogInput("Mã PUK quản trị (8 chữ số)", "");
-        etPuk.setInputType(InputType.TYPE_CLASS_NUMBER | InputType.TYPE_NUMBER_VARIATION_PASSWORD);
-        container.addView(hint);
-        container.addView(etPuk);
-
-        AlertDialog dialog = new AlertDialog.Builder(this)
-                .setTitle("Mở khóa Ví riêng • " + item.getStudentId())
-                .setView(container)
-                .setPositiveButton("Mở khóa Ví", null)
+        AlertDialog dialog = AdminUi.dialog(this)
+                .setTitle("Mở khóa riêng ví • " + item.getStudentId())
+                .setView(AdminUi.scroll(form))
+                .setPositiveButton("Mở khóa ví", null)
                 .setNegativeButton("Hủy", null)
                 .create();
 
@@ -1968,7 +1955,7 @@ public class AdminDashboardActivity extends BaseSecureActivity {
                 .setOnClickListener(v -> {
                     String puk = etPuk.getText().toString().trim();
                     if (!puk.matches("\\d{8}")) {
-                        etPuk.setError("Mã PUK phải gồm đúng 8 chữ số!");
+                        AdminUi.setFieldError(etPuk, "Mã PUK phải gồm đúng 8 chữ số!");
                         return;
                     }
                     dialog.dismiss();
@@ -1978,7 +1965,7 @@ public class AdminDashboardActivity extends BaseSecureActivity {
     }
 
     private void executeWalletUnlockAction(StudentCardRecord item, String puk) {
-        setCardActionStatus("Đang mở khóa BankWalletApplet cho " + item.getStudentId() + "...", true);
+        setCardActionStatus("Đang mở khóa ví cho " + item.getStudentId() + "...", true);
         ApduThreadPool.getInstance().execute(() -> {
             ApduClient client = ApduClient.getInstance();
             String currentlyActive = client.fetchActiveReaderStudentId();
@@ -2001,16 +1988,13 @@ public class AdminDashboardActivity extends BaseSecureActivity {
             if (result.errorMessage != null) {
                 setCardActionStatus("❌ " + result.errorMessage, false);
                 Toast.makeText(this, result.errorMessage, Toast.LENGTH_LONG).show();
-                if (result.errorMessage.contains("CSDL")) {
-                    loadCentralDatabaseFromServer();
-                }
                 return;
             }
             CardResponse resp = result.response;
             if (resp != null && resp.isSuccess()) {
                 setCardActionStatus("✓ Đã mở khóa Ví riêng cho " + item.getStudentId()
                         + " (PIN Ví về 123456; PIN Thẻ SV giữ nguyên).", true);
-                Toast.makeText(this, "Đã mở khóa BankWalletApplet!", Toast.LENGTH_SHORT).show();
+                Toast.makeText(this, "Đã mở khóa ví!", Toast.LENGTH_SHORT).show();
             } else {
                 String err = formatPukFailureMessage(resp);
                 setCardActionStatus("❌ " + err, false);
@@ -2021,25 +2005,30 @@ public class AdminDashboardActivity extends BaseSecureActivity {
 
     private void showRevokeCardDialog(StudentCardRecord item) {
         String[] reasons = new String[]{"Mất thẻ", "Hỏng chip vật lý", "Thôi học / Tốt nghiệp", "Nghi ngờ giả mạo / Khác"};
-        final int[] selected = new int[]{0};
-        LinearLayout container = new LinearLayout(this);
-        container.setOrientation(LinearLayout.VERTICAL);
-        int pad = (int) (20 * getResources().getDisplayMetrics().density);
-        container.setPadding(pad, pad / 2, pad, 0);
+        LinearLayout form = AdminUi.form(this);
+        AdminUi.addNote(form, AdminUi.Tone.RED, "Thẻ của " + item.getFullName()
+                + " sẽ ngừng hoạt động. Số dư ví và lịch sử học vụ vẫn được giữ.");
 
-        EditText etCustom = createCardDialogInput("Ghi chú lý do thu hồi", reasons[0]);
-        container.addView(etCustom);
+        RadioGroup group = new RadioGroup(this);
+        group.setPadding(0, AdminUi.dp(this, 8), 0, 0);
+        form.addView(group);
+        EditText etCustom = AdminUi.addInput(form, "Lý do ghi vào hồ sơ", reasons[0], INPUT_TEXT);
+        for (int i = 0; i < reasons.length; i++) {
+            RadioButton option = new RadioButton(this);
+            option.setId(i + 1);
+            option.setText(reasons[i]);
+            AdminUi.styleChoice(option);
+            group.addView(option);
+        }
+        group.check(1);
+        group.setOnCheckedChangeListener((g, id) -> etCustom.setText(reasons[id - 1]));
 
-        new AlertDialog.Builder(this)
+        AdminUi.dangerDialog(this)
                 .setTitle("Thu hồi thẻ • " + item.getStudentId())
-                .setSingleChoiceItems(reasons, 0, (d, which) -> {
-                    selected[0] = which;
-                    etCustom.setText(reasons[which]);
-                })
-                .setView(container)
-                .setPositiveButton("Xác nhận thu hồi", (d, w) -> {
+                .setView(AdminUi.scroll(form))
+                .setPositiveButton("Thu hồi", (d, w) -> {
                     String reason = etCustom.getText().toString().trim();
-                    if (reason.isEmpty()) reason = reasons[selected[0]];
+                    if (reason.isEmpty()) reason = reasons[group.getCheckedRadioButtonId() - 1];
                     executeRevokeCard(item, reason);
                 })
                 .setNegativeButton("Hủy", null)
@@ -2063,7 +2052,7 @@ public class AdminDashboardActivity extends BaseSecureActivity {
                 Toast.makeText(this, "Đã thu hồi thẻ " + item.getStudentId(), Toast.LENGTH_SHORT).show();
                 loadCentralDatabaseFromServer();
             } else {
-                String msg = res.extractMessage("Thu hồi thẻ thất bại (Mã " + res.statusCode + ")");
+                String msg = res.extractMessage("Thu hồi thẻ thất bại. Vui lòng thử lại.");
                 setCardActionStatus("❌ " + msg, false);
                 Toast.makeText(this, msg, Toast.LENGTH_LONG).show();
             }
@@ -2071,13 +2060,15 @@ public class AdminDashboardActivity extends BaseSecureActivity {
     }
 
     private void showReissueCardDialog(StudentCardRecord item) {
-        new AlertDialog.Builder(this)
-                .setTitle("Cấp lại thẻ mới • " + item.getStudentId())
-                .setMessage("Thao tác này sẽ:\n"
-                        + "• Cấp số Serial thẻ mới và đặt trạng thái Hoạt động\n"
-                        + "• Sinh lại cặp khóa RSA-1024 mới trên cả 2 applet\n"
-                        + "• Khôi phục PIN mặc định 123456 (bắt buộc đổi PIN khi đăng nhập)\n"
-                        + "• Giữ nguyên số dư ví (" + String.format(Locale.US, "%,d", item.getWalletBalance()) + " đ) và toàn bộ lịch sử học vụ.")
+        LinearLayout form = AdminUi.form(this);
+        AdminUi.addNote(form, AdminUi.Tone.BLUE, "Thẻ mới có số serial mới và ở trạng thái Hoạt động."
+                + "\n\nPIN trở về mặc định 123456, sinh viên phải đổi khi đăng nhập.");
+        addGap(form);
+        AdminUi.addNote(form, AdminUi.Tone.GREEN, "Giữ nguyên số dư ví "
+                + AdminLabels.money(item.getWalletBalance()) + " và toàn bộ lịch sử học vụ.");
+        AdminUi.dialog(this)
+                .setTitle("Cấp lại thẻ • " + item.getStudentId())
+                .setView(AdminUi.scroll(form))
                 .setPositiveButton("Cấp lại thẻ", (d, w) -> executeReissueCard(item))
                 .setNegativeButton("Hủy", null)
                 .show();
@@ -2091,24 +2082,24 @@ public class AdminDashboardActivity extends BaseSecureActivity {
                     item.getStudentId(), item.toPipeDelimitedString(), "123456");
             if (!actRes.isOk()) {
                 return new ReissueOutcome(false, actRes.statusCode,
-                        actRes.extractMessage("Không thể nạp phôi thẻ cấp lại (Mã " + actRes.statusCode + ")"), "");
+                        actRes.extractMessage("Không thể chuẩn bị phôi thẻ cấp lại. Vui lòng thử lại."), "");
             }
 
             CardResponse selCampus = client.selectCampusApplet();
             if (!selCampus.isSuccess()) {
-                return new ReissueOutcome(false, 200, "Không chọn được SmartCampusApplet (SW=" + selCampus.getSwHex() + ")", "");
+                return new ReissueOutcome(false, 200, "Không đọc được thẻ sinh viên. Vui lòng thử lại.", "");
             }
             CardResponse pinResp = client.sendApdu(ApduCommands.CLA_SMART_STUDENT, ApduCommands.INS_VERIFY_PIN,
                     (byte) 0x00, (byte) 0x00, "123456".getBytes(StandardCharsets.UTF_8));
             if (!pinResp.isSuccess()) {
-                return new ReissueOutcome(false, 200, "Xác thực PIN thẻ mới thất bại (SW=" + pinResp.getSwHex() + ")", "");
+                return new ReissueOutcome(false, 200, "Không xác thực được PIN mặc định của thẻ mới.", "");
             }
 
             byte[] utf8Info = item.toPipeDelimitedString().getBytes(StandardCharsets.UTF_8);
             CardResponse infoResp = client.sendApdu(ApduCommands.CLA_SMART_STUDENT, ApduCommands.INS_SET_STUDENT_INFO,
                     (byte) 0x00, (byte) 0x00, utf8Info);
             if (!infoResp.isSuccess()) {
-                return new ReissueOutcome(false, 200, "Ghi hồ sơ lên phôi thẻ mới thất bại (SW=" + infoResp.getSwHex() + ")", "");
+                return new ReissueOutcome(false, 200, "Ghi thông tin sinh viên lên thẻ mới thất bại.", "");
             }
 
             CardResponse modResp = client.sendApdu(ApduCommands.CLA_SMART_STUDENT,
@@ -2116,29 +2107,29 @@ public class AdminDashboardActivity extends BaseSecureActivity {
             CardResponse expResp = client.sendApdu(ApduCommands.CLA_SMART_STUDENT,
                     ApduCommands.INS_GET_PUBLIC_KEY, ApduCommands.P1_GET_EXPONENT, (byte) 0x00, null);
             if (!modResp.isSuccess() || !expResp.isSuccess()) {
-                return new ReissueOutcome(false, 200, "Sinh khóa RSA-1024 trên SmartCampusApplet thất bại", "");
+                return new ReissueOutcome(false, 200, "Không tạo được khóa bảo mật cho thẻ.", "");
             }
 
             CardResponse selWallet = client.selectWalletApplet();
             if (!selWallet.isSuccess()) {
-                return new ReissueOutcome(false, 200, "Không chọn được BankWalletApplet (SW=" + selWallet.getSwHex() + ")", "");
+                return new ReissueOutcome(false, 200, "Không đọc được ví trên thẻ. Vui lòng thử lại.", "");
             }
             CardResponse walletPinResp = client.sendApdu(ApduCommands.CLA_SMART_STUDENT, ApduCommands.INS_VERIFY_PIN,
                     (byte) 0x00, (byte) 0x00, "123456".getBytes(StandardCharsets.UTF_8));
             if (!walletPinResp.isSuccess()) {
-                return new ReissueOutcome(false, 200, "Xác thực PIN ví khởi tạo thất bại (SW=" + walletPinResp.getSwHex() + ")", "");
+                return new ReissueOutcome(false, 200, "Không xác thực được PIN mặc định của ví.", "");
             }
             CardResponse wModResp = client.sendApdu(ApduCommands.CLA_SMART_STUDENT,
                     ApduCommands.INS_GET_PUBLIC_KEY, ApduCommands.P1_GEN_RSA_KEYPAIR, (byte) 0x00, null);
             CardResponse wExpResp = client.sendApdu(ApduCommands.CLA_SMART_STUDENT,
                     ApduCommands.INS_GET_PUBLIC_KEY, ApduCommands.P1_GET_EXPONENT, (byte) 0x00, null);
             if (!wModResp.isSuccess() || !wExpResp.isSuccess()) {
-                return new ReissueOutcome(false, 200, "Sinh khóa RSA-1024 trên BankWalletApplet thất bại", "");
+                return new ReissueOutcome(false, 200, "Không tạo được khóa bảo mật cho ví.", "");
             }
             CardResponse selCampusBack = client.selectCampusApplet();
             if (!selCampusBack.isSuccess()) {
                 return new ReissueOutcome(false, 200,
-                        "Không chọn lại được SmartCampusApplet (SW=" + selCampusBack.getSwHex() + ")", "");
+                        "Mất kết nối với thẻ khi đang cấp lại. Vui lòng thử lại.", "");
             }
 
             ApduClient.HttpJsonResult res = client.reissueCardOnServer(
@@ -2150,7 +2141,7 @@ public class AdminDashboardActivity extends BaseSecureActivity {
             );
             if (!res.isOk()) {
                 return new ReissueOutcome(false, res.statusCode,
-                        res.extractMessage("Cấp lại thẻ trên máy chủ thất bại (Mã " + res.statusCode + ")"), "");
+                        res.extractMessage("Cấp lại thẻ thất bại. Vui lòng thử lại."), "");
             }
             String serial = "";
             try {
@@ -2196,41 +2187,40 @@ public class AdminDashboardActivity extends BaseSecureActivity {
         final boolean outdatedServer;
         final int httpStatus;
         final String errorMessage;
+        /** The card was changed although the action did not finish, so the list must be reloaded. */
+        final boolean cardChanged;
 
         PukActionResult(CardResponse response, boolean outdatedServer, int httpStatus, String errorMessage) {
+            this(response, outdatedServer, httpStatus, errorMessage, false);
+        }
+
+        private PukActionResult(CardResponse response, boolean outdatedServer, int httpStatus,
+                                String errorMessage, boolean cardChanged) {
             this.response = response;
             this.outdatedServer = outdatedServer;
             this.httpStatus = httpStatus;
             this.errorMessage = errorMessage;
+            this.cardChanged = cardChanged;
+        }
+
+        static PukActionResult partlyDone(CardResponse response, String errorMessage) {
+            return new PukActionResult(response, false, 200, errorMessage, true);
         }
     }
 
     private static class CardInfoUpdateResult {
         final boolean success;
-        final CardResponse response;
         final StudentCardRecord updated;
         final int httpStatus;
         final String errorMessage;
 
-        CardInfoUpdateResult(boolean success, CardResponse response, StudentCardRecord updated,
+        CardInfoUpdateResult(boolean success, StudentCardRecord updated,
                              int httpStatus, String errorMessage) {
             this.success = success;
-            this.response = response;
             this.updated = updated;
             this.httpStatus = httpStatus;
             this.errorMessage = errorMessage;
         }
-    }
-
-    private String initialBadge(String fullName) {
-        if (fullName == null || fullName.trim().isEmpty()) {
-            return "SV";
-        }
-        String[] parts = fullName.trim().split("\\s+");
-        if (parts.length >= 2) {
-            return ("" + parts[0].charAt(0) + parts[parts.length - 1].charAt(0)).toUpperCase();
-        }
-        return fullName.substring(0, Math.min(2, fullName.length())).toUpperCase();
     }
 
     private static class ServerDbSnapshot {
@@ -2258,32 +2248,14 @@ public class AdminDashboardActivity extends BaseSecureActivity {
         @Override
         public void onBindViewHolder(@NonNull ViewHolder holder, int position) {
             StudentCardRecord item = issuedCards.get(position);
-            holder.tvAvatar.setText(initialBadge(item.getFullName()));
+            holder.tvAvatar.setText(AdminUi.initials(item.getFullName()));
             holder.tvTitle.setText(item.getFullName());
-            String serialPart = (item.getCardSerial() != null && !item.getCardSerial().isEmpty())
-                    ? (" • " + item.getCardSerial()) : "";
-            holder.tvSub.setText("MSSV " + item.getStudentId() + " • Lớp " + item.getClassName()
-                    + serialPart + "\nVí: " + String.format(Locale.US, "%,d đ", item.getWalletBalance())
-                    + " • " + item.getDepartment());
-
-            String status = item.getEffectiveStatus();
-            if ("REVOKED".equals(status)) {
-                holder.tvStatus.setText("Đã thu hồi");
-                holder.tvStatus.setTextColor(0xFFDC2626);
-                holder.tvStatus.setBackgroundResource(R.drawable.bg_pill_red);
-            } else if ("EXPIRED".equals(status)) {
-                holder.tvStatus.setText("Hết hạn");
-                holder.tvStatus.setTextColor(0xFF475569);
-                holder.tvStatus.setBackgroundResource(R.drawable.bg_soft_panel);
-            } else if ("PIN_LOCKED".equals(status) || item.isCardLocked()) {
-                holder.tvStatus.setText("Đang khóa PIN");
-                holder.tvStatus.setTextColor(0xFFD97706);
-                holder.tvStatus.setBackgroundResource(R.drawable.bg_pill_amber);
-            } else {
-                holder.tvStatus.setText("Hoạt động");
-                holder.tvStatus.setTextColor(0xFF059669);
-                holder.tvStatus.setBackgroundResource(R.drawable.bg_pill_green);
-            }
+            holder.tvSub.setText(item.getStudentId() + " • Lớp " + item.getClassName()
+                    + "\n" + item.getDepartment());
+            holder.tvBalance.setText(AdminLabels.money(item.getWalletBalance()));
+            AdminCardStatus status = AdminCardStatus.of(item);
+            AdminUi.bindStatus(holder.tvStatus, status);
+            holder.vStrip.setBackgroundResource(status.markColor);
 
             holder.itemView.setOnClickListener(v -> showCardActionsDialog(item));
             if (holder.tvActiveBadge != null) {
@@ -2304,6 +2276,8 @@ public class AdminDashboardActivity extends BaseSecureActivity {
             final TextView tvSub;
             final TextView tvStatus;
             final TextView tvActiveBadge;
+            final TextView tvBalance;
+            final View vStrip;
 
             ViewHolder(@NonNull View itemView) {
                 super(itemView);
@@ -2312,6 +2286,8 @@ public class AdminDashboardActivity extends BaseSecureActivity {
                 tvSub = itemView.findViewById(R.id.tvItemStudentSub);
                 tvStatus = itemView.findViewById(R.id.tvItemCardStatus);
                 tvActiveBadge = itemView.findViewById(R.id.tvItemActiveReaderBadge);
+                tvBalance = itemView.findViewById(R.id.tvItemBalance);
+                vStrip = itemView.findViewById(R.id.vItemStatusStrip);
             }
         }
     }

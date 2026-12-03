@@ -1,111 +1,148 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- Clean Light Mode RecyclerView item representing an issued Student Card -->
+<!-- Issued student card in the admin list -->
 <com.google.android.material.card.MaterialCardView xmlns:android="http://schemas.android.com/apk/res/android"
     xmlns:app="http://schemas.android.com/apk/res-auto"
+    xmlns:tools="http://schemas.android.com/tools"
+    style="@style/Widget.SmartID.Card"
     android:layout_width="match_parent"
     android:layout_height="wrap_content"
     android:layout_marginBottom="10dp"
     android:clickable="true"
     android:focusable="true"
-    android:foreground="?attr/selectableItemBackground"
-    app:cardBackgroundColor="@color/slate_50"
-    app:cardCornerRadius="16dp"
-    app:cardElevation="0dp"
-    app:strokeColor="@color/slate_100"
-    app:strokeWidth="1dp">
+    app:cardCornerRadius="@dimen/radius_md">
 
     <LinearLayout
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
-        android:gravity="center_vertical"
-        android:orientation="horizontal"
-        android:padding="12dp">
+        android:orientation="horizontal">
 
-        <TextView
-            android:id="@+id/tvItemAvatarInitials"
-            android:layout_width="44dp"
-            android:layout_height="44dp"
-            android:background="@drawable/bg_icon_tile_blue"
-            android:gravity="center"
-            android:text="VH"
-            android:textColor="@color/brand_600"
-            android:textSize="13sp"
-            android:textStyle="bold" />
+        <View
+            android:id="@+id/vItemStatusStrip"
+            android:layout_width="5dp"
+            android:layout_height="match_parent"
+            android:background="@color/emerald_500" />
 
         <LinearLayout
             android:layout_width="0dp"
             android:layout_height="wrap_content"
-            android:layout_marginStart="12dp"
             android:layout_weight="1"
-            android:orientation="vertical">
-
-            <TextView
-                android:id="@+id/tvItemStudentTitle"
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:ellipsize="end"
-                android:maxLines="1"
-                android:text="Vũ Ngọc Hải"
-                android:textColor="@color/slate_900"
-                android:textSize="14sp"
-                android:textStyle="bold" />
-
-            <TextView
-                android:id="@+id/tvItemStudentSub"
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:layout_marginTop="2dp"
-                android:ellipsize="end"
-                android:maxLines="3"
-                android:text="MSSV CT070318 • Lớp CT7C • Công nghệ thông tin"
-                android:textColor="@color/slate_500"
-                android:textSize="11sp" />
+            android:orientation="vertical"
+            android:paddingStart="11dp"
+            android:paddingTop="12dp"
+            android:paddingEnd="12dp"
+            android:paddingBottom="10dp">
 
             <LinearLayout
-                android:layout_width="wrap_content"
+                android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:layout_marginTop="6dp"
                 android:gravity="center_vertical"
                 android:orientation="horizontal">
 
                 <TextView
+                    android:id="@+id/tvItemAvatarInitials"
+                    android:layout_width="44dp"
+                    android:layout_height="44dp"
+                    android:background="@drawable/bg_icon_tile_blue"
+                    android:gravity="center"
+                    android:textColor="@color/brand_600"
+                    android:textSize="14sp"
+                    android:textStyle="bold"
+                    tools:text="VH" />
+
+                <LinearLayout
+                    android:layout_width="0dp"
+                    android:layout_height="wrap_content"
+                    android:layout_marginStart="12dp"
+                    android:layout_weight="1"
+                    android:orientation="vertical">
+
+                    <TextView
+                        android:id="@+id/tvItemStudentTitle"
+                        style="@style/TextAppearance.SmartID.SectionTitle"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:ellipsize="end"
+                        android:maxLines="1"
+                        tools:text="Vũ Ngọc Hải" />
+
+                    <TextView
+                        android:id="@+id/tvItemStudentSub"
+                        style="@style/TextAppearance.SmartID.Caption"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:ellipsize="end"
+                        android:maxLines="2"
+                        tools:text="CT070318 • Lớp CT7C" />
+                </LinearLayout>
+
+                <TextView
                     android:id="@+id/tvItemCardStatus"
+                    style="@style/TextAppearance.SmartID.Pill"
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
+                    android:layout_gravity="top"
+                    android:layout_marginStart="8dp"
                     android:background="@drawable/bg_pill_green"
-                    android:paddingStart="8dp"
+                    android:paddingStart="9dp"
+                    android:paddingEnd="9dp"
                     android:paddingTop="3dp"
-                    android:paddingEnd="8dp"
                     android:paddingBottom="3dp"
-                    android:text="Sẵn sàng"
-                    android:textColor="@color/emerald_600"
-                    android:textSize="10sp"
-                    android:textStyle="bold" />
+                    tools:text="Hoạt động" />
+            </LinearLayout>
+
+            <View
+                android:layout_width="match_parent"
+                android:layout_height="1dp"
+                android:layout_marginTop="9dp"
+                android:layout_marginBottom="9dp"
+                android:background="@color/slate_100" />
+
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:gravity="center_vertical"
+                android:orientation="horizontal">
+
+                <ImageView
+                    android:layout_width="17dp"
+                    android:layout_height="17dp"
+                    android:contentDescription="Số dư ví"
+                    android:src="@drawable/ic_nav_wallet"
+                    app:tint="@color/slate_500" />
+
+                <TextView
+                    android:id="@+id/tvItemBalance"
+                    android:layout_width="0dp"
+                    android:layout_height="wrap_content"
+                    android:layout_marginStart="6dp"
+                    android:layout_weight="1"
+                    android:textColor="@color/slate_900"
+                    android:textSize="13sp"
+                    android:textStyle="bold"
+                    tools:text="500.000 đ" />
 
                 <TextView
                     android:id="@+id/tvItemActiveReaderBadge"
+                    style="@style/TextAppearance.SmartID.Pill"
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
-                    android:layout_marginStart="6dp"
                     android:background="@drawable/bg_pill_blue"
-                    android:paddingStart="8dp"
+                    android:paddingStart="9dp"
+                    android:paddingEnd="9dp"
                     android:paddingTop="3dp"
-                    android:paddingEnd="8dp"
                     android:paddingBottom="3dp"
-                    android:text="Đang gắn đầu đọc"
-                    android:textColor="@color/brand_600"
-                    android:textSize="10sp"
-                    android:textStyle="bold"
-                    android:visibility="gone" />
+                    android:text="Trên đầu đọc"
+                    android:visibility="gone"
+                    tools:visibility="visible" />
+
+                <ImageView
+                    android:layout_width="20dp"
+                    android:layout_height="20dp"
+                    android:layout_marginStart="6dp"
+                    android:contentDescription="Mở danh sách thao tác"
+                    android:src="@drawable/ic_chevron_right"
+                    app:tint="@color/slate_400" />
             </LinearLayout>
         </LinearLayout>
-
-        <ImageView
-            android:layout_width="22dp"
-            android:layout_height="22dp"
-            android:layout_marginStart="8dp"
-            android:contentDescription="Chạm để sửa thông tin, mở hoặc khóa thẻ"
-            android:src="@drawable/ic_chevron_right"
-            app:tint="@color/slate_400" />
     </LinearLayout>
 </com.google.android.material.card.MaterialCardView>
