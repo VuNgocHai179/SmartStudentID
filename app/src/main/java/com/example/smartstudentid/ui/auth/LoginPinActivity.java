@@ -257,9 +257,9 @@ public class LoginPinActivity extends BaseSecureActivity {
                 tvError.setText("");
                 renderPinDots(dotsContainer, currentPinInput.length());
 
-                // Automatically submit when reaching 6 digits for fast, seamless UX
-                if (currentPinInput.length() == STANDARD_PIN_LENGTH) {
-                    submitPinFromPopup(currentPinInput.toString(), dialog, dotsContainer, tvError);
+                // PINs have 4-8 digits, so only the maximum length is known to be complete
+                if (currentPinInput.length() == MAX_PIN_LENGTH) {
+                    submitTypedPin(dialog, dotsContainer, tvError);
                 }
             });
         }
@@ -277,7 +277,7 @@ public class LoginPinActivity extends BaseSecureActivity {
                 tvError.setText("Vui lòng nhập từ 4 đến 8 chữ số");
                 return;
             }
-            submitPinFromPopup(currentPinInput.toString(), dialog, dotsContainer, tvError);
+            submitTypedPin(dialog, dotsContainer, tvError);
         });
 
         btnClose.setOnClickListener(v -> dialog.dismiss());
@@ -303,6 +303,13 @@ public class LoginPinActivity extends BaseSecureActivity {
                     : R.drawable.bg_pin_dot_empty);
             container.addView(dot);
         }
+    }
+
+    /** Clears the typed digits first, so a second tap cannot send the same PIN again and cost another try. */
+    private void submitTypedPin(Dialog dialog, LinearLayout dotsContainer, TextView tvError) {
+        String pin = currentPinInput.toString();
+        currentPinInput.setLength(0);
+        submitPinFromPopup(pin, dialog, dotsContainer, tvError);
     }
 
     private void submitPinFromPopup(String pin, Dialog dialog, LinearLayout dotsContainer, TextView tvError) {
