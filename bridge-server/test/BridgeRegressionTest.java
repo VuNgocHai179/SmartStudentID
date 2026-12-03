@@ -68,6 +68,43 @@ public class BridgeRegressionTest {
             assertSw("9000", apdu(String.format("80200000%02X", info.length) + hex(info)));
             assertTrue("signature rejected", !verify("VICTIM", sign(card.rsaKeyPair)));
         });
+        check("mounting keeps PIN, lab access, score and attendance", () -> {
+            newCard("654321", false, false);
+            mount(SID, INFO);
+            assertEquals("654321|0|77|3|0|ACTIVE", row());
+        });
+        check("editing a card without a PIN keeps the stored PIN", () -> {
+            newCard("654321", true, false);
+            DatabaseManager.upsertCardAtomic(SID, "Renamed", "", "", "", "", false, 77, 3, true, "", "", "", false);
+            assertEquals("654321|1|77|3|0|ACTIVE", row());
+        });
+        check("a new card without a PIN gets the default PIN", () -> {
+            newCard("", true, false);
+            assertEquals("123456|1|77|3|0|ACTIVE", row());
+        });
+        check("syncing a card while another unlocked card state is loaded keeps its lock", () -> {
+            newCard("123456", true, true);
+            card.activeCardId = SID;
+            card.activeInfoUtf8 = INFO;
+            card.adminLocked = false;
+            card.pinTriesRemaining = 3;
+            sync();
+            assertEquals("123456|1|77|3|1|PIN_LOCKED", row());
+        });
+        check("mounting an expired card keeps it EXPIRED", () -> {
+            newCard("123456", true, false);
+            exec("UPDATE cards SET expires_at = 1 WHERE student_id = '" + SID + "'");
+            mount(SID, INFO);
+            assertEquals("EXPIRED", DatabaseManager.getCardStatus(SID));
+        });
+        check("three wrong PINs still lock the card in the DB", () -> {
+            newCard("123456", true, false);
+            mount(SID, INFO);
+            for (int i = 0; i < 3; i++) apdu("8010000006303030303030");
+            sync();
+            assertEquals("PIN_LOCKED", DatabaseManager.getCardStatus(SID));
+        });
+
         System.out.println("total=" + (passed + failed) + " passed=" + passed + " failed=" + failed);
         System.exit(failed == 0 ? 0 : 1);
     }

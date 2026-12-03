@@ -898,15 +898,25 @@ public class DatabaseManager {
     }
 
     /**
-     * Upserts a student card into the `cards` table and writes an audit entry inside an ACID transaction.
+     * Saves the profile of the card on the reader. PIN, lock state, score, attendance and lab access of an
+     * existing row are kept, because the DB owns them and the reader may still hold another card's values.
+     * The given lock state, score and attendance are only used when the row does not exist yet.
      */
-    public static synchronized boolean upsertCard(String studentId, String fullName, String dob,
-                                                  String className, String department, String defaultPin,
-                                                  boolean cardLocked, int trainingScore, int attendanceCount,
-                                                  String modulusHex, String exponentHex, String cipherHex) {
-        return upsertCardAtomic(studentId, fullName, dob, className, department, defaultPin,
-                cardLocked, trainingScore, attendanceCount, true,
-                modulusHex, exponentHex, cipherHex, false) == 1;
+    public static synchronized boolean syncMountedCard(String studentId, String fullName, String dob,
+                                                       String className, String department,
+                                                       boolean cardLocked, int trainingScore, int attendanceCount,
+                                                       String cipherHex) {
+        boolean labAccessGranted = true;
+        int[] stored = getCardAcademicFlags(studentId);
+        if (stored != null) {
+            cardLocked = isCardLocked(studentId);
+            trainingScore = stored[0];
+            attendanceCount = stored[1];
+            labAccessGranted = stored[2] != 0;
+        }
+        return upsertCardAtomic(studentId, fullName, dob, className, department, "",
+                cardLocked, trainingScore, attendanceCount, labAccessGranted,
+                "", "", cipherHex, false) == 1;
     }
 
     public static synchronized boolean upsertCard(String studentId, String fullName, String dob,
@@ -921,6 +931,7 @@ public class DatabaseManager {
 
     /**
      * Atomically creates or updates a card record.
+     * An empty defaultPin keeps the stored PIN, or sets 123456 on a new card.
      * Returns 1 = saved, 0 = duplicate when createOnly=true, -1 = card is REVOKED, -2 = error.
      */
     public static synchronized int upsertCardAtomic(String studentId, String fullName, String dob,
@@ -947,6 +958,7 @@ public class DatabaseManager {
         String newSerial = generateCardSerial(sid);
         String initialStatus = cardLocked ? "PIN_LOCKED" : "ACTIVE";
         int safeInitBalance = Math.max(0, Math.min(50_000_000, initialBalance));
+        String effectivePin = (defaultPin != null && !defaultPin.isEmpty()) ? defaultPin : getCardDefaultPin(sid);
 
         try (Connection conn = getConnection()) {
             conn.setAutoCommit(false);
@@ -1001,7 +1013,7 @@ public class DatabaseManager {
                 ps.setString(3, dob != null ? dob.trim() : "");
                 ps.setString(4, className != null ? className.trim() : "");
                 ps.setString(5, department != null ? department.trim() : "");
-                ps.setString(6, (defaultPin != null && !defaultPin.isEmpty()) ? defaultPin : "123456");
+                ps.setString(6, effectivePin);
                 ps.setInt(7, cardLocked ? 1 : 0);
                 ps.setInt(8, Math.max(0, Math.min(100, trainingScore >= 0 ? trainingScore : 85)));
                 ps.setInt(9, Math.max(0, attendanceCount));
