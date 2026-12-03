@@ -14,3 +14,7 @@
 .cxx
 local.properties
 /bridge-server/out/
+/bridge-server/data/smartcard.db
+/bridge-server/data/smartcard.db-wal
+/bridge-server/data/smartcard.db-shm
+/bridge-server/data/smartcard.db-journal
