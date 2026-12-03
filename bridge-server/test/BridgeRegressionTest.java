@@ -175,6 +175,9 @@ public class BridgeRegressionTest {
         check("counter top-up with a missing or wrong wallet PIN changes nothing", () -> {
             FakeReader reader = insertChip(200000);
             assertEquals("400|WALLET_PIN_REQUIRED", topUp(50000, ""));
+            assertEquals("400|WALLET_PIN_REQUIRED", topUp(50000, "12345"));
+            assertEquals("400|WALLET_PIN_REQUIRED", topUp(50000, "1234567"));
+            assertEquals("3", String.valueOf(reader.chip.walletPinTries));
             assertEquals("403|WALLET_PIN_WRONG", topUp(50000, "000000"));
             assertEquals("200000", String.valueOf(reader.chip.walletBalance));
             assertEquals("500000", balance());

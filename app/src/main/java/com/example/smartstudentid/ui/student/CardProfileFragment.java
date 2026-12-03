@@ -11,7 +11,6 @@ import android.net.Uri;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
-import android.text.InputType;
 import android.util.Base64;
 import android.view.LayoutInflater;
 import android.view.View;
@@ -43,6 +42,7 @@ import com.example.smartstudentid.optimization.ImageOptimizer;
 import com.example.smartstudentid.optimization.LocalCacheManager;
 import com.example.smartstudentid.optimization.OptimizationConfig;
 import com.example.smartstudentid.security.BaseSecureActivity;
+import com.example.smartstudentid.security.CardPin;
 import com.example.smartstudentid.security.EncryptedCacheManager;
 import com.example.smartstudentid.security.PinSessionManager;
 import com.google.android.material.button.MaterialButton;
@@ -398,10 +398,10 @@ public class CardProfileFragment extends Fragment {
         container.setPadding(pad, pad / 2, pad, 0);
 
         EditText etOldPin = createDialogInput("Mã PIN hiện tại (6 số)", "", true);
-        etOldPin.setInputType(InputType.TYPE_CLASS_NUMBER | InputType.TYPE_NUMBER_VARIATION_PASSWORD);
+        CardPin.configure(etOldPin);
 
         EditText etNewPin = createDialogInput("Mã PIN mới (6 số)", "", true);
-        etNewPin.setInputType(InputType.TYPE_CLASS_NUMBER | InputType.TYPE_NUMBER_VARIATION_PASSWORD);
+        CardPin.configure(etNewPin);
 
         container.addView(etOldPin);
         container.addView(etNewPin);
@@ -415,8 +415,8 @@ public class CardProfileFragment extends Fragment {
         dialog.setOnShowListener(d -> dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v -> {
             String oldPin = etOldPin.getText().toString().trim();
             String newPin = etNewPin.getText().toString().trim();
-            if (!oldPin.matches("\\d{4,8}") || !newPin.matches("\\d{4,8}")) {
-                Toast.makeText(requireContext(), "Mã PIN phải gồm 4 đến 8 chữ số!", Toast.LENGTH_SHORT).show();
+            if (!CardPin.isValid(oldPin) || !CardPin.isValid(newPin)) {
+                Toast.makeText(requireContext(), CardPin.FORMAT_ERROR, Toast.LENGTH_SHORT).show();
                 return;
             }
             if ("123456".equals(newPin) || newPin.equals(oldPin)) {

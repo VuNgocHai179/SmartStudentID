@@ -217,13 +217,5 @@
                 app:icon="@drawable/ic_backspace" />
         </LinearLayout>
 
-        <com.google.android.material.button.MaterialButton
-            android:id="@+id/btnConfirmPinPopup"
-            style="@style/Widget.SmartID.Button.Primary"
-            android:layout_width="match_parent"
-            android:layout_height="50dp"
-            android:layout_marginTop="14dp"
-            android:text="Xác nhận" />
-
     </LinearLayout>
 </com.google.android.material.card.MaterialCardView>

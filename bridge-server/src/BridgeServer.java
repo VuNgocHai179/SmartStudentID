@@ -79,6 +79,7 @@ public class BridgeServer {
     private static final ConcurrentHashMap<String, Long> consumedPinChangeProofs = new ConcurrentHashMap<>();
     private static final ConcurrentHashMap<String, AuthChallenge> pendingAuthChallenges = new ConcurrentHashMap<>();
     private static final SecureRandom SECURE_RANDOM = new SecureRandom();
+    private static final String CARD_PIN_PATTERN = "[0-9]{6}";
     private static final int MAX_APDU_TRACE = 200;
     private static final ArrayDeque<ApduTraceEntry> apduTraceLog = new ArrayDeque<>();
     private static final AtomicLong apduTraceSeq = new AtomicLong(0L);
@@ -1220,6 +1221,10 @@ public class BridgeServer {
             String action = extractJsonString(body, "action").trim().toUpperCase(java.util.Locale.US);
             int bookCode = extractJsonInt(body, "bookCode", 0);
             String pinInput = extractJsonString(body, "pin").trim();
+            if (!pinInput.isEmpty() && !pinInput.matches(CARD_PIN_PATTERN)) {
+                sendJson(exchange, 400, "{\"success\":false,\"message\":\"Mã PIN thẻ phải gồm đúng 6 chữ số.\"}");
+                return;
+            }
 
             if (!"BORROW".equals(action) && !"RETURN".equals(action)) {
                 sendJson(exchange, 400, "{\"success\":false,\"message\":\"Hành động không hợp lệ (chỉ hỗ trợ BORROW hoặc RETURN).\"}");
@@ -2038,9 +2043,9 @@ public class BridgeServer {
         if ("REVOKED".equals(cardStatus) || "EXPIRED".equals(cardStatus)) {
             return topUpError(403, "CARD_" + cardStatus, "Thẻ đã bị thu hồi hoặc hết hạn, không thể nạp tiền.", sid);
         }
-        if (walletPin == null || !walletPin.matches("\\d{4,8}")) {
+        if (walletPin == null || !walletPin.matches(CARD_PIN_PATTERN)) {
             return topUpError(400, "WALLET_PIN_REQUIRED",
-                    "Đang có thẻ trên đầu đọc: sinh viên cần nhập PIN ví (4-8 chữ số) để nạp tiền vào chip.", sid);
+                    "Đang có thẻ trên đầu đọc: sinh viên cần nhập PIN ví (6 chữ số) để nạp tiền vào chip.", sid);
         }
 
         boolean creditSent = false;
@@ -2295,7 +2300,7 @@ public class BridgeServer {
                 + "      </div>"
                 + "      <div class='kiosk-toolbar'>"
                 + "        <select id='kioskCardQuickSelect' class='kiosk-select' onchange='onQuickCardSwitch()'></select>"
-                + "        <input id='kioskPinInput' class='kiosk-input' type='password' maxlength='12' placeholder='PIN thẻ (trống = tự động)'/>"
+                + "        <input id='kioskPinInput' class='kiosk-input' type='password' inputmode='numeric' maxlength='6' placeholder='PIN thẻ 6 số (trống = tự động)'/>"
                 + "      </div>"
                 + "      <div class='table-wrap'><table><thead><tr><th>Mã</th><th>Tên sách &amp; Tác giả</th><th>Trạng thái</th><th>Chữ ký RSA</th><th>Đầu đọc</th></tr></thead>"
                 + "      <tbody id='kioskBooksBody'></tbody></table></div>"

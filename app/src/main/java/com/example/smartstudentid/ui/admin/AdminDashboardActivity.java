@@ -45,6 +45,7 @@ import com.example.smartstudentid.model.StudentCardRecord;
 import com.example.smartstudentid.optimization.ApduThreadPool;
 import com.example.smartstudentid.optimization.ImageOptimizer;
 import com.example.smartstudentid.security.AdminSessionManager;
+import com.example.smartstudentid.security.CardPin;
 import com.example.smartstudentid.security.BaseSecureActivity;
 import com.example.smartstudentid.security.EncryptedCacheManager;
 import com.example.smartstudentid.ui.student.QrScannerActivity;
@@ -1497,6 +1498,7 @@ public class AdminDashboardActivity extends BaseSecureActivity {
         }
         EditText etNote = AdminUi.addInput(form, "Ghi chú (tùy chọn)", "Nạp tiền mặt tại quầy quản trị", INPUT_TEXT);
         EditText etWalletPin = AdminUi.addInput(form, "PIN ví của sinh viên", "", INPUT_PIN);
+        CardPin.configure(etWalletPin);
         AdminUi.setHelper(etWalletPin, "Chỉ cần khi thẻ đang đặt trên đầu đọc");
 
         AlertDialog dialog = AdminUi.dialog(this)
@@ -1523,9 +1525,14 @@ public class AdminDashboardActivity extends BaseSecureActivity {
                 AdminUi.setFieldError(etAmount, "Số dư sau nạp vượt quá hạn mức 50.000.000 đ!");
                 return;
             }
+            String walletPin = etWalletPin.getText().toString().trim();
+            if (!walletPin.isEmpty() && !CardPin.isValid(walletPin)) {
+                AdminUi.setFieldError(etWalletPin, CardPin.FORMAT_ERROR);
+                return;
+            }
             String note = etNote.getText().toString().trim();
             dialog.dismiss();
-            executeCounterTopUp(item, (int) amtLong, note, etWalletPin.getText().toString().trim());
+            executeCounterTopUp(item, (int) amtLong, note, walletPin);
         }));
         dialog.show();
     }

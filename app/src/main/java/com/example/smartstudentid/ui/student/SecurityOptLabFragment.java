@@ -4,7 +4,6 @@ import android.app.AlertDialog;
 import android.content.res.ColorStateList;
 import android.graphics.Typeface;
 import android.os.Bundle;
-import android.text.InputType;
 import android.view.Gravity;
 import android.view.LayoutInflater;
 import android.view.View;
@@ -26,6 +25,7 @@ import com.example.smartstudentid.apdu.CardResponse;
 import com.example.smartstudentid.model.StudentCardRecord;
 import com.example.smartstudentid.model.WalletTransactionRecord;
 import com.example.smartstudentid.optimization.ApduThreadPool;
+import com.example.smartstudentid.security.CardPin;
 import com.example.smartstudentid.security.EncryptedCacheManager;
 import com.example.smartstudentid.security.RsaCardVerifier;
 import com.google.android.material.button.MaterialButton;
@@ -414,7 +414,7 @@ public class SecurityOptLabFragment extends Fragment {
 
         EditText etPin = new EditText(requireContext());
         etPin.setHint("Nhập mã PIN 6 số");
-        etPin.setInputType(InputType.TYPE_CLASS_NUMBER | InputType.TYPE_NUMBER_VARIATION_PASSWORD);
+        CardPin.configure(etPin);
         etPin.setBackgroundResource(R.drawable.bg_input);
         int inputPad = (int) (12 * density);
         etPin.setPadding(inputPad, inputPad, inputPad, inputPad);
@@ -430,8 +430,8 @@ public class SecurityOptLabFragment extends Fragment {
                 .setView(container)
                 .setPositiveButton("Xác nhận", (dialog, which) -> {
                     String pin = etPin.getText().toString().trim();
-                    if (pin.length() < 4 || pin.length() > 8) {
-                        Toast.makeText(requireContext(), "Vui lòng nhập mã PIN gồm 4–8 chữ số", Toast.LENGTH_SHORT).show();
+                    if (!CardPin.isValid(pin)) {
+                        Toast.makeText(requireContext(), CardPin.FORMAT_ERROR, Toast.LENGTH_SHORT).show();
                         return;
                     }
                     executeWalletOperation(isCredit, amount, counterparty, description, pin);
@@ -759,12 +759,12 @@ public class SecurityOptLabFragment extends Fragment {
 
         EditText etOldPin = new EditText(requireContext());
         etOldPin.setHint("Mã PIN Ví hiện tại (mặc định 123456)");
-        etOldPin.setInputType(InputType.TYPE_CLASS_NUMBER | InputType.TYPE_NUMBER_VARIATION_PASSWORD);
+        CardPin.configure(etOldPin);
         container.addView(etOldPin);
 
         EditText etNewPin = new EditText(requireContext());
-        etNewPin.setHint("Mã PIN Ví mới (4-8 chữ số)");
-        etNewPin.setInputType(InputType.TYPE_CLASS_NUMBER | InputType.TYPE_NUMBER_VARIATION_PASSWORD);
+        etNewPin.setHint("Mã PIN Ví mới (6 chữ số)");
+        CardPin.configure(etNewPin);
         container.addView(etNewPin);
 
         new AlertDialog.Builder(requireContext())
@@ -773,9 +773,9 @@ public class SecurityOptLabFragment extends Fragment {
                 .setPositiveButton("Đổi PIN Ví", (dialog, which) -> {
                     String oldPin = etOldPin.getText().toString().trim();
                     String newPin = etNewPin.getText().toString().trim();
-                    if (oldPin.length() < 4 || oldPin.length() > 8 || newPin.length() < 4 || newPin.length() > 8) {
+                    if (!CardPin.isValid(oldPin) || !CardPin.isValid(newPin)) {
                         Toast.makeText(requireContext(),
-                                "Mã PIN Ví phải gồm từ 4 đến 8 chữ số!",
+                                CardPin.FORMAT_ERROR,
                                 Toast.LENGTH_SHORT).show();
                         return;
                     }

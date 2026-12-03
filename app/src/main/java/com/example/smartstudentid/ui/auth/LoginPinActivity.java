@@ -6,7 +6,6 @@ import android.content.Intent;
 import android.graphics.Color;
 import android.graphics.drawable.ColorDrawable;
 import android.os.Bundle;
-import android.text.InputType;
 import android.view.LayoutInflater;
 import android.view.View;
 import android.view.ViewGroup;
@@ -25,6 +24,7 @@ import com.example.smartstudentid.model.StudentCardRecord;
 import com.example.smartstudentid.optimization.ApduThreadPool;
 import com.example.smartstudentid.optimization.LocalCacheManager;
 import com.example.smartstudentid.security.BaseSecureActivity;
+import com.example.smartstudentid.security.CardPin;
 import com.example.smartstudentid.security.EncryptedCacheManager;
 import com.example.smartstudentid.security.PinSessionManager;
 import com.example.smartstudentid.security.RsaCardVerifier;
@@ -55,9 +55,6 @@ public class LoginPinActivity extends BaseSecureActivity {
     private TextView tvLoginFeedback;
     private Button btnPrimaryLogin;
     private Button btnLogoutSavedCard;
-
-    private static final int STANDARD_PIN_LENGTH = 6;
-    private static final int MAX_PIN_LENGTH = 8;
 
     private PinSessionManager pinSessionManager;
     private LocalCacheManager localCacheManager;
@@ -228,7 +225,6 @@ public class LoginPinActivity extends BaseSecureActivity {
         TextView tvError = popupView.findViewById(R.id.tvPinPopupError);
         LinearLayout dotsContainer = popupView.findViewById(R.id.pinDotsContainer);
         View btnClose = popupView.findViewById(R.id.btnClosePinPopup);
-        Button btnConfirm = popupView.findViewById(R.id.btnConfirmPinPopup);
 
         String targetHolder;
         if (pinSessionManager.hasActiveSession()) {
@@ -250,15 +246,14 @@ public class LoginPinActivity extends BaseSecureActivity {
             final char digitChar = (char) ('0' + i);
             View keyBtn = popupView.findViewById(digitIds[i]);
             keyBtn.setOnClickListener(v -> {
-                if (currentPinInput.length() >= MAX_PIN_LENGTH) {
+                if (currentPinInput.length() >= CardPin.LENGTH) {
                     return;
                 }
                 currentPinInput.append(digitChar);
                 tvError.setText("");
                 renderPinDots(dotsContainer, currentPinInput.length());
 
-                // PINs have 4-8 digits, so only the maximum length is known to be complete
-                if (currentPinInput.length() == MAX_PIN_LENGTH) {
+                if (currentPinInput.length() == CardPin.LENGTH) {
                     submitTypedPin(dialog, dotsContainer, tvError);
                 }
             });
@@ -272,14 +267,6 @@ public class LoginPinActivity extends BaseSecureActivity {
             }
         });
 
-        btnConfirm.setOnClickListener(v -> {
-            if (currentPinInput.length() < 4) {
-                tvError.setText("Vui lòng nhập từ 4 đến 8 chữ số");
-                return;
-            }
-            submitTypedPin(dialog, dotsContainer, tvError);
-        });
-
         btnClose.setOnClickListener(v -> dialog.dismiss());
 
         activePinDialog = dialog;
@@ -288,12 +275,11 @@ public class LoginPinActivity extends BaseSecureActivity {
 
     private void renderPinDots(LinearLayout container, int enteredLength) {
         if (container == null) return;
-        int totalDots = Math.max(STANDARD_PIN_LENGTH, Math.min(MAX_PIN_LENGTH, enteredLength));
         int dotSize = Math.round(11 * getResources().getDisplayMetrics().density);
         int dotMargin = Math.round(7 * getResources().getDisplayMetrics().density);
 
         container.removeAllViews();
-        for (int i = 0; i < totalDots; i++) {
+        for (int i = 0; i < CardPin.LENGTH; i++) {
             View dot = new View(this);
             LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(dotSize, dotSize);
             params.setMargins(dotMargin, 0, dotMargin, 0);
@@ -572,12 +558,12 @@ public class LoginPinActivity extends BaseSecureActivity {
         tvHint.setPadding(0, 0, 0, Math.round(10 * getResources().getDisplayMetrics().density));
 
         EditText etNewPin = new EditText(this);
-        etNewPin.setHint("Mã PIN mới (4-8 chữ số)");
-        etNewPin.setInputType(InputType.TYPE_CLASS_NUMBER | InputType.TYPE_NUMBER_VARIATION_PASSWORD);
+        etNewPin.setHint("Mã PIN mới (6 chữ số)");
+        CardPin.configure(etNewPin);
 
         EditText etConfirmPin = new EditText(this);
         etConfirmPin.setHint("Xác nhận mã PIN mới");
-        etConfirmPin.setInputType(InputType.TYPE_CLASS_NUMBER | InputType.TYPE_NUMBER_VARIATION_PASSWORD);
+        CardPin.configure(etConfirmPin);
 
         container.addView(tvHint);
         container.addView(etNewPin);
@@ -593,8 +579,8 @@ public class LoginPinActivity extends BaseSecureActivity {
         forceDlg.setOnShowListener(d -> forceDlg.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v -> {
             String newPin = etNewPin.getText().toString().trim();
             String confirmPin = etConfirmPin.getText().toString().trim();
-            if (!newPin.matches("\\d{4,8}")) {
-                etNewPin.setError("Mã PIN mới phải từ 4 đến 8 chữ số!");
+            if (!CardPin.isValid(newPin)) {
+                etNewPin.setError(CardPin.FORMAT_ERROR);
                 return;
             }
             if ("123456".equals(newPin) || newPin.equals(currentPin)) {
