@@ -19,6 +19,8 @@ import java.net.ServerSocket;
 import java.net.Socket;
 import java.nio.charset.StandardCharsets;
 import java.util.List;
+import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
 
 /** Only a card answers a command: a lost one is not sent again, and an empty or missing reader is reported. */
@@ -31,6 +33,8 @@ public class ApduClientTransportTest {
     private volatile String dropRequestsContaining;
     private volatile boolean readerEmpty;
     private volatile String statusJson = "{}";
+    /** A part of the command, then the card's answer to it. Other commands get 9000 without data. */
+    private final Map<String, String> cardAnswers = new ConcurrentHashMap<>();
 
     @Before
     public void startBridge() throws Exception {
@@ -169,6 +173,76 @@ public class ApduClientTransportTest {
         assertEquals(CardResponse.NO_READER_MESSAGE, res.getMessage());
     }
 
+    @Test
+    public void changePinReportsAWrongOldPinAndCanBeRetried() {
+        assertTrue(client.selectCampusApplet().isSuccess());
+        cardAnswers.put("8010000006" + hex("111111"), "{\"data\":\"\",\"sw\":\"63C2\"}");
+
+        CardResponse wrong = client.changeCampusPin("111111", "654321");
+
+        assertEquals(2, wrong.getRemainingPinTries());
+        assertEquals("one wrong PIN costs one try", 1, requestsContaining("80100000"));
+        assertEquals(0, requestsContaining("80110000"));
+
+        requests.clear();
+        client.ensureCampusAppletSelected("123456");
+        assertEquals("other screens unlock the card again", 1, requestsContaining("80100000"));
+
+        requests.clear();
+        assertTrue(client.changeCampusPin("123456", "654321").isSuccess());
+        assertEquals(3, requests.size());
+        assertTrue(requests.get(1).contains("8010000006" + hex("123456")));
+        assertTrue(requests.get(2).contains("801100000E06" + hex("123456") + "06" + hex("654321")));
+    }
+
+    @Test
+    public void changePinOfALockedCardOrWithoutACardSendsNoChange() {
+        cardAnswers.put("80100000", "{\"data\":\"\",\"sw\":\"6983\"}");
+        assertTrue(client.changeWalletPin("123456", "654321").isCardLocked());
+
+        readerEmpty = true;
+        assertEquals(CardResponse.NO_CARD_MESSAGE, client.changeCampusPin("123456", "654321").connectionError());
+        assertEquals(0, requestsContaining("80110000"));
+    }
+
+    @Test
+    public void openingTheAppAgainAndAgainDoesNotLockAWalletWithItsOwnPin() {
+        cardAnswers.put("80100000", "{\"data\":\"\",\"sw\":\"63C2\"}");
+        int triesLeft = 3;
+        for (int start = 0; start < 4; start++) {
+            cardAnswers.put(ApduCommands.WALLET_APPLET_AID_HEX, "{\"data\":\"0" + triesLeft + "01\",\"sw\":\"9000\"}");
+            client.setTransientWalletPin(null);
+            client.setAutoWalletPinSyncBlocked(false);
+            client.openWalletWithKnownPin("123456");
+            triesLeft = 3 - (int) requestsContaining("80100000");
+            assertTrue(client.isAutoWalletPinSyncBlocked());
+        }
+        assertEquals(2, triesLeft);
+    }
+
+    @Test
+    public void walletOpensWithTheCampusPinOfANewCardOrTheTypedWalletPin() {
+        cardAnswers.put(ApduCommands.WALLET_APPLET_AID_HEX, "{\"data\":\"0301\",\"sw\":\"9000\"}");
+        client.setTransientWalletPin(null);
+        client.setAutoWalletPinSyncBlocked(false);
+        assertTrue(client.openWalletWithKnownPin("123456").isSuccess());
+        assertEquals("123456", client.getTransientWalletPin());
+
+        cardAnswers.put(ApduCommands.WALLET_APPLET_AID_HEX, "{\"data\":\"0201\",\"sw\":\"9000\"}");
+        client.setTransientWalletPin("222222");
+        assertTrue(client.openWalletWithKnownPin("123456").isSuccess());
+        assertEquals(1, requestsContaining("8010000006" + hex("222222")));
+    }
+
+    private static String hex(String text) {
+        return ApduCommands.bytesToHexCompact(text.getBytes(StandardCharsets.UTF_8));
+    }
+
+    private String cardAnswer(String request) {
+        return cardAnswers.entrySet().stream().filter(e -> request.contains(e.getKey())).map(Map.Entry::getValue)
+                .findFirst().orElse("{\"data\":\"\",\"sw\":\"9000\"}");
+    }
+
     private long requestsContaining(String text) {
         return requests.stream().filter(r -> r.contains(text)).count();
     }
@@ -193,7 +267,7 @@ public class ApduClientTransportTest {
                 if (drop != null && text.contains(drop)) continue;
                 boolean noCard = readerEmpty && requestLine.contains("/api/apdu");
                 String json = noCard ? "{\"errorCode\":\"NO_CARD\"}"
-                        : requestLine.contains("/api/status") ? statusJson : "{\"data\":\"\",\"sw\":\"9000\"}";
+                        : requestLine.contains("/api/status") ? statusJson : cardAnswer(text);
                 s.getOutputStream().write(("HTTP/1.1 " + (noCard ? "409 Conflict" : "200 OK")
                         + "\r\nConnection: close\r\nContent-Length: " + json.length()
                         + "\r\n\r\n" + json).getBytes(StandardCharsets.UTF_8));

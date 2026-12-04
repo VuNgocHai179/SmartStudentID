@@ -32,6 +32,8 @@ public final class ApduCommands {
     public static final byte INS_SELECT = (byte) 0xA4;
 
     // 2. Authentication & Card Lock Management (PIN / PUK) - SC-03
+    /** Wrong PINs in a row that lock an applet. */
+    public static final int PIN_TRY_LIMIT = 3;
     public static final byte INS_VERIFY_PIN = (byte) 0x10;
     public static final byte INS_CHANGE_PIN = (byte) 0x11;
     public static final byte INS_UNBLOCK_CARD_PUK = (byte) 0x12;

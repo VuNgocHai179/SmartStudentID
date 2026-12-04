@@ -149,9 +149,78 @@ public class ApduClient {
 
     public synchronized void selectCampusAppletWithPin(String sessionPin) {
         if (selectCampusApplet().isSuccess() && sessionPin != null && !sessionPin.isEmpty()) {
-            sendApdu(ApduCommands.CLA_SMART_STUDENT, ApduCommands.INS_VERIFY_PIN,
-                    (byte) 0x00, (byte) 0x00, sessionPin.getBytes(StandardCharsets.UTF_8));
+            verifyPin(sessionPin);
         }
+    }
+
+    private CardResponse verifyPin(String pin) {
+        return sendApdu(ApduCommands.CLA_SMART_STUDENT, ApduCommands.INS_VERIFY_PIN,
+                (byte) 0x00, (byte) 0x00, pin.getBytes(StandardCharsets.UTF_8));
+    }
+
+    public synchronized CardResponse changeCampusPin(String oldPin, String newPin) {
+        return changePin(selectCampusApplet(), oldPin, newPin);
+    }
+
+    public synchronized CardResponse changeWalletPin(String oldPin, String newPin) {
+        return changePin(selectWalletApplet(), oldPin, newPin);
+    }
+
+    /**
+     * The card changes a PIN only after a VERIFY, so the old PIN is checked first. A wrong one costs a single try and
+     * its answer (63CX or 6983) is returned.
+     */
+    private CardResponse changePin(CardResponse selected, String oldPin, String newPin) {
+        if (!selected.isSuccess()) {
+            return selected;
+        }
+        CardResponse verified = verifyPin(oldPin);
+        if (!verified.isSuccess()) {
+            // The card is no longer unlocked: the next screen must select the applet and verify again.
+            endCardSession();
+            return verified;
+        }
+        byte[] oldBytes = oldPin.getBytes(StandardCharsets.UTF_8);
+        byte[] newBytes = newPin.getBytes(StandardCharsets.UTF_8);
+        byte[] payload = new byte[2 + oldBytes.length + newBytes.length];
+        payload[0] = (byte) oldBytes.length;
+        System.arraycopy(oldBytes, 0, payload, 1, oldBytes.length);
+        payload[1 + oldBytes.length] = (byte) newBytes.length;
+        System.arraycopy(newBytes, 0, payload, 2 + oldBytes.length, newBytes.length);
+        return sendApdu(ApduCommands.CLA_SMART_STUDENT, ApduCommands.INS_CHANGE_PIN,
+                (byte) 0x00, (byte) 0x00, payload);
+    }
+
+    /**
+     * Opens the wallet without asking the student: with the wallet PIN typed earlier, else with the campus PIN, which
+     * new cards share. The campus PIN is only a guess, so it is tried only while the wallet has all its tries left;
+     * otherwise opening the app a few times would lock the wallet.
+     *
+     * @return the card's answer, or null when the student must type the wallet PIN
+     */
+    public synchronized CardResponse openWalletWithKnownPin(String campusPin) {
+        boolean guess = transientWalletPin == null;
+        String pin = guess ? campusPin : transientWalletPin;
+        if (pin == null || pin.isEmpty() || (guess && autoWalletPinSyncBlocked)) {
+            return null;
+        }
+        CardResponse selected = selectWalletApplet();
+        if (!selected.isSuccess()) {
+            return selected;
+        }
+        byte[] triesLeft = selected.getData();
+        if (guess && (triesLeft.length == 0 || triesLeft[0] < ApduCommands.PIN_TRY_LIMIT)) {
+            autoWalletPinSyncBlocked = true;
+            return null;
+        }
+        CardResponse verified = verifyPin(pin);
+        if (verified.isSuccess()) {
+            setTransientWalletPin(pin);
+        } else if (verified.connectionError() == null) {
+            transientWalletPin = null;
+            autoWalletPinSyncBlocked = true;
+        }
+        return verified;
     }
 
     /**

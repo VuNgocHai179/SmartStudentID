@@ -150,6 +150,13 @@ public class LoginPinActivity extends BaseSecureActivity {
         Button btnOpenAdminDashboard = findViewById(R.id.btnOpenAdminDashboard);
 
         btnPrimaryLogin.setOnClickListener(v -> showPinEntryPopup());
+        // A card already on the reader when the app opens gives no tap event.
+        layoutNfcScanZone.setOnClickListener(v -> {
+            if (!ApduClient.getInstance().getReaderStudentInfo().isEmpty()) {
+                hideMainFeedback();
+                showPinEntryPopup();
+            }
+        });
 
         btnLogoutSavedCard.setOnClickListener(v -> {
             pinSessionManager.clearSession();
@@ -203,11 +210,16 @@ public class LoginPinActivity extends BaseSecureActivity {
         }
     }
 
-    /** Under the "bring your card" prompt, tells why no student's card is on the reader. */
+    /** Under the "bring your card" prompt, tells what is on the reader. */
     private void showReaderState() {
-        String problem = ApduClient.getInstance().getReaderProblem();
-        tvNfcPromptSubtitle.setText(problem != null
-                ? problem : "Áp mặt thẻ sinh viên vào lưng điện thoại để tự động nhận diện");
+        ApduClient client = ApduClient.getInstance();
+        String problem = client.getReaderProblem();
+        if (problem == null) {
+            problem = client.getReaderStudentInfo().isEmpty()
+                    ? "Áp mặt thẻ sinh viên vào lưng điện thoại để tự động nhận diện"
+                    : "Thẻ đã ở trên đầu đọc. Chạm vào đây để nhập mã PIN.";
+        }
+        tvNfcPromptSubtitle.setText(problem);
     }
 
     /**
@@ -634,16 +646,7 @@ public class LoginPinActivity extends BaseSecureActivity {
             forceDlg.dismiss();
             ApduThreadPool.getInstance().execute(() -> {
                 ApduClient client = ApduClient.getInstance();
-                client.ensureCampusAppletSelected(currentPin);
-                byte[] oldB = currentPin.getBytes(StandardCharsets.UTF_8);
-                byte[] newB = newPin.getBytes(StandardCharsets.UTF_8);
-                byte[] payload = new byte[2 + oldB.length + newB.length];
-                payload[0] = (byte) oldB.length;
-                System.arraycopy(oldB, 0, payload, 1, oldB.length);
-                payload[1 + oldB.length] = (byte) newB.length;
-                System.arraycopy(newB, 0, payload, 2 + oldB.length, newB.length);
-                CardResponse resp = client.sendApdu(ApduCommands.CLA_SMART_STUDENT,
-                        ApduCommands.INS_CHANGE_PIN, (byte) 0x00, (byte) 0x00, payload);
+                CardResponse resp = client.changeCampusPin(currentPin, newPin);
                 ApduClient.HttpJsonResult serverRes = null;
                 if (resp.isSuccess()) {
                     serverRes = client.notifyPinChangedOnServer(record.getStudentId());

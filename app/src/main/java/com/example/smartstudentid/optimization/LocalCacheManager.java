@@ -16,6 +16,7 @@ import java.nio.charset.StandardCharsets;
  * Before/After Benchmark Runner for the Optimization Lab (OPT-06).
  */
 public class LocalCacheManager {
+    private static final String PROFILE_NOT_READ = "Không đọc được hồ sơ trên thẻ. Vui lòng thử lại.";
 
     private final EncryptedCacheManager encryptedCache;
     private final ApduClient apduClient;
@@ -53,18 +54,26 @@ public class LocalCacheManager {
         long startNs = System.nanoTime();
         int apduCount = 0;
 
+        if (pin == null || pin.isEmpty()) {
+            return keepCachedProfile("Phiên PIN đã hết. Hãy đăng nhập lại để đọc thẻ.", apduCount, startNs);
+        }
+
         // 1. SELECT SmartCampusApplet (00 A4 04 00)
         CardResponse selected = apduClient.selectCampusApplet();
         apduCount++;
         if (!selected.isSuccess()) {
-            return keepCachedProfile(selected, apduCount, startNs);
+            return keepCachedProfile(selected.failureMessage(PROFILE_NOT_READ), apduCount, startNs);
         }
 
         // 2. VERIFY PIN (80 10 00 00)
-        String safePin = (pin != null && !pin.isEmpty()) ? pin : "123456";
-        apduClient.sendApdu(ApduCommands.CLA_SMART_STUDENT, ApduCommands.INS_VERIFY_PIN,
-                (byte) 0x00, (byte) 0x00, safePin.getBytes(StandardCharsets.UTF_8));
+        CardResponse pinResp = apduClient.sendApdu(ApduCommands.CLA_SMART_STUDENT, ApduCommands.INS_VERIFY_PIN,
+                (byte) 0x00, (byte) 0x00, pin.getBytes(StandardCharsets.UTF_8));
         apduCount++;
+        if (!pinResp.isSuccess()) {
+            return keepCachedProfile(pinResp.failureMessage(pinResp.isCardLocked()
+                    ? "Thẻ đang bị khóa PIN. Vui lòng mở khóa bằng PUK ở mục Quản trị."
+                    : "Mã PIN của thẻ đã thay đổi. Hãy đăng nhập lại."), apduCount, startNs);
+        }
 
         // 3. GET DECRYPTED STUDENT INFO (80 21 00 00)
         CardResponse infoResp = apduClient.sendApdu(ApduCommands.CLA_SMART_STUDENT,
@@ -76,7 +85,7 @@ public class LocalCacheManager {
         boolean infoReadOk = infoResp.isSuccess() && infoParts.length >= 2
                 && !infoParts[1].trim().isEmpty();
         if (!infoReadOk) {
-            return keepCachedProfile(infoResp, apduCount, startNs);
+            return keepCachedProfile(infoResp.failureMessage(PROFILE_NOT_READ), apduCount, startNs);
         }
         StudentCardRecord record = StudentCardRecord.fromPipeDelimitedString(infoUtf8);
 
@@ -101,21 +110,10 @@ public class LocalCacheManager {
         }
 
         // 6. Query e-wallet balance from independent BankWalletApplet (AID ...07 01), then restore Campus applet
-        String walletPinCandidate = apduClient.getTransientWalletPin();
-        if (walletPinCandidate == null && !apduClient.isAutoWalletPinSyncBlocked()) {
-            walletPinCandidate = safePin;
-        }
-        if (walletPinCandidate != null && !walletPinCandidate.isEmpty()) {
-            CardResponse walletPinResp = apduClient.selectWalletApplet();
-            apduCount++;
-            if (walletPinResp.isSuccess()) {
-                walletPinResp = apduClient.sendApdu(ApduCommands.CLA_SMART_STUDENT,
-                        ApduCommands.INS_VERIFY_PIN, (byte) 0x00, (byte) 0x00,
-                        walletPinCandidate.getBytes(StandardCharsets.UTF_8));
-                apduCount++;
-            }
-            if (walletPinResp.isSuccess()) {
-                apduClient.setTransientWalletPin(walletPinCandidate);
+        CardResponse walletResp = apduClient.openWalletWithKnownPin(pin);
+        if (walletResp != null) {
+            apduCount += 2;
+            if (walletResp.isSuccess()) {
                 CardResponse balResp = apduClient.sendApdu(ApduCommands.CLA_SMART_STUDENT,
                         ApduCommands.INS_WALLET_GET_BALANCE, (byte) 0x00, (byte) 0x00, null);
                 apduCount++;
@@ -127,11 +125,9 @@ public class LocalCacheManager {
                             | (balData[3] & 0xFF);
                     record.setWalletBalance(balance);
                 }
-            } else if (walletPinResp.connectionError() == null) {
-                apduClient.setAutoWalletPinSyncBlocked(true);
             }
         }
-        apduClient.selectCampusAppletWithPin(safePin);
+        apduClient.selectCampusAppletWithPin(pin);
         apduCount += 2;
 
         // Save into EncryptedSharedPreferences for subsequent fast loads
@@ -145,11 +141,11 @@ public class LocalCacheManager {
      * Card not readable: keeps the last known good profile instead of overwriting the encrypted cache
      * (and the server DB) with a blank record.
      */
-    private ProfileLoadResult keepCachedProfile(CardResponse failure, int apduCount, long startNs) {
+    private ProfileLoadResult keepCachedProfile(String error, int apduCount, long startNs) {
         StudentCardRecord cached = encryptedCache.getStudentProfile();
         long elapsedMs = Math.max(12, (System.nanoTime() - startNs) / 1_000_000);
         return new ProfileLoadResult(cached != null ? cached : new StudentCardRecord(), true, apduCount, elapsedMs,
-                failure.failureMessage("Không đọc được hồ sơ trên thẻ. Vui lòng thử lại."));
+                error);
     }
 
     /**
