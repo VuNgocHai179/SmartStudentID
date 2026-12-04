@@ -473,11 +473,43 @@ public class BridgeRegressionTest {
             assertTrue("still being issued", card.ephemeralIssuance);
             assertTrue("no DB row", DatabaseManager.getCardStatus("NEW001") == null);
         });
+        check("PC station proves a card genuine with a fresh RSA challenge and no PIN", () -> {
+            FakeReader r = insertChip(0);
+            String first = reader("AUTH", "", "", "");
+            assertHas(first, "\"success\":true", "Thẻ thật", "\"studentId\":\"" + SID + "\"", "\"triesLeft\":3");
+            Signature check = Signature.getInstance("SHA1withRSA");
+            check.initVerify(r.chip.rsaKeyPair.getPublic());
+            check.update(bytes(jsonText(first, "challengeHex")));
+            assertTrue("the shown signature is of the shown challenge", check.verify(bytes(jsonText(first, "signatureHex"))));
+            assertTrue("new challenge each time", !jsonText(first, "challengeHex")
+                    .equals(jsonText(reader("AUTH", "", "", ""), "challengeHex")));
+            assertTrue("revoked", DatabaseManager.revokeCard(SID, "lost", "admin", "CARD_ADMIN"));
+            assertHas(reader("AUTH", "", "", ""), "\"success\":false", "thu hồi");
+        });
+        check("PC station rejects a copy that has the public key but not the private one", () -> {
+            FakeReader r = insertChip(0);
+            r.chip.rsaKeyPair = new KeyPair(r.chip.rsaKeyPair.getPublic(), newKey().getPrivate());
+            assertHas(reader("AUTH", "", "", ""), "\"success\":false", "không phải thẻ đã cấp");
+            r.chip.rsaKeyPair = newKey();
+            insert(r);
+            String unknown = reader("AUTH", "", "", "");
+            assertHas(unknown, "\"success\":false", "chưa được đăng ký");
+            assertTrue("nothing to sign for an unknown card", !unknown.contains("challengeHex"));
+        });
+        check("PC station authenticates the virtual card and reports a card taken out", () -> {
+            newCard("123456", true, false);
+            mount(SID, INFO);
+            assertHas(reader("AUTH", "", "", ""), "\"success\":true", "Thẻ thật");
+            FakeReader r = insertChip(0);
+            r.failAtIns = 0x14;
+            assertHas(reader("AUTH", "", "", ""), "\"success\":false", "\"triesLeft\":-1", "\"signatureHex\":\"\"");
+            assertHas(reader("AUTH", "", "", ""), "\"success\":false", "Chưa có thẻ");
+        });
         check("PC web console has the PIN and profile screen", () -> {
             Method m = BridgeServer.class.getDeclaredMethod("buildPcLoaderHtml");
             m.setAccessible(true);
             assertHas((String) m.invoke(null), "id='tab-chip'", "/api/reader/card", "chipAction('CHANGE_PIN')",
-                    "chipAction('WRITE')", "chipAction('UNBLOCK')");
+                    "chipAction('WRITE')", "chipAction('UNBLOCK')", "chipAction('AUTH')");
         });
         check("two virtual cards with the same PIN and profile have different AES ciphertexts (salted)", () -> {
             newCard("123456", true, false);
@@ -1061,6 +1093,12 @@ public class BridgeRegressionTest {
                 String.class, String[].class, String.class, String.class);
         m.setAccessible(true);
         return (String) m.invoke(null, action, pin, newPin, puk, profile, "admin", "CARD_ADMIN");
+    }
+
+    private static String jsonText(String json, String key) {
+        String start = "\"" + key + "\":\"";
+        int from = json.indexOf(start) + start.length();
+        return json.substring(from, json.indexOf('"', from));
     }
 
     private static void putProfile(FakeReader r, String info) {
