@@ -25,7 +25,7 @@ import com.google.android.material.button.MaterialButton;
  * Main Student Activity hosting the 4 Light Mode functional tabs:
  * - Tab 0: CardProfileFragment (Apple Wallet / VNeID Digital Card, Avatar WebP, Profile & PIN)
  * - Tab 1: DynamicQrFragment (30-Second Anti-Replay Dynamic QR & RSA-1024 Attendance Check-In)
- * - Tab 2: LibraryLabFragment (Atomic Book Borrow/Return, Lab Door Access & 10-Entry Circular Log)
+ * - Tab 2: LibraryLabFragment (Atomic Book Borrow/Return & 10-Entry Circular Log)
  * - Tab 3: SecurityOptLabFragment (Before/After Optimization Switch, Benchmark & 5 MASVS Security Layers)
  */
 public class StudentMainActivity extends BaseSecureActivity {

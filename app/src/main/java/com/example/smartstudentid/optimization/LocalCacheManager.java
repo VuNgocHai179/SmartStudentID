@@ -100,13 +100,11 @@ public class LocalCacheManager {
                 ApduCommands.INS_GET_ACADEMIC_LIBRARY_STATUS, (byte) 0x00, (byte) 0x00, null);
         apduCount++;
         byte[] acadData = acadResp.getData();
-        if (acadData.length >= 5) {
+        if (acadData.length >= 4) {
             int score = ((acadData[0] & 0xFF) << 8) | (acadData[1] & 0xFF);
             int attCount = ((acadData[2] & 0xFF) << 8) | (acadData[3] & 0xFF);
-            boolean labOk = acadData[4] != 0;
             record.setTrainingScore(score);
             record.setAttendanceCount(attCount);
-            record.setLabAccessGranted(labOk);
         }
 
         // 6. Query e-wallet balance from independent BankWalletApplet (AID ...07 01), then restore Campus applet

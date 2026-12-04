@@ -100,9 +100,9 @@ public class SmartCampusApplet extends Applet {
                 pinCryptoManager.requirePinValidated();
                 campusServiceManager.handleBorrowOrAttendance(apdu, pinCryptoManager, activityLogStore);
                 break;
-            case ApduConstants.INS_RETURN_OR_LAB_ACCESS:
+            case ApduConstants.INS_RETURN_BOOK:
                 pinCryptoManager.requirePinValidated();
-                campusServiceManager.handleReturnOrLabAccess(apdu, pinCryptoManager, activityLogStore);
+                campusServiceManager.handleReturnBook(apdu, pinCryptoManager, activityLogStore);
                 break;
             case ApduConstants.INS_GET_ACTIVITY_LOG:
                 pinCryptoManager.requirePinValidated();

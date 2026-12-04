@@ -48,7 +48,7 @@
 // 9000 with empty response at end.
 80 23 00 07 00;
 
-// 00 55 00 00 01 00 9000.
+// 00 55 00 00 00 00 9000. Byte 5 is reserved and always 00.
 80 30 00 00 00;
 
 // 128-byte signature then 9000. Attendance item 0101.
@@ -57,19 +57,19 @@
 // 128-byte signature then 9000. Borrow book 0205.
 80 31 02 00 06 02 05 67 21 00 10 00;
 
-// 00 56 00 01 01 01 02 05 9000.
+// 00 56 00 01 00 01 02 05 9000.
 80 30 00 00 00;
 
 // 128-byte signature then 9000. Return book 0205.
 80 32 01 00 06 02 05 67 21 00 20 00;
 
-// 128-byte signature then 9000. Lab item 0301.
+// 6A86. INS 32 only returns books; nothing is logged.
 80 32 02 00 06 03 01 67 21 00 30 00;
 
-// 00 56 00 01 01 00 9000.
+// 00 56 00 01 00 00 9000.
 80 30 00 00 00;
 
-// 29 bytes then 9000; exact 4-entry campus log listed in README.
+// 22 bytes then 9000; exact 3-entry campus log listed in README.
 80 33 00 00 00;
 
 // 6D00. Wallet instructions now belong to BankWalletApplet.

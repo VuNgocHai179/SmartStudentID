@@ -7,21 +7,19 @@ import javacard.framework.JCSystem;
 import javacard.framework.Util;
 
 /**
- * Manages academic metrics, class attendance check-ins, atomic library book loans,
- * and laboratory door access verification with RSA-1024 signatures.
+ * Manages academic metrics, class attendance check-ins and atomic library book loans
+ * with RSA-1024 signatures.
  */
 class CampusServiceManager {
 
     private short trainingScore;
     private short attendanceCount;
-    private byte labAccessPermission;
     private final short[] borrowedBooks;
     private byte borrowedBookCount;
 
     CampusServiceManager() {
         trainingScore = (short) 85;
         attendanceCount = (short) 0;
-        labAccessPermission = (byte) 1;
         borrowedBooks = new short[ApduConstants.MAX_BORROWED_BOOKS];
         borrowedBookCount = (byte) 0;
     }
@@ -34,7 +32,7 @@ class CampusServiceManager {
         pos += (short) 2;
         Util.setShort(buffer, pos, attendanceCount);
         pos += (short) 2;
-        buffer[pos++] = labAccessPermission;
+        buffer[pos++] = (byte) 0; // reserved
         buffer[pos++] = borrowedBookCount;
 
         for (byte i = (byte) 0; i < borrowedBookCount; i++) {
@@ -85,7 +83,7 @@ class CampusServiceManager {
         apdu.setOutgoingAndSend((short) 0, sigLen);
     }
 
-    void handleReturnOrLabAccess(APDU apdu, PinCryptoManager crypto, ActivityLogStore logStore) {
+    void handleReturnBook(APDU apdu, PinCryptoManager crypto, ActivityLogStore logStore) {
         byte[] buffer = apdu.getBuffer();
         short dataLen = apdu.setIncomingAndReceive();
         if (dataLen < (short) 6) {
@@ -113,12 +111,6 @@ class CampusServiceManager {
             }
             borrowedBookCount--;
             logStore.append(ApduConstants.LOG_TYPE_RETURN_BOOK, buffer, ISO7816.OFFSET_CDATA);
-        } else if (p1 == ApduConstants.P1_ACTION_LAB_ACCESS) {
-            if (labAccessPermission == (byte) 0) {
-                JCSystem.abortTransaction();
-                ISOException.throwIt(ISO7816.SW_SECURITY_STATUS_NOT_SATISFIED);
-            }
-            logStore.append(ApduConstants.LOG_TYPE_LAB_ACCESS, buffer, ISO7816.OFFSET_CDATA);
         } else {
             JCSystem.abortTransaction();
             ISOException.throwIt(ISO7816.SW_INCORRECT_P1P2);

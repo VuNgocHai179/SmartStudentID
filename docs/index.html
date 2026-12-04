@@ -677,7 +677,7 @@
                             <input type="checkbox" data-check="step-12" onchange="updateProgress()">
                             <div class="check-content">
                                 <div class="check-title">12. Khởi tạo 4 Tab Chế độ Sinh viên & Phòng Lab Đo Kiểm</div>
-                                <div class="check-desc">Tạo <code>CardProfileFragment</code> (Tab 1), <code>DynamicQrFragment</code> (Tab 2 - QR 30s), <code>LibraryLabFragment</code> (Tab 3 - Thư viện & Lab), và <code>SecurityOptLabFragment</code> (Tab 4 - Security Scan & Benchmark).</div>
+                                <div class="check-desc">Tạo <code>CardProfileFragment</code> (Tab 1), <code>DynamicQrFragment</code> (Tab 2 - QR 30s), <code>LibraryLabFragment</code> (Tab 3 - Thư viện), và <code>SecurityOptLabFragment</code> (Tab 4 - Security Scan & Benchmark).</div>
                             </div>
                         </label>
                     </div>
@@ -954,7 +954,7 @@
                         • Đăng nhập lần đầu (Quét thẻ + Ký Nonce RSA + PIN) & Giữ Session bằng PIN<br>
                         • Tab 1: Hồ sơ Thẻ SV, <strong>Ví điện tử (Nạp tiền & Thanh toán ký RSA)</strong>, Đổi ảnh WebP, Đổi PIN<br>
                         • Tab 2: Điểm danh RSA & Mã QR Động đổi mỗi 30s (<code>FLAG_SECURE</code>)<br>
-                        • Tab 3: Mượn/Trả sách (Atomic Transaction) & Ra vào Phòng Lab (10 logs)<br>
+                        • Tab 3: Mượn/Trả sách (Atomic Transaction) & Nhật ký thẻ (10 logs)<br>
                         • Tab 4: Security Lab (Soi AES/RSA) & Optimization Benchmark (Before/After)
                     </div>
                 </div>
@@ -1023,7 +1023,7 @@
 │           ├── StudentMainActivity.java   # Khung 4 Tab Sinh viên
 │           ├── CardProfileFragment.java   # Tab 1: Thẻ SV, Ví Nạp/Thanh toán, Ảnh WebP, PIN
 │           ├── DynamicQrFragment.java     # Tab 2: Điểm danh & QR động 30s
-│           ├── LibraryLabFragment.java    # Tab 3: Thư viện (Atomic) & Phòng Lab
+│           ├── LibraryLabFragment.java    # Tab 3: Thư viện (Atomic) & Nhật ký thẻ
 │           └── SecurityOptLabFragment.java# Tab 4: Security Lab & Optimization Benchmark
 ├── javacard-applet/
 │   ├── src/SmartCampusApplet.java         # Applet: PIN->AES-128, RSA-1024, Ví điện tử
@@ -1257,13 +1257,13 @@ dependencies {
                         <tr>
                             <td>13</td>
                             <td><span class="badge badge-emerald">Học vụ & Thư viện</span></td>
-                            <td><strong>RETURN BOOK / LAB ACCESS</strong></td>
+                            <td><strong>RETURN BOOK</strong></td>
                             <td><code>0x80</code></td>
                             <td><code>0x32</code></td>
-                            <td><code>P1=01</code> (Trả sách)<br><code>P1=02</code> (Mở cửa Lab)</td>
-                            <td>Mã sách / Mã phòng Lab (2B) + Timestamp (4B)</td>
+                            <td><code>P1=01</code> (Trả sách)</td>
+                            <td>Mã sách (2B) + Timestamp (4B)</td>
                             <td>Trạng thái mới + Chữ ký RSA xác nhận (128B) + <code>90 00</code></td>
-                            <td>Atomic Transaction, kiểm tra quyền phòng Lab</td>
+                            <td>Atomic Transaction</td>
                         </tr>
                         <tr>
                             <td>14</td>

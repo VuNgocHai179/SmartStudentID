@@ -66,7 +66,6 @@ public class DatabaseManager {
                         + "card_locked INTEGER DEFAULT 0, "
                         + "training_score INTEGER DEFAULT 85, "
                         + "attendance_count INTEGER DEFAULT 0, "
-                        + "lab_access_granted INTEGER DEFAULT 1, "
                         + "public_key_modulus_hex TEXT, "
                         + "public_key_exponent_hex TEXT, "
                         + "wallet_public_key_modulus_hex TEXT, "
@@ -514,15 +513,15 @@ public class DatabaseManager {
 
         if (cardCount == 0) {
             String insertCardSql = "INSERT INTO cards (student_id, full_name, dob, class_name, department, "
-                    + "default_pin, card_locked, training_score, attendance_count, lab_access_granted, "
-                    + "public_key_modulus_hex, public_key_exponent_hex, wallet_balance) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)";
+                    + "default_pin, card_locked, training_score, attendance_count, "
+                    + "public_key_modulus_hex, public_key_exponent_hex, wallet_balance) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)";
             try (PreparedStatement ps = conn.prepareStatement(insertCardSql)) {
                 insertSeedCard(ps, "CT070318", "Vũ Ngọc Hải", "15/08/2003", "CT7C", "Công nghệ thông tin",
-                        "123456", 0, 88, 12, 1, "B4F29C01A8E3...", "010001", 500000);
+                        "123456", 0, 88, 12, "B4F29C01A8E3...", "010001", 500000);
                 insertSeedCard(ps, "CT070301", "Nguyễn Minh Quân", "20/11/2003", "CT7C", "An toàn Thông tin",
-                        "123456", 0, 85, 9, 1, "C9A14E77D20B...", "010001", 250000);
+                        "123456", 0, 85, 9, "C9A14E77D20B...", "010001", 250000);
                 insertSeedCard(ps, "CT070322", "Trần Thu Hà", "05/03/2003", "CT7C", "Công nghệ Thông tin",
-                        "123456", 1, 92, 15, 1, "E1883B54F912...", "010001", 150000);
+                        "123456", 1, 92, 15, "E1883B54F912...", "010001", 150000);
             }
         }
 
@@ -715,7 +714,7 @@ public class DatabaseManager {
 
     private static void insertSeedCard(PreparedStatement ps, String id, String name, String dob,
                                        String cls, String dept, String pin, int locked,
-                                       int score, int attCount, int labOk,
+                                       int score, int attCount,
                                        String modHex, String expHex, int walletBalance) throws SQLException {
         ps.setString(1, id);
         ps.setString(2, name);
@@ -726,10 +725,9 @@ public class DatabaseManager {
         ps.setInt(7, locked);
         ps.setInt(8, score);
         ps.setInt(9, attCount);
-        ps.setInt(10, labOk);
-        ps.setString(11, modHex);
-        ps.setString(12, expHex);
-        ps.setInt(13, walletBalance);
+        ps.setString(10, modHex);
+        ps.setString(11, expHex);
+        ps.setInt(12, walletBalance);
         ps.executeUpdate();
     }
 
@@ -768,7 +766,6 @@ public class DatabaseManager {
                 + "\"cardLocked\":" + locked + ","
                 + "\"trainingScore\":" + rs.getInt("training_score") + ","
                 + "\"attendanceCount\":" + rs.getInt("attendance_count") + ","
-                + "\"labAccessGranted\":" + (rs.getInt("lab_access_granted") != 0) + ","
                 + "\"publicKeyModulusHex\":\"" + esc(rs.getString("public_key_modulus_hex")) + "\","
                 + "\"publicKeyExponentHex\":\"" + esc(rs.getString("public_key_exponent_hex")) + "\","
                 + "\"walletPublicKeyModulusHex\":\"" + esc(rs.getString("wallet_public_key_modulus_hex")) + "\","
@@ -791,7 +788,7 @@ public class DatabaseManager {
         StringBuilder sb = new StringBuilder("[");
         long nowSec = System.currentTimeMillis() / 1000L;
         String sql = "SELECT student_id, full_name, dob, class_name, department, "
-                + "card_locked, training_score, attendance_count, lab_access_granted, "
+                + "card_locked, training_score, attendance_count, "
                 + "public_key_modulus_hex, public_key_exponent_hex, "
                 + "wallet_public_key_modulus_hex, wallet_public_key_exponent_hex, "
                 + "raw_aes_ciphertext_hex, "
@@ -823,7 +820,7 @@ public class DatabaseManager {
         if (studentId == null || studentId.trim().isEmpty()) return null;
         long nowSec = System.currentTimeMillis() / 1000L;
         String sql = "SELECT student_id, full_name, dob, class_name, department, "
-                + "card_locked, training_score, attendance_count, lab_access_granted, "
+                + "card_locked, training_score, attendance_count, "
                 + "public_key_modulus_hex, public_key_exponent_hex, "
                 + "wallet_public_key_modulus_hex, wallet_public_key_exponent_hex, "
                 + "raw_aes_ciphertext_hex, "
@@ -891,7 +888,7 @@ public class DatabaseManager {
     }
 
     /**
-     * Saves the profile of the card on the reader. PIN, lock state, score, attendance and lab access of an
+     * Saves the profile of the card on the reader. PIN, lock state, score and attendance of an
      * existing row are kept, because the DB owns them and the reader may still hold another card's values.
      * The given lock state, score and attendance are only used when the row does not exist yet.
      */
@@ -899,26 +896,23 @@ public class DatabaseManager {
                                                        String className, String department,
                                                        boolean cardLocked, int trainingScore, int attendanceCount,
                                                        String cipherHex) {
-        boolean labAccessGranted = true;
         int[] stored = getCardAcademicFlags(studentId);
         if (stored != null) {
             cardLocked = isCardLocked(studentId);
             trainingScore = stored[0];
             attendanceCount = stored[1];
-            labAccessGranted = stored[2] != 0;
         }
         return upsertCardAtomic(studentId, fullName, dob, className, department, "",
-                cardLocked, trainingScore, attendanceCount, labAccessGranted,
+                cardLocked, trainingScore, attendanceCount,
                 "", "", cipherHex, false) == 1;
     }
 
     public static synchronized boolean upsertCard(String studentId, String fullName, String dob,
                                                   String className, String department, String defaultPin,
                                                   boolean cardLocked, int trainingScore, int attendanceCount,
-                                                  boolean labAccessGranted,
                                                   String modulusHex, String exponentHex, String cipherHex) {
         return upsertCardAtomic(studentId, fullName, dob, className, department, defaultPin,
-                cardLocked, trainingScore, attendanceCount, labAccessGranted,
+                cardLocked, trainingScore, attendanceCount,
                 modulusHex, exponentHex, cipherHex, false) == 1;
     }
 
@@ -930,18 +924,16 @@ public class DatabaseManager {
     public static synchronized int upsertCardAtomic(String studentId, String fullName, String dob,
                                                     String className, String department, String defaultPin,
                                                     boolean cardLocked, int trainingScore, int attendanceCount,
-                                                    boolean labAccessGranted,
                                                     String modulusHex, String exponentHex, String cipherHex,
                                                     boolean createOnly) {
         return upsertCardAtomic(studentId, fullName, dob, className, department, defaultPin,
-                cardLocked, trainingScore, attendanceCount, labAccessGranted,
+                cardLocked, trainingScore, attendanceCount,
                 modulusHex, exponentHex, cipherHex, createOnly, 0);
     }
 
     public static synchronized int upsertCardAtomic(String studentId, String fullName, String dob,
                                                     String className, String department, String defaultPin,
                                                     boolean cardLocked, int trainingScore, int attendanceCount,
-                                                    boolean labAccessGranted,
                                                     String modulusHex, String exponentHex, String cipherHex,
                                                     boolean createOnly, int initialBalance) {
         if (studentId == null || studentId.trim().isEmpty()) return -2;
@@ -979,10 +971,10 @@ public class DatabaseManager {
             String effectiveId = canonicalExistingId != null ? canonicalExistingId : sid;
 
             String sql = "INSERT INTO cards (student_id, full_name, dob, class_name, department, default_pin, "
-                    + "card_locked, training_score, attendance_count, lab_access_granted, "
+                    + "card_locked, training_score, attendance_count, "
                     + "public_key_modulus_hex, public_key_exponent_hex, raw_aes_ciphertext_hex, "
                     + "wallet_balance, card_serial, card_status, issued_at, expires_at, revoke_reason, must_change_pin, updated_at) "
-                    + "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '', 0, CURRENT_TIMESTAMP) "
+                    + "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '', 0, CURRENT_TIMESTAMP) "
                     + "ON CONFLICT(student_id) DO UPDATE SET "
                     + "full_name = CASE WHEN excluded.full_name != '' THEN excluded.full_name ELSE cards.full_name END, "
                     + "dob = CASE WHEN excluded.dob != '' THEN excluded.dob ELSE cards.dob END, "
@@ -994,7 +986,6 @@ public class DatabaseManager {
                     + "  WHEN excluded.card_locked = 1 THEN 'PIN_LOCKED' ELSE 'ACTIVE' END, "
                     + "training_score = excluded.training_score, "
                     + "attendance_count = excluded.attendance_count, "
-                    + "lab_access_granted = excluded.lab_access_granted, "
                     + "public_key_modulus_hex = CASE WHEN excluded.public_key_modulus_hex != '' THEN excluded.public_key_modulus_hex ELSE cards.public_key_modulus_hex END, "
                     + "public_key_exponent_hex = CASE WHEN excluded.public_key_exponent_hex != '' THEN excluded.public_key_exponent_hex ELSE cards.public_key_exponent_hex END, "
                     + "raw_aes_ciphertext_hex = CASE WHEN excluded.raw_aes_ciphertext_hex != '' THEN excluded.raw_aes_ciphertext_hex ELSE cards.raw_aes_ciphertext_hex END, "
@@ -1010,15 +1001,14 @@ public class DatabaseManager {
                 ps.setInt(7, cardLocked ? 1 : 0);
                 ps.setInt(8, Math.max(0, Math.min(100, trainingScore >= 0 ? trainingScore : 85)));
                 ps.setInt(9, Math.max(0, attendanceCount));
-                ps.setInt(10, labAccessGranted ? 1 : 0);
-                ps.setString(11, modulusHex != null ? modulusHex : "");
-                ps.setString(12, exponentHex != null ? exponentHex : "");
-                ps.setString(13, cipherHex != null ? cipherHex : "");
-                ps.setInt(14, safeInitBalance);
-                ps.setString(15, newSerial);
-                ps.setString(16, initialStatus);
-                ps.setLong(17, nowSec);
-                ps.setLong(18, expiresAt);
+                ps.setString(10, modulusHex != null ? modulusHex : "");
+                ps.setString(11, exponentHex != null ? exponentHex : "");
+                ps.setString(12, cipherHex != null ? cipherHex : "");
+                ps.setInt(13, safeInitBalance);
+                ps.setString(14, newSerial);
+                ps.setString(15, initialStatus);
+                ps.setLong(16, nowSec);
+                ps.setLong(17, expiresAt);
                 ps.executeUpdate();
             }
 
@@ -2451,11 +2441,10 @@ public class DatabaseManager {
         public final int walletBalance;
         public final int trainingScore;
         public final int attendanceCount;
-        public final boolean labAccessGranted;
 
         CardVerifyMeta(String studentId, String fullName, String className, String department,
                        String cardSerial, String effectiveStatus, String revokeReason,
-                       int walletBalance, int trainingScore, int attendanceCount, boolean labAccessGranted) {
+                       int walletBalance, int trainingScore, int attendanceCount) {
             this.studentId = studentId;
             this.fullName = fullName;
             this.className = className;
@@ -2466,7 +2455,6 @@ public class DatabaseManager {
             this.walletBalance = walletBalance;
             this.trainingScore = trainingScore;
             this.attendanceCount = attendanceCount;
-            this.labAccessGranted = labAccessGranted;
         }
     }
 
@@ -2475,7 +2463,7 @@ public class DatabaseManager {
         String sql = "SELECT student_id, full_name, class_name, department, COALESCE(card_serial,'') AS card_serial, "
                 + "card_locked, COALESCE(card_status,'ACTIVE') AS card_status, COALESCE(expires_at,0) AS expires_at, "
                 + "COALESCE(revoke_reason,'') AS revoke_reason, COALESCE(wallet_balance,0) AS wallet_balance, "
-                + "training_score, attendance_count, lab_access_granted "
+                + "training_score, attendance_count "
                 + "FROM cards WHERE LOWER(student_id) = LOWER(?) LIMIT 1";
         try (Connection conn = getConnection();
              PreparedStatement ps = conn.prepareStatement(sql)) {
@@ -2501,18 +2489,17 @@ public class DatabaseManager {
                         rs.getString("revoke_reason"),
                         rs.getInt("wallet_balance"),
                         rs.getInt("training_score"),
-                        rs.getInt("attendance_count"),
-                        rs.getInt("lab_access_granted") != 0
+                        rs.getInt("attendance_count")
                 );
             }
         } catch (Exception e) {
             System.err.println("[SQLite DB] Error querying verify meta: " + e.getMessage());
-            return new CardVerifyMeta("", "", "", "", "", "DB_ERROR", "", 0, 0, 0, false);
+            return new CardVerifyMeta("", "", "", "", "", "DB_ERROR", "", 0, 0, 0);
         }
     }
 
     /**
-     * Records an on-card APDU action (attendance, borrow, return, lab door access) directly into SQLite.
+     * Records an on-card APDU action (attendance, borrow, return) directly into SQLite.
      */
     public static synchronized void recordApduTransaction(String studentId, String actionType,
                                                           int itemCode, String description, String sigHex) {
@@ -2773,7 +2760,7 @@ public class DatabaseManager {
 
     public static synchronized int[] getCardAcademicFlags(String studentId) {
         if (studentId == null || studentId.trim().isEmpty()) return null;
-        String sql = "SELECT training_score, attendance_count, lab_access_granted FROM cards WHERE LOWER(student_id) = LOWER(?) LIMIT 1";
+        String sql = "SELECT training_score, attendance_count FROM cards WHERE LOWER(student_id) = LOWER(?) LIMIT 1";
         try (Connection conn = getConnection();
              PreparedStatement ps = conn.prepareStatement(sql)) {
             ps.setString(1, studentId.trim());
@@ -2781,8 +2768,7 @@ public class DatabaseManager {
                 if (rs.next()) {
                     return new int[]{
                             rs.getInt("training_score"),
-                            rs.getInt("attendance_count"),
-                            rs.getInt("lab_access_granted")
+                            rs.getInt("attendance_count")
                     };
                 }
             }

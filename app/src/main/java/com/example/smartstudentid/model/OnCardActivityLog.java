@@ -40,8 +40,6 @@ public class OnCardActivityLog {
                 return "Mượn sách thư viện";
             case 3:
                 return "Trả sách thư viện";
-            case 4:
-                return "Xác thực thẻ khuôn viên";
             case 5:
                 return "Nạp tiền ví điện tử";
             case 6:
