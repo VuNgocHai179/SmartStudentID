@@ -1,14 +1,19 @@
 package com.example.smartstudentid.ui.student;
 
 import android.app.AlertDialog;
+import android.app.Dialog;
 import android.content.res.ColorStateList;
+import android.graphics.Color;
 import android.graphics.Typeface;
+import android.graphics.drawable.ColorDrawable;
 import android.os.Bundle;
 import android.view.Gravity;
 import android.view.LayoutInflater;
 import android.view.View;
 import android.view.ViewGroup;
+import android.view.Window;
 import android.widget.EditText;
+import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.TextView;
 import android.widget.Toast;
@@ -30,6 +35,8 @@ import com.example.smartstudentid.security.EncryptedCacheManager;
 import com.example.smartstudentid.security.RsaCardVerifier;
 import com.google.android.material.button.MaterialButton;
 import com.google.android.material.card.MaterialCardView;
+import com.google.android.material.textfield.TextInputEditText;
+import com.google.android.material.textfield.TextInputLayout;
 
 import java.nio.charset.StandardCharsets;
 import java.text.DecimalFormat;
@@ -357,88 +364,161 @@ public class SecurityOptLabFragment extends Fragment {
     }
 
     /**
-     * Step 2 of Banking UX: Review full ledger breakdown & authenticate with 6-digit card PIN.
+     * Step 2 of Banking UX: Review full ledger breakdown, then authenticate with the 6-digit PIN keypad popup.
      */
     private void showBankConfirmationDialog(boolean isCredit, int amount, String counterparty, String description) {
-        LinearLayout container = new LinearLayout(requireContext());
-        container.setOrientation(LinearLayout.VERTICAL);
-        float density = getResources().getDisplayMetrics().density;
-        int pad = (int) (20 * density);
-        container.setPadding(pad, (int) (12 * density), pad, (int) (4 * density));
+        if (!isAdded()) return;
+        View popupView = LayoutInflater.from(requireContext())
+                .inflate(R.layout.dialog_wallet_confirm, null, false);
+        Dialog dialog = new Dialog(requireContext());
+        dialog.requestWindowFeature(Window.FEATURE_NO_TITLE);
+        dialog.setContentView(popupView);
+        dialog.setCancelable(true);
+
+        if (dialog.getWindow() != null) {
+            dialog.getWindow().setBackgroundDrawable(new ColorDrawable(Color.TRANSPARENT));
+            int width = Math.round(getResources().getDisplayMetrics().widthPixels * 0.92f);
+            dialog.getWindow().setLayout(width, ViewGroup.LayoutParams.WRAP_CONTENT);
+        }
 
         long projectedBalance = isCredit
                 ? ((long) currentLiveBalance + amount)
                 : ((long) currentLiveBalance - amount);
 
-        LinearLayout summaryBox = new LinearLayout(requireContext());
-        summaryBox.setOrientation(LinearLayout.VERTICAL);
-        summaryBox.setBackgroundResource(R.drawable.bg_soft_panel);
-        int boxPad = (int) (12 * density);
-        summaryBox.setPadding(boxPad, boxPad, boxPad, boxPad);
+        TextView tvTypePill = popupView.findViewById(R.id.tvWalletConfirmTypePill);
+        TextView tvAmount = popupView.findViewById(R.id.tvWalletConfirmAmount);
+        TextView tvCounterparty = popupView.findViewById(R.id.tvWalletConfirmCounterparty);
+        LinearLayout llRows = popupView.findViewById(R.id.llWalletConfirmRows);
+        TextView tvWarn = popupView.findViewById(R.id.tvWalletConfirmWarn);
+        View btnCloseIcon = popupView.findViewById(R.id.btnWalletConfirmCloseIcon);
+        MaterialButton btnCancel = popupView.findViewById(R.id.btnWalletConfirmCancel);
+        MaterialButton btnProceed = popupView.findViewById(R.id.btnWalletConfirmProceed);
 
-        addLedgerSummaryRow(summaryBox, "Tài khoản ví", getCurrentStudentId(), false);
-        addLedgerSummaryRow(summaryBox, "Loại giao dịch", isCredit ? "Nạp tiền vào ví" : "Thanh toán dịch vụ", false);
-        addLedgerSummaryRow(summaryBox, isCredit ? "Nguồn tiền" : "Đơn vị thụ hưởng", counterparty, false);
-        addLedgerSummaryRow(summaryBox, "Số dư hiện tại", formatVnd(currentLiveBalance), false);
-        addLedgerSummaryRow(summaryBox, "Số tiền giao dịch", (isCredit ? "+" : "-") + formatVnd(amount), true);
-        addLedgerSummaryRow(summaryBox, "Phí giao dịch", "Miễn phí", false);
-        addLedgerSummaryRow(summaryBox, "Số dư dự kiến",
+        tvTypePill.setText(isCredit ? "Nạp tiền vào ví" : "Thanh toán dịch vụ");
+        tvTypePill.setBackgroundResource(isCredit ? R.drawable.bg_pill_green : R.drawable.bg_pill_blue);
+        tvTypePill.setTextColor(ContextCompat.getColor(
+                requireContext(), isCredit ? R.color.emerald_700 : R.color.brand_600));
+
+        tvAmount.setText((isCredit ? "+" : "-") + formatVnd(amount));
+        tvAmount.setTextColor(ContextCompat.getColor(
+                requireContext(), isCredit ? R.color.emerald_700 : R.color.brand_700));
+        tvCounterparty.setText(counterparty);
+
+        addLedgerSummaryRow(llRows, "Tài khoản ví", getCurrentStudentId(), false);
+        addLedgerSummaryRow(llRows, "Loại giao dịch", isCredit ? "Nạp tiền vào ví" : "Thanh toán dịch vụ", false);
+        addLedgerSummaryRow(llRows, isCredit ? "Nguồn tiền" : "Đơn vị thụ hưởng", counterparty, false);
+        addLedgerSummaryRow(llRows, "Số dư hiện tại", formatVnd(currentLiveBalance), false);
+        addLedgerSummaryRow(llRows, "Số tiền giao dịch", (isCredit ? "+" : "-") + formatVnd(amount), true);
+        addLedgerSummaryRow(llRows, "Phí giao dịch", "Miễn phí", false);
+        addLedgerSummaryRow(llRows, "Số dư dự kiến",
                 projectedBalance >= 0
                         ? formatVnd(projectedBalance)
                         : "Không đủ (" + formatVnd(currentLiveBalance) + ")",
                 false);
-        addLedgerSummaryRow(summaryBox, "Nội dung", description, false);
-        container.addView(summaryBox);
+        addLedgerSummaryRow(llRows, "Nội dung", description, false);
 
-        if (!isCredit && projectedBalance < 0) {
-            TextView tvWarn = new TextView(requireContext());
-            tvWarn.setText("⚠ Số dư trong ví hiện không đủ để thực hiện giao dịch này.");
-            tvWarn.setTextColor(ContextCompat.getColor(requireContext(), R.color.red_600));
-            tvWarn.setTextSize(11.5f);
-            LinearLayout.LayoutParams warnLp = new LinearLayout.LayoutParams(
-                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-            warnLp.topMargin = (int) (8 * density);
-            tvWarn.setLayoutParams(warnLp);
-            container.addView(tvWarn);
+        tvWarn.setVisibility(!isCredit && projectedBalance < 0 ? View.VISIBLE : View.GONE);
+
+        View.OnClickListener dismissListener = v -> dialog.dismiss();
+        btnCloseIcon.setOnClickListener(dismissListener);
+        btnCancel.setOnClickListener(dismissListener);
+        btnProceed.setOnClickListener(v -> {
+            dialog.dismiss();
+            showWalletPinKeypadPopup(isCredit, amount, counterparty, description);
+        });
+
+        dialog.show();
+    }
+
+    private void showWalletPinKeypadPopup(boolean isCredit, int amount, String counterparty, String description) {
+        if (!isAdded()) return;
+        View popupView = LayoutInflater.from(requireContext())
+                .inflate(R.layout.dialog_pin_pad, null, false);
+        Dialog pinDialog = new Dialog(requireContext());
+        pinDialog.requestWindowFeature(Window.FEATURE_NO_TITLE);
+        pinDialog.setContentView(popupView);
+        pinDialog.setCancelable(true);
+
+        if (pinDialog.getWindow() != null) {
+            pinDialog.getWindow().setBackgroundDrawable(new ColorDrawable(Color.TRANSPARENT));
+            int width = Math.round(getResources().getDisplayMetrics().widthPixels * 0.90f);
+            pinDialog.getWindow().setLayout(width, ViewGroup.LayoutParams.WRAP_CONTENT);
         }
 
-        TextView tvPinPrompt = new TextView(requireContext());
-        tvPinPrompt.setText("Nhập mã PIN xác nhận giao dịch");
-        tvPinPrompt.setTextColor(ContextCompat.getColor(requireContext(), R.color.slate_700));
-        tvPinPrompt.setTextSize(12.5f);
-        tvPinPrompt.setTypeface(null, Typeface.BOLD);
-        LinearLayout.LayoutParams promptLp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        promptLp.topMargin = (int) (12 * density);
-        tvPinPrompt.setLayoutParams(promptLp);
-        container.addView(tvPinPrompt);
+        TextView tvTitle = popupView.findViewById(R.id.tvPinPopupTitle);
+        TextView tvSubtitle = popupView.findViewById(R.id.tvPinPopupSubtitle);
+        TextView tvError = popupView.findViewById(R.id.tvPinPopupError);
+        LinearLayout dotsContainer = popupView.findViewById(R.id.pinDotsContainer);
+        View btnClose = popupView.findViewById(R.id.btnClosePinPopup);
 
-        EditText etPin = new EditText(requireContext());
-        etPin.setHint("Nhập mã PIN 6 số");
-        CardPin.configure(etPin);
-        etPin.setBackgroundResource(R.drawable.bg_input);
-        int inputPad = (int) (12 * density);
-        etPin.setPadding(inputPad, inputPad, inputPad, inputPad);
-        etPin.setTextSize(14f);
-        LinearLayout.LayoutParams pinLp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        pinLp.topMargin = (int) (6 * density);
-        etPin.setLayoutParams(pinLp);
-        container.addView(etPin);
+        tvTitle.setText("Xác thực PIN Ví");
+        tvSubtitle.setText((isCredit ? "+" : "-") + formatVnd(amount) + " • " + counterparty);
+        renderWalletPinDots(dotsContainer, 0);
 
-        new AlertDialog.Builder(requireContext())
-                .setTitle(isCredit ? "Xác nhận nạp tiền" : "Xác nhận thanh toán")
-                .setView(container)
-                .setPositiveButton("Xác nhận", (dialog, which) -> {
-                    String pin = etPin.getText().toString().trim();
-                    if (!CardPin.isValid(pin)) {
-                        Toast.makeText(requireContext(), CardPin.FORMAT_ERROR, Toast.LENGTH_SHORT).show();
-                        return;
-                    }
-                    executeWalletOperation(isCredit, amount, counterparty, description, pin);
-                })
-                .setNegativeButton("Hủy", null)
-                .show();
+        final StringBuilder typedPin = new StringBuilder();
+        final boolean[] submitting = {false};
+
+        int[] digitIds = {
+                R.id.btnPin0, R.id.btnPin1, R.id.btnPin2, R.id.btnPin3, R.id.btnPin4,
+                R.id.btnPin5, R.id.btnPin6, R.id.btnPin7, R.id.btnPin8, R.id.btnPin9
+        };
+        for (int i = 0; i < digitIds.length; i++) {
+            final char digitChar = (char) ('0' + i);
+            View keyBtn = popupView.findViewById(digitIds[i]);
+            keyBtn.setOnClickListener(v -> {
+                if (submitting[0] || typedPin.length() >= CardPin.LENGTH) {
+                    return;
+                }
+                typedPin.append(digitChar);
+                tvError.setText("");
+                renderWalletPinDots(dotsContainer, typedPin.length());
+
+                if (typedPin.length() == CardPin.LENGTH) {
+                    submitting[0] = true;
+                    String pin = typedPin.toString();
+                    typedPin.setLength(0);
+                    executeWalletOperation(
+                            isCredit, amount, counterparty, description, pin,
+                            pinDialog, dotsContainer, tvError, submitting);
+                }
+            });
+        }
+
+        View btnBackspace = popupView.findViewById(R.id.btnPinBackspace);
+        btnBackspace.setOnClickListener(v -> {
+            if (submitting[0]) {
+                return;
+            }
+            if (typedPin.length() > 0) {
+                typedPin.deleteCharAt(typedPin.length() - 1);
+                renderWalletPinDots(dotsContainer, typedPin.length());
+            }
+        });
+
+        btnClose.setOnClickListener(v -> pinDialog.dismiss());
+        pinDialog.setOnDismissListener(d -> {
+            submitting[0] = false;
+            typedPin.setLength(0);
+        });
+        pinDialog.show();
+    }
+
+    private void renderWalletPinDots(LinearLayout container, int enteredLength) {
+        if (container == null || !isAdded()) return;
+        int dotSize = Math.round(11 * getResources().getDisplayMetrics().density);
+        int dotMargin = Math.round(7 * getResources().getDisplayMetrics().density);
+
+        container.removeAllViews();
+        for (int i = 0; i < CardPin.LENGTH; i++) {
+            View dot = new View(requireContext());
+            LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(dotSize, dotSize);
+            params.setMargins(dotMargin, 0, dotMargin, 0);
+            dot.setLayoutParams(params);
+            dot.setBackgroundResource(i < enteredLength
+                    ? R.drawable.bg_pin_dot_filled
+                    : R.drawable.bg_pin_dot_empty);
+            container.addView(dot);
+        }
     }
 
     private void addLedgerSummaryRow(LinearLayout parent, String label, String value, boolean highlight) {
@@ -472,7 +552,12 @@ public class SecurityOptLabFragment extends Fragment {
     }
 
     private void executeWalletOperation(boolean isCredit, int amount, String counterparty,
-                                        String description, String pin) {
+                                        String description, String pin,
+                                        @Nullable Dialog pinDialog, @Nullable LinearLayout dotsContainer,
+                                        @Nullable TextView tvPinError, @Nullable boolean[] submitting) {
+        if (tvPinError != null) {
+            tvPinError.setText("Đang xác thực mã PIN Ví...");
+        }
         setProcessingState(true, null);
 
         ApduThreadPool.getInstance().execute(() -> {
@@ -498,7 +583,7 @@ public class SecurityOptLabFragment extends Fragment {
                 }
                 int tries = pinResp.getRemainingPinTries();
                 if (tries >= 0) {
-                    return WalletOpResult.failure("Mã PIN Ví không đúng! Bạn còn " + tries + " lần thử.");
+                    return WalletOpResult.wrongPin(tries);
                 }
                 return WalletOpResult.failure("Chưa có giao dịch nào. "
                         + pinResp.failureMessage("Xác thực mã PIN Ví thất bại."));
@@ -589,8 +674,24 @@ public class SecurityOptLabFragment extends Fragment {
             long elapsedMs = System.currentTimeMillis() - startMs;
             return WalletOpResult.success(tx, balanceAfter, rsaVerified, opResp.getSwHex(), elapsedMs);
         }, (result, mainBlockedMs, totalMs) -> {
+            if (submitting != null && submitting.length > 0) {
+                submitting[0] = false;
+            }
             if (!isAdded()) return;
             setProcessingState(false, null);
+
+            if (result != null && !result.success && result.remainingPinTries >= 0
+                    && pinDialog != null && pinDialog.isShowing()) {
+                renderWalletPinDots(dotsContainer, 0);
+                if (tvPinError != null) {
+                    tvPinError.setText(result.errorMessage);
+                }
+                return;
+            }
+
+            if (pinDialog != null && pinDialog.isShowing()) {
+                pinDialog.dismiss();
+            }
 
             if (result == null) {
                 tvWalletStatus.setVisibility(View.GONE);
@@ -744,45 +845,75 @@ public class SecurityOptLabFragment extends Fragment {
     }
 
     private void showChangeWalletPinDialog() {
-        float density = getResources().getDisplayMetrics().density;
-        LinearLayout container = new LinearLayout(requireContext());
-        container.setOrientation(LinearLayout.VERTICAL);
-        int pad = (int) (20 * density);
-        container.setPadding(pad, (int) (12 * density), pad, 0);
+        if (!isAdded()) return;
+        View popupView = LayoutInflater.from(requireContext())
+                .inflate(R.layout.dialog_change_pin, null, false);
+        Dialog dialog = new Dialog(requireContext());
+        dialog.requestWindowFeature(Window.FEATURE_NO_TITLE);
+        dialog.setContentView(popupView);
+        dialog.setCancelable(true);
 
-        TextView tvNote = new TextView(requireContext());
-        tvNote.setText("Mã PIN ví tách biệt với mã PIN thẻ sinh viên.");
-        tvNote.setTextSize(12f);
-        tvNote.setTextColor(ContextCompat.getColor(requireContext(), R.color.slate_600));
-        tvNote.setPadding(0, 0, 0, (int) (10 * density));
-        container.addView(tvNote);
+        if (dialog.getWindow() != null) {
+            dialog.getWindow().setBackgroundDrawable(new ColorDrawable(Color.TRANSPARENT));
+            int width = Math.round(getResources().getDisplayMetrics().widthPixels * 0.92f);
+            dialog.getWindow().setLayout(width, ViewGroup.LayoutParams.WRAP_CONTENT);
+        }
 
-        EditText etOldPin = new EditText(requireContext());
-        etOldPin.setHint("Mã PIN Ví hiện tại (mặc định 123456)");
+        View iconTile = popupView.findViewById(R.id.llChangePinIconTile);
+        ImageView ivIcon = popupView.findViewById(R.id.ivChangePinIcon);
+        TextView tvTitle = popupView.findViewById(R.id.tvChangePinTitle);
+        TextView tvSubtitle = popupView.findViewById(R.id.tvChangePinSubtitle);
+        TextView tvError = popupView.findViewById(R.id.tvChangePinError);
+        TextInputLayout tilOldPin = popupView.findViewById(R.id.tilOldPin);
+        TextInputLayout tilNewPin = popupView.findViewById(R.id.tilNewPin);
+        TextInputLayout tilConfirmNewPin = popupView.findViewById(R.id.tilConfirmNewPin);
+        TextInputEditText etOldPin = popupView.findViewById(R.id.etOldPin);
+        TextInputEditText etNewPin = popupView.findViewById(R.id.etNewPin);
+        TextInputEditText etConfirmNewPin = popupView.findViewById(R.id.etConfirmNewPin);
+        View btnCloseIcon = popupView.findViewById(R.id.btnChangePinCloseIcon);
+        MaterialButton btnCancel = popupView.findViewById(R.id.btnChangePinCancel);
+        MaterialButton btnSubmit = popupView.findViewById(R.id.btnChangePinSubmit);
+
+        iconTile.setBackgroundResource(R.drawable.bg_icon_tile_green);
+        ivIcon.setColorFilter(ContextCompat.getColor(requireContext(), R.color.emerald_600));
+        tvTitle.setText("Đổi mã PIN Ví ngân hàng");
+        tvSubtitle.setText("Mã PIN ví tách biệt với mã PIN thẻ sinh viên (mặc định 123456).");
+        tilOldPin.setHint("Mã PIN Ví hiện tại (6 số)");
+        tilNewPin.setHint("Mã PIN Ví mới (6 số)");
+        tilConfirmNewPin.setHint("Nhập lại mã PIN Ví mới (6 số)");
+        btnSubmit.setText("Đổi PIN Ví");
+
         CardPin.configure(etOldPin);
-        container.addView(etOldPin);
-
-        EditText etNewPin = new EditText(requireContext());
-        etNewPin.setHint("Mã PIN Ví mới (6 chữ số)");
         CardPin.configure(etNewPin);
-        container.addView(etNewPin);
+        CardPin.configure(etConfirmNewPin);
 
-        new AlertDialog.Builder(requireContext())
-                .setTitle("Đổi mã PIN Ví ngân hàng")
-                .setView(container)
-                .setPositiveButton("Đổi PIN Ví", (dialog, which) -> {
-                    String oldPin = etOldPin.getText().toString().trim();
-                    String newPin = etNewPin.getText().toString().trim();
-                    if (!CardPin.isValid(oldPin) || !CardPin.isValid(newPin)) {
-                        Toast.makeText(requireContext(),
-                                CardPin.FORMAT_ERROR,
-                                Toast.LENGTH_SHORT).show();
-                        return;
-                    }
-                    executeChangeWalletPin(oldPin, newPin);
-                })
-                .setNegativeButton("Hủy", null)
-                .show();
+        View.OnClickListener closeListener = v -> dialog.dismiss();
+        btnCloseIcon.setOnClickListener(closeListener);
+        btnCancel.setOnClickListener(closeListener);
+        btnSubmit.setOnClickListener(v -> {
+            String oldPin = etOldPin.getText() != null ? etOldPin.getText().toString().trim() : "";
+            String newPin = etNewPin.getText() != null ? etNewPin.getText().toString().trim() : "";
+            String confirmPin = etConfirmNewPin.getText() != null ? etConfirmNewPin.getText().toString().trim() : "";
+            if (!CardPin.isValid(oldPin) || !CardPin.isValid(newPin)) {
+                tvError.setText(CardPin.FORMAT_ERROR);
+                tvError.setVisibility(View.VISIBLE);
+                return;
+            }
+            if (!newPin.equals(confirmPin)) {
+                tvError.setText("Hai lần nhập mã PIN Ví mới không khớp!");
+                tvError.setVisibility(View.VISIBLE);
+                return;
+            }
+            if (newPin.equals(oldPin)) {
+                tvError.setText("Mã PIN Ví mới phải khác mã PIN Ví hiện tại!");
+                tvError.setVisibility(View.VISIBLE);
+                return;
+            }
+            tvError.setVisibility(View.GONE);
+            dialog.dismiss();
+            executeChangeWalletPin(oldPin, newPin);
+        });
+        dialog.show();
     }
 
     private void executeChangeWalletPin(String oldPin, String newPin) {
@@ -1100,9 +1231,11 @@ public class SecurityOptLabFragment extends Fragment {
         final boolean rsaVerified;
         final String swHex;
         final long elapsedMs;
+        final int remainingPinTries;
 
         private WalletOpResult(boolean success, String errorMessage, WalletTransactionRecord tx,
-                               int newBalance, boolean rsaVerified, String swHex, long elapsedMs) {
+                               int newBalance, boolean rsaVerified, String swHex, long elapsedMs,
+                               int remainingPinTries) {
             this.success = success;
             this.errorMessage = errorMessage;
             this.tx = tx;
@@ -1110,15 +1243,21 @@ public class SecurityOptLabFragment extends Fragment {
             this.rsaVerified = rsaVerified;
             this.swHex = swHex;
             this.elapsedMs = elapsedMs;
+            this.remainingPinTries = remainingPinTries;
         }
 
         static WalletOpResult success(WalletTransactionRecord tx, int newBalance,
                                       boolean rsaVerified, String swHex, long elapsedMs) {
-            return new WalletOpResult(true, null, tx, newBalance, rsaVerified, swHex, elapsedMs);
+            return new WalletOpResult(true, null, tx, newBalance, rsaVerified, swHex, elapsedMs, -1);
+        }
+
+        static WalletOpResult wrongPin(int tries) {
+            return new WalletOpResult(false, "Mã PIN Ví không đúng • Còn " + tries + " lần thử",
+                    null, 0, false, null, 0, tries);
         }
 
         static WalletOpResult failure(String errorMessage) {
-            return new WalletOpResult(false, errorMessage, null, 0, false, null, 0);
+            return new WalletOpResult(false, errorMessage, null, 0, false, null, 0, -1);
         }
     }
 }

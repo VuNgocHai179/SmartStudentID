@@ -12,7 +12,7 @@ Hệ thống chỉ sử dụng **1 App Android duy nhất** (phân quyền 2 ch�
 flowchart TB
     subgraph Android ["1 Ứng dụng Android Duy Nhất (Java)"]
         ADMIN["👨‍💼 Chế độ ADMIN (Phòng Đào Tạo)\n- Phát hành thẻ SV mới (Issue Card)\n- Quản lý danh sách toàn bộ thẻ đã tạo\n- Chọn 'Gắn thẻ SV bất kỳ vào JCIDE' để Test\n- Mở khóa thẻ bằng PUK / Quản lý Học vụ & Ví"]
-        STUDENT["🎓 Chế độ SINH VIÊN (Chủ thẻ)\n- Đăng nhập Thẻ + Giữ Session bằng Mã PIN\n- Xem Thẻ SV / Đổi ảnh WebP / Đổi PIN\n- Ví điện tử: Nạp tiền & Thanh toán (PIN + RSA)\n- Điểm danh lớp học & Mã QR động 30s\n- Mượn/Trả sách Thư viện & Ra vào Phòng Lab"]
+        STUDENT["🎓 Chế độ SINH VIÊN (Chủ thẻ)\n- Đăng nhập Thẻ + Giữ Session bằng Mã PIN\n- Xem Thẻ SV / Đổi ảnh WebP / Đổi PIN\n- Ví điện tử: Nạp tiền & Thanh toán (PIN + RSA)\n- Điểm danh lớp học & Mã QR động 30s\n- Mượn/Trả sách Thư viện"]
         LAB["🛡️⚡ Tab Security & Optimization Lab\n- Quét Root/Keystore/FLAG_SECURE & Xem AES/RSA\n- Công tắc ON/OFF chạy Benchmark Trước & Sau tối ưu"]
     end
 
@@ -86,9 +86,9 @@ flowchart TB
 - **Quẹt thẻ Điểm danh lớp học:** Chọn ca học $\rightarrow$ Bấm điểm danh $\rightarrow$ Thẻ dùng `Private Key RSA-1024` ký lên gói `(MSSV + Mã môn + Timestamp)` $\rightarrow$ Server đối chiếu với `Public Key` của sinh viên đó để ghi nhận điểm danh vào CSDL (chống điểm danh hộ bằng thẻ giả).
 - **Mã QR Định danh Động (Đổi mỗi 30 giây):** Tạo mã QR đính kèm `Timestamp + Chữ ký RSA` tự đổi mới mỗi 30 giây kết hợp bật cờ `FLAG_SECURE` chống chụp màn hình.
 
-### 2.6. Phân hệ Thư viện & Kiểm soát Ra vào Phòng Lab (Tab 3: "Thư viện & Lab")
+### 2.6. Phân hệ Thư viện (Tab 3: "Thư viện")
 - **Mượn / Trả sách Thư viện:** Ghi trực tiếp mã sách đang mượn vào EEPROM của thẻ bằng cơ chế **Giao dịch nguyên tử (`JCSystem.beginTransaction` / `commitTransaction`)** chống lỗi dữ liệu khi rút thẻ đột ngột.
-- **Kiểm soát Ra vào Phòng Lab & Nhật ký hoạt động:** Kiểm tra quyền mở cửa phòng Lab và đọc **10 hoạt động gần nhất** (bao gồm cả Nạp tiền, Thanh toán, Điểm danh, Mượn/Trả sách) lưu trong mảng vòng (`Circular Buffer`) ngay trên chip thẻ.
+- **Nhật ký hoạt động:** Đọc **10 hoạt động gần nhất** (bao gồm cả Nạp tiền, Thanh toán, Điểm danh, Mượn/Trả sách) lưu trong mảng vòng (`Circular Buffer`) ngay trên chip thẻ.
 
 ### 2.7. Phân hệ Bảo vệ Đồ án (Tab 4: "Security & Optimization Lab")
 - **Bảng kiểm tra Bảo mật:** Quét Root/Emulator/Debugger, kiểm tra `AndroidKeyStore`, `FLAG_SECURE`, xem trực tiếp gói lệnh Raw APDU và đối chiếu bản mã **AES-128 Ciphertext (khóa sinh từ PIN)** trên thẻ với bản rõ.
@@ -109,9 +109,9 @@ flowchart TB
 | `0x21` | `INS_GET_STUDENT_INFO` | `P1=00`: Bản rõ đã giải mã<br>`P1=01`: Bản mã AES thô | Rỗng | Giải mã `AES-128 CBC` bằng khóa từ PIN và trả về thông tin chủ thẻ (hoặc trả bản mã để kiểm chứng). |
 | `0x22` | `INS_UPLOAD_AVATAR_CHUNK`| `P1-P2`: Offset (2 bytes) | Dữ liệu mảnh ảnh WebP | Ghi từng phân mảnh ảnh chủ thẻ vào mảng `avatarBuffer` trong EEPROM. |
 | `0x23` | `INS_DOWNLOAD_AVATAR_CHUNK`| `P1-P2`: Offset (2 bytes) | Rỗng | Đọc từng phân mảnh ảnh chủ thẻ (tối đa 240 bytes/gói) từ EEPROM. |
-| `0x30` | `INS_GET_ACADEMIC_LIBRARY_STATUS`| `0x00`, `0x00` | Rỗng | Trả về Điểm rèn luyện, Số buổi điểm danh, Quyền Lab, Số sách đang mượn và Số dư Ví. |
+| `0x30` | `INS_GET_ACADEMIC_LIBRARY_STATUS`| `0x00`, `0x00` | Rỗng | Trả về Điểm rèn luyện, Số buổi điểm danh, 1 byte dự trữ, Số sách đang mượn và Số dư Ví. |
 | `0x31` | `INS_BORROW_OR_ATTENDANCE`| `P1=01`: Điểm danh<br>`P1=02`: Mượn sách | `[Mã Môn/Sách 2B][Timestamp 4B]` | Cập nhật trạng thái trong `Transaction` + Ký số `RSA-1024` lên dữ liệu giao dịch. |
-| `0x32` | `INS_RETURN_OR_LAB_ACCESS`| `P1=01`: Trả sách<br>`P1=02`: Vào phòng Lab | `[Mã Sách/Lab 2B][Timestamp 4B]` | Cập nhật trả sách / kiểm tra quyền Lab trong `Transaction` + Ký số `RSA-1024`. |
+| `0x32` | `INS_RETURN_BOOK`| `P1=01`: Trả sách | `[Mã Sách 2B][Timestamp 4B]` | Cập nhật trả sách trong `Transaction` + Ký số `RSA-1024`. |
 | `0x33` | `INS_GET_ACTIVITY_LOG` | `0x00`, `0x00` | Rỗng | Đọc 10 hoạt động gần nhất từ bộ nhớ đệm vòng (`Circular Buffer`) trên thẻ. |
 | `0x40` | `INS_WALLET_CREDIT` *(Mới)*| `0x00`, `0x00` | `[Số tiền nạp 4B][Nonce/Time 4B]` | **Nạp tiền:** Yêu cầu xác thực PIN ví riêng cho từng lần nạp $\rightarrow$ Cộng số dư (Atomic) $\rightarrow$ Ký số `RSA-1024` lên `[Loại GD + Số tiền + Số dư mới + Nonce]`. |
 | `0x41` | `INS_WALLET_DEBIT` *(Mới)* | `0x00`, `0x00` | `[Số tiền trừ 4B][Nonce/Time 4B]` | **Thanh toán:** Yêu cầu xác thực PIN ví riêng cho từng lần thanh toán & đủ số dư $\rightarrow$ Trừ số dư (Atomic) $\rightarrow$ Ký số `RSA-1024` lên biên lai giao dịch. |

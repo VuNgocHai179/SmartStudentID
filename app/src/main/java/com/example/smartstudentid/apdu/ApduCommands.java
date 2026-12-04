@@ -61,16 +61,15 @@ public final class ApduCommands {
     public static final byte INS_DOWNLOAD_AVATAR_CHUNK = (byte) 0x23;
     public static final int MAX_AVATAR_CHUNK_SIZE = 240;
 
-    // 6. Academic, Attendance, Library & Lab Access - SC-06
+    // 6. Academic, Attendance & Library - SC-06
     public static final byte INS_GET_ACADEMIC_LIBRARY_STATUS = (byte) 0x30;
 
     public static final byte INS_BORROW_OR_ATTENDANCE = (byte) 0x31;
     public static final byte P1_ACTION_ATTENDANCE = (byte) 0x01;
     public static final byte P1_ACTION_BORROW_BOOK = (byte) 0x02;
 
-    public static final byte INS_RETURN_OR_LAB_ACCESS = (byte) 0x32;
+    public static final byte INS_RETURN_BOOK = (byte) 0x32;
     public static final byte P1_ACTION_RETURN_BOOK = (byte) 0x01;
-    public static final byte P1_ACTION_LAB_ACCESS = (byte) 0x02;
 
     public static final byte INS_GET_ACTIVITY_LOG = (byte) 0x33;
 

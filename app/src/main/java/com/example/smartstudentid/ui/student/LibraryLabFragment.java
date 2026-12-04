@@ -1,9 +1,10 @@
 package com.example.smartstudentid.ui.student;
 
-import android.app.AlertDialog;
+import android.app.Dialog;
 import android.content.res.ColorStateList;
 import android.graphics.Color;
 import android.graphics.Typeface;
+import android.graphics.drawable.ColorDrawable;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
@@ -12,10 +13,10 @@ import android.view.Gravity;
 import android.view.LayoutInflater;
 import android.view.View;
 import android.view.ViewGroup;
+import android.view.Window;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.ProgressBar;
-import android.widget.ScrollView;
 import android.widget.TextView;
 
 import androidx.annotation.NonNull;
@@ -533,6 +534,49 @@ public class LibraryLabFragment extends Fragment {
         return null;
     }
 
+    private Dialog buildBookCardDialog(BookLoanRecord book, String statusText, int statusBgRes,
+                                       int statusColorRes, String kicker, String hintText,
+                                       String buttonText, boolean showDetails) {
+        View popupView = LayoutInflater.from(requireContext())
+                .inflate(R.layout.dialog_book_receipt, null, false);
+        Dialog dialog = new Dialog(requireContext());
+        dialog.requestWindowFeature(Window.FEATURE_NO_TITLE);
+        dialog.setContentView(popupView);
+        dialog.setCancelable(true);
+
+        if (dialog.getWindow() != null) {
+            dialog.getWindow().setBackgroundDrawable(new ColorDrawable(Color.TRANSPARENT));
+            int width = Math.round(getResources().getDisplayMetrics().widthPixels * 0.92f);
+            dialog.getWindow().setLayout(width, ViewGroup.LayoutParams.WRAP_CONTENT);
+        }
+
+        TextView tvBookCode = popupView.findViewById(R.id.tvReceiptBookCode);
+        TextView tvStatus = popupView.findViewById(R.id.tvReceiptStatusPill);
+        TextView tvKicker = popupView.findViewById(R.id.tvReceiptKicker);
+        TextView tvTitle = popupView.findViewById(R.id.tvReceiptBookTitle);
+        TextView tvAuthor = popupView.findViewById(R.id.tvReceiptBookAuthor);
+        View cardDetails = popupView.findViewById(R.id.cardReceiptDetails);
+        TextView tvHint = popupView.findViewById(R.id.tvReceiptHint);
+        MaterialButton btnClose = popupView.findViewById(R.id.btnReceiptClose);
+        View btnCloseIcon = popupView.findViewById(R.id.btnReceiptCloseIcon);
+
+        tvBookCode.setText(book.getBookCodeHex());
+        tvStatus.setText(statusText);
+        tvStatus.setBackgroundResource(statusBgRes);
+        tvStatus.setTextColor(ContextCompat.getColor(requireContext(), statusColorRes));
+        tvKicker.setText(kicker);
+        tvTitle.setText(book.getBookTitle());
+        tvAuthor.setText("Tác giả: " + book.getAuthor());
+        cardDetails.setVisibility(showDetails ? View.VISIBLE : View.GONE);
+        tvHint.setText(hintText);
+        btnClose.setText(buttonText);
+
+        View.OnClickListener closeListener = v -> dialog.dismiss();
+        btnClose.setOnClickListener(closeListener);
+        btnCloseIcon.setOnClickListener(closeListener);
+        return dialog;
+    }
+
     private void showBookReceiptDialog(BookLoanRecord book) {
         if (!isAdded()) return;
         SimpleDateFormat fullFmt = new SimpleDateFormat("dd/MM/yyyy HH:mm:ss", Locale.getDefault());
@@ -554,47 +598,40 @@ public class LibraryLabFragment extends Fragment {
         String borrowerDisplay = borrowerName.isEmpty() ? borrowerId : (borrowerId + " • " + borrowerName);
 
         String verifyLine = book.isVerifiedByServer()
-                ? "✓ Đã xác minh bằng thẻ sinh viên"
+                ? "Đã xác minh bằng thẻ sinh viên"
                 : "Đã ghi trên thẻ sinh viên";
 
-        StringBuilder msg = new StringBuilder();
-        msg.append("Sách: ").append(book.getBookTitle()).append("\n");
-        msg.append("Tác giả: ").append(book.getAuthor()).append("\n");
-        msg.append("Mã sách: ").append(book.getBookCodeHex()).append("\n\n");
-        msg.append("Sinh viên mượn: ").append(borrowerDisplay).append("\n");
-        msg.append("Thời gian mượn: ").append(borrowTime).append("\n");
-        msg.append("Hạn trả dự kiến: ").append(dueDate).append("\n");
-        msg.append("Xác thực: ").append(verifyLine).append("\n\n");
-        msg.append("Để trả sách, vui lòng quẹt thẻ sinh viên tại Đầu đọc Quầy Thư viện.");
+        Dialog dialog = buildBookCardDialog(
+                book,
+                "Đang mượn",
+                R.drawable.bg_pill_blue,
+                R.color.brand_600,
+                "PHIẾU MƯỢN SÁCH",
+                "Để trả sách, vui lòng đặt thẻ sinh viên lên Đầu đọc tại Quầy Thư viện.",
+                "Đóng",
+                true
+        );
 
-        float density = getResources().getDisplayMetrics().density;
-        ScrollView scroll = new ScrollView(requireContext());
-        TextView tv = new TextView(requireContext());
-        int pad = (int) (20 * density);
-        tv.setPadding(pad, (int) (12 * density), pad, (int) (8 * density));
-        tv.setText(msg.toString());
-        tv.setTextSize(13f);
-        tv.setLineSpacing(4f, 1f);
-        tv.setTextColor(ContextCompat.getColor(requireContext(), R.color.slate_800));
-        tv.setTextIsSelectable(true);
-        scroll.addView(tv);
-
-        new AlertDialog.Builder(requireContext())
-                .setTitle("Phiếu mượn sách")
-                .setView(scroll)
-                .setPositiveButton("Đóng", null)
-                .show();
+        ((TextView) dialog.findViewById(R.id.tvReceiptBorrower)).setText(borrowerDisplay);
+        ((TextView) dialog.findViewById(R.id.tvReceiptBorrowTime)).setText(borrowTime);
+        ((TextView) dialog.findViewById(R.id.tvReceiptDueDate)).setText(dueDate);
+        ((TextView) dialog.findViewById(R.id.tvReceiptVerify)).setText(verifyLine);
+        dialog.show();
     }
 
     private void showKioskBorrowHint(BookLoanRecord book) {
         if (!isAdded()) return;
-        new AlertDialog.Builder(requireContext())
-                .setTitle("Mượn sách qua Đầu đọc Thư viện")
-                .setMessage("Để mượn cuốn \"" + book.getBookTitle() + "\" (Mã " + book.getBookCodeHex()
-                        + "), vui lòng đặt thẻ sinh viên lên Đầu đọc tại Quầy Thủ thư trên máy tính "
-                        + "và chọn \"Quẹt thẻ mượn\".\n\nSau khi quẹt thẻ, phiếu mượn sẽ tự động hiển thị trên ứng dụng.")
-                .setPositiveButton("Đã hiểu", null)
-                .show();
+        Dialog dialog = buildBookCardDialog(
+                book,
+                "Có sẵn tại quầy",
+                R.drawable.bg_pill_green,
+                R.color.emerald_700,
+                "MƯỢN SÁCH TẠI QUẦY",
+                "Để mượn cuốn sách này, vui lòng đặt thẻ sinh viên lên Đầu đọc tại Quầy Thủ thư trên máy tính và chọn \"Quẹt thẻ mượn\". Phiếu mượn sẽ tự động đồng bộ lên ứng dụng.",
+                "Đã hiểu",
+                false
+        );
+        dialog.show();
     }
 
     private class BookLoanAdapter extends RecyclerView.Adapter<BookLoanAdapter.BookViewHolder> {

@@ -64,6 +64,7 @@ public class LoginPinActivity extends BaseSecureActivity {
 
     private Dialog activePinDialog;
     private final StringBuilder currentPinInput = new StringBuilder();
+    private boolean isSubmittingPin = false;
     private final android.os.Handler nfcPollHandler = new android.os.Handler(android.os.Looper.getMainLooper());
     private boolean isPollingActive = false;
     private boolean isForceChangePinDialogVisible = false;
@@ -231,6 +232,7 @@ public class LoginPinActivity extends BaseSecureActivity {
         }
 
         currentPinInput.setLength(0);
+        isSubmittingPin = false;
         View popupView = LayoutInflater.from(this).inflate(R.layout.dialog_pin_pad, null, false);
 
         Dialog dialog = new Dialog(this);
@@ -269,7 +271,7 @@ public class LoginPinActivity extends BaseSecureActivity {
             final char digitChar = (char) ('0' + i);
             View keyBtn = popupView.findViewById(digitIds[i]);
             keyBtn.setOnClickListener(v -> {
-                if (currentPinInput.length() >= CardPin.LENGTH) {
+                if (isSubmittingPin || currentPinInput.length() >= CardPin.LENGTH) {
                     return;
                 }
                 currentPinInput.append(digitChar);
@@ -284,6 +286,9 @@ public class LoginPinActivity extends BaseSecureActivity {
 
         View btnBackspace = popupView.findViewById(R.id.btnPinBackspace);
         btnBackspace.setOnClickListener(v -> {
+            if (isSubmittingPin) {
+                return;
+            }
             if (currentPinInput.length() > 0) {
                 currentPinInput.deleteCharAt(currentPinInput.length() - 1);
                 renderPinDots(dotsContainer, currentPinInput.length());
@@ -291,6 +296,7 @@ public class LoginPinActivity extends BaseSecureActivity {
         });
 
         btnClose.setOnClickListener(v -> dialog.dismiss());
+        dialog.setOnDismissListener(d -> isSubmittingPin = false);
 
         activePinDialog = dialog;
         dialog.show();
@@ -316,6 +322,10 @@ public class LoginPinActivity extends BaseSecureActivity {
 
     /** Clears the typed digits first, so a second tap cannot send the same PIN again and cost another try. */
     private void submitTypedPin(Dialog dialog, LinearLayout dotsContainer, TextView tvError) {
+        if (isSubmittingPin) {
+            return;
+        }
+        isSubmittingPin = true;
         String pin = currentPinInput.toString();
         currentPinInput.setLength(0);
         submitPinFromPopup(pin, dialog, dotsContainer, tvError);
@@ -390,6 +400,7 @@ public class LoginPinActivity extends BaseSecureActivity {
                             : localCacheManager.fetchStudentProfileFromCard(pin);
                     return new LoginAttemptOutcome(blockedStatus == null, pinResp, wrap, mustChange, blockedStatus, null, challengeOk);
                 }, (outcome, mainBlockedMs, totalMs) -> {
+                    isSubmittingPin = false;
                     if (isFinishing() || isDestroyed()) return;
                     rsaChallengePassed = outcome.challengeVerified;
                     if (outcome.cardNotReachedError != null) {
@@ -436,6 +447,7 @@ public class LoginPinActivity extends BaseSecureActivity {
                     openStudentMainScreen();
                 });
             } else {
+                isSubmittingPin = false;
                 currentPinInput.setLength(0);
                 renderPinDots(dotsContainer, 0);
                 if (!pinSessionManager.hasActiveSession()) {
@@ -518,6 +530,7 @@ public class LoginPinActivity extends BaseSecureActivity {
             }
             return new LoginAttemptOutcome(blockedStatus == null, pinResp, loadResult, mustChangePin, blockedStatus, null, challengeOk);
         }, (outcome, mainBlockedMs, totalMs) -> {
+            isSubmittingPin = false;
             if (isFinishing() || isDestroyed()) return;
             rsaChallengePassed = outcome.challengeVerified;
             if (outcome.cardNotReachedError != null) {

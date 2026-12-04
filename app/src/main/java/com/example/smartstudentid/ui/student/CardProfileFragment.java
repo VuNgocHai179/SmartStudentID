@@ -1,6 +1,5 @@
 package com.example.smartstudentid.ui.student;
 
-import android.app.AlertDialog;
 import android.app.Dialog;
 import android.content.Context;
 import android.graphics.Bitmap;
@@ -29,6 +28,7 @@ import androidx.activity.result.PickVisualMediaRequest;
 import androidx.activity.result.contract.ActivityResultContracts;
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
+import androidx.core.content.ContextCompat;
 import androidx.core.content.FileProvider;
 import androidx.fragment.app.Fragment;
 
@@ -45,6 +45,9 @@ import com.example.smartstudentid.security.BaseSecureActivity;
 import com.example.smartstudentid.security.CardPin;
 import com.example.smartstudentid.security.EncryptedCacheManager;
 import com.example.smartstudentid.security.PinSessionManager;
+import com.google.android.material.button.MaterialButton;
+import com.google.android.material.textfield.TextInputEditText;
+import com.google.android.material.textfield.TextInputLayout;
 import com.google.android.material.button.MaterialButton;
 import com.google.android.material.switchmaterial.SwitchMaterial;
 import com.google.zxing.BarcodeFormat;
@@ -408,40 +411,74 @@ public class CardProfileFragment extends Fragment {
      * Displays a clean Light Mode dialog to change the 6-digit OwnerPIN on the smart card (INS 0x11).
      */
     private void showChangePinDialog() {
-        LinearLayout container = new LinearLayout(requireContext());
-        container.setOrientation(LinearLayout.VERTICAL);
-        int pad = (int) (20 * getResources().getDisplayMetrics().density);
-        container.setPadding(pad, pad / 2, pad, 0);
+        if (!isAdded()) return;
+        View popupView = LayoutInflater.from(requireContext())
+                .inflate(R.layout.dialog_change_pin, null, false);
+        Dialog dialog = new Dialog(requireContext());
+        dialog.requestWindowFeature(Window.FEATURE_NO_TITLE);
+        dialog.setContentView(popupView);
+        dialog.setCancelable(true);
 
-        EditText etOldPin = createDialogInput("Mã PIN hiện tại (6 số)", "", true);
+        if (dialog.getWindow() != null) {
+            dialog.getWindow().setBackgroundDrawable(new ColorDrawable(Color.TRANSPARENT));
+            int width = Math.round(getResources().getDisplayMetrics().widthPixels * 0.92f);
+            dialog.getWindow().setLayout(width, ViewGroup.LayoutParams.WRAP_CONTENT);
+        }
+
+        View iconTile = popupView.findViewById(R.id.llChangePinIconTile);
+        ImageView ivIcon = popupView.findViewById(R.id.ivChangePinIcon);
+        TextView tvTitle = popupView.findViewById(R.id.tvChangePinTitle);
+        TextView tvSubtitle = popupView.findViewById(R.id.tvChangePinSubtitle);
+        TextView tvError = popupView.findViewById(R.id.tvChangePinError);
+        TextInputLayout tilOldPin = popupView.findViewById(R.id.tilOldPin);
+        TextInputLayout tilNewPin = popupView.findViewById(R.id.tilNewPin);
+        TextInputLayout tilConfirmNewPin = popupView.findViewById(R.id.tilConfirmNewPin);
+        TextInputEditText etOldPin = popupView.findViewById(R.id.etOldPin);
+        TextInputEditText etNewPin = popupView.findViewById(R.id.etNewPin);
+        TextInputEditText etConfirmNewPin = popupView.findViewById(R.id.etConfirmNewPin);
+        View btnCloseIcon = popupView.findViewById(R.id.btnChangePinCloseIcon);
+        MaterialButton btnCancel = popupView.findViewById(R.id.btnChangePinCancel);
+        MaterialButton btnSubmit = popupView.findViewById(R.id.btnChangePinSubmit);
+
+        iconTile.setBackgroundResource(R.drawable.bg_icon_tile_blue);
+        ivIcon.setColorFilter(ContextCompat.getColor(requireContext(), R.color.brand_600));
+        tvTitle.setText("Đổi mã PIN thẻ sinh viên");
+        tvSubtitle.setText("Mã PIN 6 số bảo vệ thẻ và mã hóa dữ liệu AES.");
+        tilOldPin.setHint("Mã PIN hiện tại (6 số)");
+        tilNewPin.setHint("Mã PIN mới (6 số)");
+        tilConfirmNewPin.setHint("Nhập lại mã PIN mới (6 số)");
+        btnSubmit.setText("Đổi mã PIN");
+
         CardPin.configure(etOldPin);
-
-        EditText etNewPin = createDialogInput("Mã PIN mới (6 số)", "", true);
         CardPin.configure(etNewPin);
+        CardPin.configure(etConfirmNewPin);
 
-        container.addView(etOldPin);
-        container.addView(etNewPin);
-
-        AlertDialog dialog = new AlertDialog.Builder(requireContext())
-                .setTitle("Đổi mã PIN thẻ sinh viên")
-                .setView(container)
-                .setPositiveButton("Đổi PIN", null)
-                .setNegativeButton("Hủy", null)
-                .create();
-        dialog.setOnShowListener(d -> dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v -> {
-            String oldPin = etOldPin.getText().toString().trim();
-            String newPin = etNewPin.getText().toString().trim();
+        View.OnClickListener closeListener = v -> dialog.dismiss();
+        btnCloseIcon.setOnClickListener(closeListener);
+        btnCancel.setOnClickListener(closeListener);
+        btnSubmit.setOnClickListener(v -> {
+            String oldPin = etOldPin.getText() != null ? etOldPin.getText().toString().trim() : "";
+            String newPin = etNewPin.getText() != null ? etNewPin.getText().toString().trim() : "";
+            String confirmPin = etConfirmNewPin.getText() != null ? etConfirmNewPin.getText().toString().trim() : "";
             if (!CardPin.isValid(oldPin) || !CardPin.isValid(newPin)) {
-                Toast.makeText(requireContext(), CardPin.FORMAT_ERROR, Toast.LENGTH_SHORT).show();
+                tvError.setText(CardPin.FORMAT_ERROR);
+                tvError.setVisibility(View.VISIBLE);
+                return;
+            }
+            if (!newPin.equals(confirmPin)) {
+                tvError.setText("Hai lần nhập mã PIN mới không khớp!");
+                tvError.setVisibility(View.VISIBLE);
                 return;
             }
             if ("123456".equals(newPin) || newPin.equals(oldPin)) {
-                etNewPin.setError("PIN mới phải khác 123456 và PIN hiện tại!");
+                tvError.setText("PIN mới phải khác 123456 và PIN hiện tại!");
+                tvError.setVisibility(View.VISIBLE);
                 return;
             }
+            tvError.setVisibility(View.GONE);
             dialog.dismiss();
             executeChangePinOnCard(oldPin, newPin);
-        }));
+        });
         dialog.show();
     }
 

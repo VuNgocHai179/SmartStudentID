@@ -13,7 +13,6 @@ public class StudentCardRecord {
     private boolean cardLocked;
     private int trainingScore;
     private int attendanceCount;
-    private boolean labAccessGranted;
     private String publicKeyModulusHex;
     private String publicKeyExponentHex;
     private String walletPublicKeyModulusHex;
@@ -42,7 +41,6 @@ public class StudentCardRecord {
         this.cardLocked = cardLocked;
         this.trainingScore = trainingScore;
         this.attendanceCount = attendanceCount;
-        this.labAccessGranted = true;
     }
 
     /**
@@ -61,7 +59,6 @@ public class StudentCardRecord {
         if (parts.length > 4) record.setDepartment(parts[4]);
         record.setTrainingScore(88);
         record.setAttendanceCount(12);
-        record.setLabAccessGranted(true);
         return record;
     }
 
@@ -155,14 +152,6 @@ public class StudentCardRecord {
 
     public void setAttendanceCount(int attendanceCount) {
         this.attendanceCount = attendanceCount;
-    }
-
-    public boolean isLabAccessGranted() {
-        return labAccessGranted;
-    }
-
-    public void setLabAccessGranted(boolean labAccessGranted) {
-        this.labAccessGranted = labAccessGranted;
     }
 
     public String getPublicKeyModulusHex() {

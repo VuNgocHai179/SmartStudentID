@@ -436,7 +436,7 @@
                 <div class="badge-row">
                     <span class="badge badge-blue">Mốc Lần 1 (30/11/2026)</span>
                     <span class="badge badge-indigo">Java Card 2.2.2 / 3.0.5</span>
-                    <span class="badge badge-emerald">64/64 Bridge Tests PASS</span>
+                    <span class="badge badge-emerald">68/68 Bridge Tests PASS</span>
                     <span class="badge badge-amber">29/29 Android Unit Tests PASS</span>
                 </div>
                 <h1>Tài liệu kỹ thuật Lần 1: Luồng hoạt động, Logic, Bảo mật và Kiểm thử</h1>
@@ -457,7 +457,7 @@
         <a class="nav-link" href="#req-3">3. Mã PIN &amp; Giới hạn sai</a>
         <a class="nav-link" href="#req-4">4. Lưu thông tin lên thẻ</a>
         <a class="nav-link" href="#security-matrix">5. Cơ chế bảo mật</a>
-        <a class="nav-link" href="#demo-suite">6. Script &amp; Demo</a>
+        <a class="nav-link" href="#demo-suite">6. Cách test &amp; Demo</a>
     </div>
 </nav>
 
@@ -488,7 +488,7 @@
                             <td>1. Lên được giao diện cho phần mềm trên máy tính</td>
                             <td><code>BridgeServer.java</code>, <code>DatabaseManager.java</code></td>
                             <td>Web Console 6 tab phân quyền qua Bearer token 8 giờ, bảng Giám sát APDU theo dõi gói lệnh từ điện thoại, định tuyến PC/SC và thẻ ảo theo cơ chế fail-closed.</td>
-                            <td><span class="pill pill-pass">PASS (64/64 Bridge tests)</span></td>
+                            <td><span class="pill pill-pass">PASS (68/68 Bridge tests)</span></td>
                         </tr>
                         <tr>
                             <td>2. Lên được ý tưởng chung cho bài toán, mô tả rõ ràng, chi tiết các chức năng</td>
@@ -500,13 +500,13 @@
                             <td>3. Tạo mã PIN, thay đổi, kiểm tra mã PIN, có cơ chế giới hạn số lần nhập sai</td>
                             <td><code>PinCryptoManager.java</code>, <code>WalletPinCrypto.java</code>, <code>LoginPinActivity.java</code>, <code>PinSessionManager.java</code></td>
                             <td><code>OwnerPIN(3, 6)</code> giới hạn 3 lần sai (<code>63C2</code>, <code>63C1</code>, <code>6983</code>), PIN đúng 6 số, đổi PIN tái mã hóa nguyên tử trong transaction, PUK 8 byte giới hạn 5 lần, Auto-Wipe sau 3 lần sai trên Android.</td>
-                            <td><span class="pill pill-pass">PASS (01, 02, 08 trên JCIDE &amp; BridgeTest)</span></td>
+                            <td><span class="pill pill-pass">PASS (01 đến 05 trên simulator JCIDE, 68/68 Bridge tests)</span></td>
                         </tr>
                         <tr>
                             <td>4. Triển khai lưu thông tin lên thẻ</td>
                             <td><code>StudentProfileStore.java</code>, <code>PinCryptoManager.java</code>, <code>ImageOptimizer.java</code></td>
                             <td>Hồ sơ 1 đến 240B mã hóa AES-128 CBC (PKCS#7), ảnh WebP 150x150px tối đa 8192B mã hóa AES-128 CTR qua khóa bọc <code>wrappedAvatarKey</code> (16B) gắn với muối <code>pinSalt</code> riêng từng thẻ.</td>
-                            <td><span class="pill pill-pass">PASS (CAP 2.2.2 0 lỗi, BridgeTest)</span></td>
+                            <td><span class="pill pill-pass">PASS (01 đến 05 trên simulator JCIDE, 68/68 Bridge tests)</span></td>
                         </tr>
                     </tbody>
                 </table>
@@ -583,7 +583,7 @@
                 <li>Cán bộ mở trình duyệt tới <code>http://localhost:8080</code>, giao diện hiển thị cửa sổ đăng nhập bắt buộc qua <code>POST /api/auth/admin-login</code>.</li>
                 <li>Máy chủ kiểm tra tên đăng nhập và mật khẩu băm muối <code>SHA-256</code> trong bảng <code>admin_accounts</code>, trả về Bearer token cùng vai trò (<code>role</code>) để hàm <code>getAllowedTabs(role)</code> ẩn hoặc hiện đúng các tab được phép thao tác.</li>
                 <li>Trên tab Đầu đọc, cán bộ nạp file script <code>.scr</code> (<code>POST /api/load-scr</code>) hoặc đọc thẻ vật lý qua đầu đọc PC/SC gắn với JCIDE Simulator.</li>
-                <li>Mọi lệnh APDU đi qua <code>POST /api/apdu</code> từ cả Web Console lẫn điện thoại Android được ghi lại kèm timestamp, nhãn nguồn (<code>PHONE</code>, <code>PC_INSPECT</code> hoặc mặc định <code>BRIDGE</code>), mã lệnh Hex thô, phản hồi và mã trạng thái SW vào bộ đệm vòng 200 mục để hiển thị trực tiếp trên tab Giám sát APDU.</li>
+                <li>Lệnh APDU của điện thoại (<code>POST /api/apdu</code>) và của tab Thẻ trên đầu đọc, các nút đọc chip trên Web Console được ghi lại kèm timestamp, nhãn nguồn (<code>PHONE</code> hoặc <code>PC_INSPECT</code>), mã lệnh Hex thô, phản hồi và mã trạng thái SW vào bộ đệm vòng 200 mục để hiển thị trực tiếp trên tab Giám sát APDU.</li>
             </ol>
 
             <h3 class="sub-title">1.2 Cách thực hiện</h3>
@@ -652,7 +652,7 @@
                 <div class="panel-box">
                     <h4>Bảo toàn cấu hình SQLite và khớp đúng đường dẫn URI</h4>
                     <p>
-                        Khi gắn thẻ hoặc đồng bộ từ file <code>.scr</code>, <code>DatabaseManager.syncMountedCard()</code> dùng <code>upsertCardAtomic()</code> nhưng chỉ ghi nhận thông tin thẻ mới nếu chưa tồn tại, đồng thời giữ nguyên <code>default_pin</code>, <code>lab_access_granted</code>, <code>training_score</code>, <code>attendance_count</code>, trạng thái khóa hoặc thu hồi đang có trong SQLite. Ở tầng HTTP, mọi handler của <code>HttpServer</code> kiểm tra khớp chính xác chuỗi URI (ví dụ <code>"/api/cards".equals(path)</code>) để các đường dẫn sai không bị xử lý nhầm theo quy tắc khớp tiền tố.
+                        Khi gắn thẻ hoặc đồng bộ từ file <code>.scr</code>, <code>DatabaseManager.syncMountedCard()</code> dùng <code>upsertCardAtomic()</code> nhưng chỉ ghi nhận thông tin thẻ mới nếu chưa tồn tại, đồng thời giữ nguyên <code>default_pin</code>, <code>training_score</code>, <code>attendance_count</code>, trạng thái khóa hoặc thu hồi đang có trong SQLite. Ở tầng HTTP, mọi handler của <code>HttpServer</code> kiểm tra khớp chính xác chuỗi URI (ví dụ <code>"/api/cards".equals(path)</code>) để các đường dẫn sai không bị xử lý nhầm theo quy tắc khớp tiền tố.
                     </p>
                 </div>
             </div>
@@ -695,9 +695,9 @@
                         </tr>
                         <tr>
                             <td><code>TC-UI-03</code></td>
-                            <td>Trong <code>BridgeRegressionTest</code>, tạo thẻ có PIN phát hành <code>654321</code>, tắt quyền Lab (<code>0</code>) hoặc đặt thẻ hết hạn (<code>EXPIRED</code>), rồi gắn lại thẻ lên đầu đọc.</td>
+                            <td>Trong <code>BridgeRegressionTest</code>, tạo thẻ có PIN phát hành <code>654321</code> hoặc đặt thẻ hết hạn (<code>EXPIRED</code>), rồi gắn lại thẻ lên đầu đọc.</td>
                             <td><code>DatabaseManager.syncMountedCard()</code> và <code>upsertCardAtomic()</code> bảo toàn dữ liệu nghiệp vụ.</td>
-                            <td>PIN vẫn là <code>654321</code>, quyền Lab giữ <code>0</code>, trạng thái <code>EXPIRED</code> hoặc <code>PIN_LOCKED</code> không bị đặt lại về <code>ACTIVE</code>.</td>
+                            <td>PIN vẫn là <code>654321</code>, điểm rèn luyện và số buổi điểm danh giữ nguyên, trạng thái <code>EXPIRED</code> hoặc <code>PIN_LOCKED</code> không bị đặt lại về <code>ACTIVE</code>.</td>
                         </tr>
                         <tr>
                             <td><code>TC-UI-04</code></td>
@@ -745,7 +745,7 @@
 
             <h3 class="sub-title">2.1 Ý tưởng chung và luồng hoạt động tổng thể</h3>
             <p>
-                Bài toán đặt mục tiêu hợp nhất thẻ sinh viên truyền thống thành một thẻ thông minh Java Card duy nhất đảm nhiệm đồng thời hai nhóm nghiệp vụ: định danh học vụ (hồ sơ cá nhân, ảnh chân dung, điểm danh lớp học, mượn trả thư viện, kiểm soát vào phòng Lab) và ví điện tử nội bộ (nạp tiền tại quầy, thanh toán dịch vụ). Dữ liệu nhạy cảm như họ tên, ảnh chân dung, khóa riêng tư RSA-1024 và bộ đếm xác thực PIN đều lưu trực tiếp bên trong EEPROM của chip chứ không tin cậy hoàn toàn vào bộ nhớ điện thoại.
+                Bài toán đặt mục tiêu hợp nhất thẻ sinh viên truyền thống thành một thẻ thông minh Java Card duy nhất đảm nhiệm đồng thời hai nhóm nghiệp vụ: định danh học vụ (hồ sơ cá nhân, ảnh chân dung, điểm danh lớp học, mượn trả thư viện) và ví điện tử nội bộ (nạp tiền tại quầy, thanh toán dịch vụ). Dữ liệu nhạy cảm như họ tên, ảnh chân dung, khóa riêng tư RSA-1024 và bộ đếm xác thực PIN đều lưu trực tiếp bên trong EEPROM của chip chứ không tin cậy hoàn toàn vào bộ nhớ điện thoại.
             </p>
             <div class="diagram-wrap">
                 <svg viewBox="0 0 980 235" width="960" height="230" role="img" aria-label="Biểu đồ tuần tự phiên làm việc chuẩn">
@@ -829,10 +829,10 @@
                             <td>Giảng viên mở phiên theo môn học có mã QR chứa thời hạn; sinh viên quét mã, chip ký biên lai 10 byte bằng <code>0x31</code>, server xác minh chữ ký RSA rồi cộng số buổi.</td>
                         </tr>
                         <tr>
-                            <td>Thư viện và kiểm soát cửa Lab</td>
+                            <td>Thư viện và nhật ký thẻ</td>
                             <td>Thủ thư và Sinh viên</td>
                             <td>PC tab Quầy Thư viện và Android tab Thư viện</td>
-                            <td>Quản lý tối đa 5 slot sách đang mượn trên chip (<code>0x31</code>/<code>0x32</code>), ký biên lai 6 byte bằng RSA-1024, đồng thời kiểm tra cờ quyền vào phòng Lab và ghi vòng tròn 10 nhật ký (<code>0x33</code>).</td>
+                            <td>Quản lý tối đa 5 slot sách đang mượn trên chip (<code>0x31</code>/<code>0x32</code>), ký biên lai 6 byte bằng RSA-1024 và ghi vòng tròn 10 nhật ký (<code>0x33</code>).</td>
                         </tr>
                         <tr>
                             <td>Ví điện tử nội bộ và Giám sát APDU</td>
@@ -1023,10 +1023,10 @@
                         <tr>
                             <td><code>0x30..0x33</code></td>
                             <td>Campus</td>
-                            <td>Học vụ, Sách, Lab, Log</td>
+                            <td>Học vụ, Sách, Log</td>
                             <td>Theo thao tác</td>
                             <td>Đã xác thực PIN</td>
-                            <td><code>0x30</code> đọc trạng thái, <code>0x31</code> điểm danh/mượn sách, <code>0x32</code> trả sách/vào Lab, <code>0x33</code> đọc 10 nhật ký.</td>
+                            <td><code>0x30</code> đọc trạng thái, <code>0x31</code> điểm danh/mượn sách, <code>0x32</code> trả sách (P1 khác <code>01</code> trả <code>6A86</code>), <code>0x33</code> đọc 10 nhật ký.</td>
                         </tr>
                         <tr>
                             <td><code>0x40..0x42</code></td>
@@ -1066,10 +1066,13 @@
                         <tr>
                             <td><code>TC-ARCH-01</code></td>
                             <td>Cách ly phiên PIN giữa <code>SmartCampusApplet</code> và <code>BankWalletApplet</code> khi chuyển <code>SELECT</code>.</td>
-                            <td><div class="apdu-box"><button class="copy-btn" onclick="copyBox(this)">Copy</button>00 A4 04 00 0A A0 00 00 00 62 03 01 0C 07 01 00;
+                            <td><div class="apdu-box"><button class="copy-btn" onclick="copyBox(this)">Copy</button>00 A4 04 00 0A A0 00 00 00 62 03 01 0C 06 01 00;
+80 10 00 00 06 31 32 33 34 35 36;
+80 30 00 00 00;
+00 A4 04 00 0A A0 00 00 00 62 03 01 0C 07 01 00;
 00 A4 04 00 0A A0 00 00 00 62 03 01 0C 06 01 00;
-80 21 00 00 00;</div></td>
-                            <td>Hàm <code>deselect()</code> xóa cờ xác thực; lệnh đọc <code>80 21 00</code> sau khi chọn lại Campus trả <span class="pill pill-err">6982</span> đến khi xác thực PIN lại.</td>
+80 30 00 00 00;</div></td>
+                            <td>Lệnh <code>80 30</code> đầu tiên trả dữ liệu và <span class="pill pill-sw">9000</span>. Hàm <code>deselect()</code> xóa cờ xác thực nên <code>80 30</code> sau khi chọn lại Campus trả <span class="pill pill-err">6982</span> đến khi xác thực PIN lại.</td>
                         </tr>
                         <tr>
                             <td><code>TC-ARCH-02</code></td>
@@ -1185,9 +1188,9 @@
                 <ul class="plain">
                     <li>Giới hạn số lần thử đa tầng: 3 lần sai trên chip khóa cứng bằng <code>6983</code>; 5 lần sai PUK khóa vĩnh viễn PUK bằng <code>6984</code> (<code>SW_PUK_BLOCKED</code>); 3 lần sai liên tiếp khi mở khóa offline trên Android kích hoạt cơ chế Auto-Wipe xóa toàn bộ phiên và cache mã hóa trong <code>PinSessionManager.verifyLocalSessionPin()</code>.</li>
                     <li>So sánh hằng số thời gian (constant-time): lớp Android đối chiếu mã băm PBKDF2 qua <code>CryptoManager.constantTimeEquals()</code> nhằm tránh rò rỉ thông tin độ dài khớp qua thời gian so sánh.</li>
-                    <li>Xóa trắng bộ đệm nhạy cảm trên chip: khối <code>finally</code> của mọi hàm xử lý PIN, PUK và dữ liệu gọi <code>clearApduData(buffer)</code> để điền <code>0x00</code> toàn bộ vùng dữ liệu APDU, đồng thời xóa sạch <code>keyHashBuffer</code>, <code>avatarKeyScratch</code> và <code>transientBuffer</code> trên RAM.</li>
+                    <li>Xóa trắng bộ đệm nhạy cảm trên chip: trên <code>SmartCampusApplet</code>, khối <code>finally</code> của các hàm xử lý PIN, PUK, hồ sơ và ghi ảnh gọi <code>clearApduData(buffer)</code> để điền <code>0x00</code> toàn bộ vùng dữ liệu APDU, đồng thời xóa sạch <code>keyHashBuffer</code>, <code>avatarKeyScratch</code> và <code>transientBuffer</code> trên RAM.</li>
                     <li>Khóa AES tạm trong RAM luôn đồng bộ transaction: <code>aesKey</code> khai báo dạng <code>TYPE_AES_TRANSIENT_DESELECT</code> và được nạp lại từ <code>pinHash</code> trước mỗi phép mã hóa hoặc giải mã, đảm bảo nếu transaction đổi PIN rollback thì khóa RAM không bao giờ lệch với <code>pinHash</code> trong EEPROM.</li>
-                    <li>Tách biệt PIN học vụ và PIN ví: <code>SmartCampusApplet</code> và <code>BankWalletApplet</code> dùng hai đối tượng <code>OwnerPIN</code> riêng biệt. Biết PIN mở cửa phòng Lab hay điểm danh không mở được quyền thanh toán trên ví nếu sinh viên đặt hai PIN khác nhau.</li>
+                    <li>Tách biệt PIN học vụ và PIN ví: <code>SmartCampusApplet</code> và <code>BankWalletApplet</code> dùng hai đối tượng <code>OwnerPIN</code> riêng biệt. Biết PIN mượn sách hay điểm danh không mở được quyền thanh toán trên ví nếu sinh viên đặt hai PIN khác nhau.</li>
                 </ul>
             </div>
 
@@ -1261,6 +1264,52 @@
                             <td><div class="apdu-box"><button class="copy-btn" onclick="copyBox(this)">Copy</button>80 11 00 00 0E 06 30 31 32 33 34 35 06 36 35 34 33 32 31;
 80 21 00 00 00;</div></td>
                             <td>Đổi PIN <span class="pill pill-sw">9000</span>; đọc <code>80 21 00</code> giải mã thành công dữ liệu hồ sơ cũ với PIN mới.</td>
+                        </tr>
+                    </tbody>
+                </table>
+            </div>
+
+            <h3 class="sub-title">3.6 PIN ví: mỗi lần nạp hoặc thanh toán cần nhập PIN riêng</h3>
+            <p>
+                <code>BankWalletApplet</code> có PIN, bộ đếm sai và PUK riêng: PIN đúng 6 số, sai 3 lần thì khóa. Ví thêm một quy tắc: một lần nhập PIN đúng chỉ cho phép một giao dịch. Cờ <code>transactionAuthorized</code> nằm trong RAM của chip, nên app hoặc máy tính không thể bỏ qua bước nhập PIN.
+            </p>
+            <ol class="steps">
+                <li>Người dùng chọn số tiền và nhập PIN ví. Phần mềm gửi <code>SELECT</code> ví, rồi <code>80 10</code> kèm PIN. Đúng PIN thì chip bật <code>transactionAuthorized</code>.</li>
+                <li>Phần mềm gửi <code>80 41</code> (thanh toán) hoặc <code>80 40</code> (nạp) với 4 byte số tiền và 4 byte thời gian. Chip kiểm tra PIN, cờ, số tiền lớn hơn 0, số dư đủ và trần 50.000.000 VND.</li>
+                <li>Nếu số tiền bị từ chối (<code>6985</code> không đủ tiền, <code>6A84</code> vượt trần, <code>6984</code> bằng 0 hoặc âm), số dư không đổi và lần nhập PIN vẫn còn dùng được.</li>
+                <li>Nếu hợp lệ, chip tắt cờ, cập nhật số dư và nhật ký trong một transaction, rồi ký biên lai 13 byte <code>INS || số tiền || số dư mới || thời gian</code> bằng RSA-1024.</li>
+                <li>Máy chủ kiểm tra chữ ký bằng khóa công khai của ví trước khi lưu giao dịch.</li>
+            </ol>
+            <div class="table-wrap">
+                <table>
+                    <thead>
+                        <tr>
+                            <th>Mã ca</th>
+                            <th>Mục tiêu kiểm tra</th>
+                            <th>Chuỗi APDU Hex</th>
+                            <th>Phản hồi mong đợi</th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        <tr>
+                            <td><code>TC-WAL-01</code></td>
+                            <td>Thẻ mới, số dư ban đầu 500.000. Thanh toán khi chưa nhập PIN, vượt số dư, hợp lệ, rồi thanh toán tiếp mà không nhập lại PIN.</td>
+                            <td><div class="apdu-box"><button class="copy-btn" onclick="copyBox(this)">Copy</button>00 A4 04 00 0A A0 00 00 00 62 03 01 0C 07 01 00;
+80 41 00 00 08 00 00 01 90 67 21 00 10;
+80 10 00 00 06 31 32 33 34 35 36;
+80 41 00 00 08 00 07 A1 21 67 21 00 11;
+80 41 00 00 08 00 00 01 90 67 21 00 12;
+80 41 00 00 08 00 00 01 90 67 21 00 13;
+80 42 00 00 04;</div></td>
+                            <td>Lần lượt: <span class="pill pill-sw">9000</span>; <span class="pill pill-err">6982</span> chưa có PIN; <span class="pill pill-sw">9000</span>; <span class="pill pill-err">6985</span> không đủ tiền; chữ ký 128 byte và <span class="pill pill-sw">9000</span>; <span class="pill pill-err">6982</span> phải nhập lại PIN; số dư <code>00 07 9F 90</code> (499.600).</td>
+                        </tr>
+                        <tr>
+                            <td><code>TC-WAL-02</code></td>
+                            <td>Nạp tiền ngay sau <code>TC-WAL-01</code>, nhập lại PIN trước khi nạp.</td>
+                            <td><div class="apdu-box"><button class="copy-btn" onclick="copyBox(this)">Copy</button>80 10 00 00 06 31 32 33 34 35 36;
+80 40 00 00 08 00 00 01 90 67 21 00 14;
+80 42 00 00 04;</div></td>
+                            <td><span class="pill pill-sw">9000</span>; chữ ký 128 byte và <span class="pill pill-sw">9000</span>; số dư trở lại <code>00 07 A1 20</code> (500.000).</td>
                         </tr>
                     </tbody>
                 </table>
@@ -1356,7 +1405,7 @@
                     <li>Kháng tấn công từ điển qua muối riêng <code>pinSalt</code>: dù hai thẻ cùng dùng PIN mặc định <code>123456</code> và ghi cùng chuỗi dữ liệu rõ, khóa AES 128-bit <code>pinHash[0..15]</code> được dẫn xuất từ <code>SHA-1(pinSalt || PIN)</code> với 16 byte muối ngẫu nhiên khác nhau nên bản mã xuất ra hoàn toàn khác biệt.</li>
                     <li>Cơ chế bọc khóa 2 tầng cho ảnh (Key-Wrapping): khóa mã hóa ảnh thực sự là một khóa ngẫu nhiên 16 byte được bọc bằng <code>pinHash</code> để lưu vào <code>wrappedAvatarKey</code>. Nhờ khối đếm CTR cấu trúc <code>"AVAT" || 0x00..00 (10B) || blockIdx (2B)</code>, thẻ vừa giải mã ngẫu nhiên được từng chunk tại bất kỳ offset nào, vừa chỉ cần bọc lại đúng 16 byte <code>wrappedAvatarKey</code> khi đổi PIN thay vì phải ghi lại toàn bộ 8192 byte ảnh vào transaction buffer giới hạn của Java Card.</li>
                     <li>Kiểm soát truy cập nghiêm ngặt: đọc hồ sơ rõ (<code>0x21 P1=00</code>) và tải ảnh (<code>0x23</code>) bắt buộc đã xác thực PIN (<code>6982</code> nếu chưa nhập PIN); ghi hồ sơ (<code>0x20</code>) và ghi ảnh (<code>0x22</code>) chỉ mở khi đã xác thực PIN hoặc có phiên Admin PUK hợp lệ trên RAM.</li>
-                    <li>Chống rách dữ liệu khi rút thẻ đột ngột (Card Tearing): phép mã hóa thực hiện trên RAM <code>transientBuffer</code> trước, việc cập nhật mảng EEPROM và biến độ dài nằm gọn trong một transaction nguyên tử của Java Card.</li>
+                    <li>Chống rách dữ liệu khi rút thẻ đột ngột (Card Tearing): phép mã hóa thực hiện trên RAM <code>transientBuffer</code> trước, việc cập nhật mảng EEPROM và biến độ dài nằm gọn trong một transaction nguyên tử của Java Card. Cơ chế này áp dụng cho hồ sơ. Ảnh được ghi từng mảnh không qua transaction, nên nếu rút thẻ khi đang ghi ảnh thì phải ghi lại ảnh từ đầu.</li>
                 </ul>
             </div>
 
@@ -1462,7 +1511,7 @@
                         <tr data-group="card">
                             <td>Java Card</td>
                             <td>Dò vét mã PIN và PUK</td>
-                            <td><code>OwnerPIN</code> giới hạn 3 lần thử; bộ đếm PUK giới hạn 5 lần thử; lỗi độ dài trả <code>6700</code> không trừ lượt.</td>
+                            <td><code>OwnerPIN</code> giới hạn 3 lần thử; bộ đếm PUK giới hạn 5 lần thử. PIN sai độ dài trả <code>6700</code> và không trừ lượt; PUK sai độ dài tính là một lần sai.</td>
                             <td><code>PinCryptoManager.java</code>, <code>WalletPinCrypto.java</code></td>
                             <td><code>63C2</code>, <code>63C1</code>, <code>6983</code>, <code>6984</code></td>
                         </tr>
@@ -1476,7 +1525,7 @@
                         <tr data-group="card">
                             <td>Java Card</td>
                             <td>Đọc lén RAM hoặc sót PIN trong APDU buffer</td>
-                            <td>Khóa <code>aesKey</code> và buffer tạm dùng <code>CLEAR_ON_DESELECT</code>; hàm <code>clearApduData()</code> và <code>finally</code> điền <code>0x00</code> toàn bộ sau khi chạy lệnh.</td>
+                            <td>Khóa <code>aesKey</code> và buffer tạm dùng <code>CLEAR_ON_DESELECT</code>; hàm <code>clearApduData()</code> và <code>finally</code> điền <code>0x00</code> vào vùng dữ liệu APDU sau lệnh PIN, PUK và hồ sơ trên Campus.</td>
                             <td><code>PinCryptoManager.java</code>, <code>StudentProfileStore.java</code></td>
                             <td>Kiểm tra mã nguồn + <code>BridgeRegressionTest</code></td>
                         </tr>
@@ -1525,6 +1574,152 @@
                     </tbody>
                 </table>
             </div>
+
+            <h3 class="sub-title">5.1 Quyền của từng lệnh theo trạng thái thẻ</h3>
+            <p>
+                Chip tự kiểm tra quyền trước khi chạy lệnh. Bảng dưới áp dụng cho lệnh đúng định dạng. Phiên Admin là phiên mở bằng PUK qua <code>80 12 02</code> trên Campus khi chưa nhập PIN.
+            </p>
+            <div class="table-wrap">
+                <table>
+                    <thead>
+                        <tr>
+                            <th>Lệnh</th>
+                            <th>Chưa nhập PIN</th>
+                            <th>Đã nhập đúng PIN</th>
+                            <th>Phiên Admin</th>
+                            <th>Khóa do sai PIN 3 lần</th>
+                            <th>Quản trị khóa thẻ</th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        <tr>
+                            <td><code>80 10</code> kiểm tra PIN</td>
+                            <td>9000 hoặc 63Cx</td>
+                            <td>9000 hoặc 63Cx</td>
+                            <td>9000 hoặc 63Cx</td>
+                            <td>6983</td>
+                            <td>6983</td>
+                        </tr>
+                        <tr>
+                            <td>Campus: <code>80 21 00</code> đọc hồ sơ rõ, <code>80 23</code> đọc ảnh, <code>80 11</code> đổi PIN, <code>80 15</code> giải mã RSA, <code>80 30</code> đến <code>80 33</code></td>
+                            <td>6982</td>
+                            <td>Được phép</td>
+                            <td>6982</td>
+                            <td>6982</td>
+                            <td>6982</td>
+                        </tr>
+                        <tr>
+                            <td>Campus: <code>80 20</code> ghi hồ sơ, <code>80 22</code> ghi ảnh, <code>80 13 00</code> tạo khóa RSA mới</td>
+                            <td>6982</td>
+                            <td>Được phép</td>
+                            <td>Được phép</td>
+                            <td>6982, trừ khi mở phiên Admin</td>
+                            <td>6982</td>
+                        </tr>
+                        <tr>
+                            <td>Campus: <code>80 14</code> ký đúng 16 byte, <code>80 13 01</code> và <code>80 13 02</code> đọc khóa công khai, <code>80 21 01</code> đọc bản mã</td>
+                            <td>Được phép</td>
+                            <td>Được phép</td>
+                            <td>Được phép</td>
+                            <td>Được phép</td>
+                            <td>Được phép</td>
+                        </tr>
+                        <tr>
+                            <td><code>80 12 00</code> mở khóa, <code>80 12 01</code> khóa thẻ</td>
+                            <td>Cần PUK đúng</td>
+                            <td>Cần PUK đúng</td>
+                            <td>Cần PUK đúng</td>
+                            <td>Cần PUK đúng</td>
+                            <td>Cần PUK đúng</td>
+                        </tr>
+                        <tr>
+                            <td>Ví: <code>80 42</code> số dư, <code>80 33</code> nhật ký, <code>80 11</code> đổi PIN, <code>80 13 00</code> tạo khóa</td>
+                            <td>6982</td>
+                            <td>Được phép</td>
+                            <td>Không có</td>
+                            <td>6982</td>
+                            <td>6982</td>
+                        </tr>
+                        <tr>
+                            <td>Ví: <code>80 40</code> nạp, <code>80 41</code> thanh toán</td>
+                            <td>6982</td>
+                            <td>Một giao dịch cho mỗi lần nhập PIN</td>
+                            <td>Không có</td>
+                            <td>6982</td>
+                            <td>6982</td>
+                        </tr>
+                    </tbody>
+                </table>
+            </div>
+            <p>
+                Các lệnh không cần PIN chỉ trả khóa công khai, bản mã hoặc chữ ký trên chuỗi 16 byte. Nếu thẻ chưa có hồ sơ, <code>80 21 01</code> trả <code>6A83</code>.
+            </p>
+
+            <h3 class="sub-title">5.2 Khóa và dữ liệu bí mật: tạo từ đâu, nằm ở đâu</h3>
+            <div class="table-wrap">
+                <table>
+                    <thead>
+                        <tr>
+                            <th>Thành phần</th>
+                            <th>Cách tạo</th>
+                            <th>Nơi lưu</th>
+                            <th>Dùng để làm gì</th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        <tr>
+                            <td>PIN (6 số)</td>
+                            <td>Mặc định <code>123456</code> khi cài applet, sinh viên đổi sau</td>
+                            <td>Trong <code>OwnerPIN</code>, không có lệnh đọc ra</td>
+                            <td>Mở phiên và là nguồn tạo khóa AES</td>
+                        </tr>
+                        <tr>
+                            <td><code>pinSalt</code> (16 byte)</td>
+                            <td>Ngẫu nhiên trên chip khi cài applet</td>
+                            <td>EEPROM</td>
+                            <td>Làm cho hai thẻ cùng PIN có khóa khác nhau</td>
+                        </tr>
+                        <tr>
+                            <td>Khóa AES hồ sơ (128 bit)</td>
+                            <td>16 byte đầu của <code>SHA-1(pinSalt || PIN)</code></td>
+                            <td><code>pinHash</code> trong EEPROM, nạp vào khóa RAM trước mỗi lần dùng</td>
+                            <td>Mã hóa hồ sơ và bọc khóa ảnh</td>
+                        </tr>
+                        <tr>
+                            <td>Khóa AES ảnh (128 bit)</td>
+                            <td>Ngẫu nhiên trên chip</td>
+                            <td>EEPROM, ở dạng đã bọc <code>wrappedAvatarKey</code></td>
+                            <td>Mã hóa ảnh. Đổi PIN chỉ bọc lại 16 byte này</td>
+                        </tr>
+                        <tr>
+                            <td>Cặp khóa RSA-1024 Campus và Ví</td>
+                            <td>Sinh trên chip, mỗi applet một cặp</td>
+                            <td>Khóa bí mật ở trong chip, khóa công khai đăng ký vào SQLite</td>
+                            <td>Chứng minh thẻ thật, ký điểm danh, thư viện và giao dịch ví</td>
+                        </tr>
+                        <tr>
+                            <td>PUK (8 số)</td>
+                            <td>Mặc định <code>88888888</code></td>
+                            <td>EEPROM</td>
+                            <td>Mở khóa, khóa thẻ và mở phiên Admin</td>
+                        </tr>
+                    </tbody>
+                </table>
+            </div>
+
+            <h3 class="sub-title">5.3 Giới hạn hiện tại và hướng cải thiện</h3>
+            <div class="notice-box">
+                <ul class="plain">
+                    <li>PIN 6 số chỉ có 1.000.000 khả năng. Chip chặn dò bằng giới hạn 3 lần thử, nhưng nếu trích được EEPROM thì <code>pinHash</code> cho ra khóa AES ngay. Khi đó an toàn dữ liệu dựa vào khả năng chống trích xuất của chip.</li>
+                    <li>PIN mặc định và PUK giống nhau trên mọi thẻ. Khi triển khai thật cần PUK riêng cho từng thẻ và bắt đổi PIN ở lần dùng đầu.</li>
+                    <li>AES-CBC dùng IV bằng 0 và AES-CTR dùng bộ đếm cố định. Trên cùng thẻ và cùng PIN, hồ sơ giống nhau cho bản mã giống nhau, và ảnh mới dùng lại chuỗi khóa của ảnh cũ. Hướng cải thiện là IV ngẫu nhiên cho mỗi lần ghi và thêm MAC để phát hiện dữ liệu bị sửa.</li>
+                    <li>APDU giữa đầu đọc và thẻ chưa có Secure Messaging, máy chủ dùng HTTP. PIN đi qua kênh này ở dạng rõ, vì vậy nên demo qua USB (<code>adb reverse</code>) hoặc mạng riêng. Hướng cải thiện là HTTPS và kênh an toàn SCP02/SCP03.</li>
+                    <li><code>POST /api/apdu</code> không yêu cầu đăng nhập để app sinh viên dùng được đầu đọc. Ở đường này quyền truy cập dữ liệu do chip quyết định qua PIN và PUK.</li>
+                    <li>Tab Giám sát APDU hiện nguyên lệnh, gồm cả PIN và PUK dạng hex. Chỉ dùng thẻ demo khi trình diễn. Nhật ký này chỉ nằm trong RAM của máy chủ.</li>
+                    <li>RSA-1024 và SHA-1 được chọn theo khả năng của Java Card 2.2.2. Hệ thống thật nên dùng RSA-2048 hoặc ECC với SHA-256.</li>
+                    <li>Mật khẩu cán bộ băm SHA-256 có muối một vòng và chưa giới hạn số lần đăng nhập sai. Hướng cải thiện là PBKDF2 hoặc Argon2 và khóa tạm sau nhiều lần sai.</li>
+                </ul>
+            </div>
         </div>
     </section>
 
@@ -1532,7 +1727,7 @@
     <section id="demo-suite" class="section">
         <div class="card">
             <div class="section-head">
-                <h2>6. Danh mục script kiểm thử và trình tự demo Lần 1</h2>
+                <h2>6. Cách test, danh mục script và trình tự demo Lần 1</h2>
                 <span class="badge badge-emerald">Sẵn sàng bảo vệ Lần 1</span>
             </div>
 
@@ -1552,15 +1747,169 @@
                     <div class="apdu-box"><button class="copy-btn" onclick="copyBox(this)">Copy</button>bridge-server\run-tests.bat
 gradlew.bat --offline testDebugUnitTest assembleDebug</div>
                     <p>
-                        Bộ test <code>BridgeRegressionTest</code> đạt 64/64 ca PASS (bao gồm PIN đúng 6 số, màn hình Thẻ trên đầu đọc, xác thực RSA với thẻ sao chép và thẻ bị thu hồi, nhận diện thẻ theo khóa công khai, đầu đọc trống, đăng nhập thẻ ảo sau restart, giữ nguyên cấu hình thẻ khi gắn lại, biên <code>INS 0x11</code>/<code>0x13</code>/<code>0x14</code>/<code>0x23</code>, muối AES theo từng thẻ, bảo vệ replay ví, PIN ví cho từng giao dịch, Giám sát APDU và lọc sạch nhật ký kỹ thuật). Bộ build Android đạt 29/29 unit test PASS (<code>AdminPresentationTest</code> 9 ca, <code>ApduClientTransportTest</code> 13 ca, <code>CardPinTest</code> 2 ca, <code>StreamUtilsTest</code> 2 ca, <code>StudentCardRecordTest</code> 2 ca, <code>ExampleUnitTest</code> 1 ca) với APK biên dịch thành công ở <code>minSdk = 24</code>.
+                        Bộ test <code>BridgeRegressionTest</code> đạt 68/68 ca PASS (bao gồm PIN đúng 6 số, màn hình Thẻ trên đầu đọc, xác thực RSA với thẻ sao chép và thẻ bị thu hồi, nhận diện thẻ theo khóa công khai, đầu đọc trống, đăng nhập thẻ ảo sau restart, giữ nguyên cấu hình thẻ khi gắn lại, biên <code>INS 0x11</code>/<code>0x13</code>/<code>0x14</code>/<code>0x23</code>, muối AES theo từng thẻ, bảo vệ replay ví, PIN ví cho từng giao dịch, Giám sát APDU và lọc sạch nhật ký kỹ thuật). Bộ build Android đạt 29/29 unit test PASS (<code>AdminPresentationTest</code> 9 ca, <code>ApduClientTransportTest</code> 13 ca, <code>CardPinTest</code> 2 ca, <code>StreamUtilsTest</code> 2 ca, <code>StudentCardRecordTest</code> 2 ca, <code>ExampleUnitTest</code> 1 ca) với APK biên dịch thành công ở <code>minSdk = 24</code>.
                     </p>
                     <p>
-                        Hai package Java Card <code>smartstudent</code> và <code>bankwallet</code> biên dịch bằng <code>ecj.jar</code> chuẩn 1.7 và chuyển sang tệp CAP qua converter 2.2.2 (cờ <code>-i</code>) đạt 0 lỗi, 0 cảnh báo. Ngày 2026-12-04, các script <code>01</code> đến <code>05</code> và <code>08</code> đạt với hai CAP này trên simulator của JCIDE (T=1). Script <code>06</code>, <code>07</code> (ngắt nguồn thật giữa transaction) và thẻ vật lý chưa được kiểm chứng.
+                        Hai package Java Card <code>smartstudent</code> và <code>bankwallet</code> biên dịch bằng <code>ecj.jar</code> chuẩn 1.7 và chuyển sang tệp CAP qua converter 2.2.2 (cờ <code>-i</code>) đạt 0 lỗi, 0 cảnh báo. Ngày 2026-12-04, các script <code>01</code> đến <code>05</code> đạt trên simulator của JCIDE (T=1). Script <code>08</code> đạt 38/38 lệnh cùng ngày. Các lần chạy này dùng hai CAP hiện tại (ví hỏi PIN cho từng giao dịch, <code>INS 0x32</code> chỉ còn trả sách), gửi lệnh thẳng tới <code>jcvm_Default.exe</code>, chưa qua giao diện JCIDE. Script <code>06</code>, <code>07</code> (ngắt nguồn thật giữa transaction) và thẻ vật lý chưa được kiểm chứng.
                     </p>
                 </div>
             </div>
 
-            <h3 class="sub-title">Trình tự demo nhanh 5 phút cho buổi kiểm tra Lần 1</h3>
+            <h3 class="sub-title">6.1 Cách test từng bước</h3>
+            <h4>Bước A. Test tự động, không cần thẻ và điện thoại</h4>
+            <div class="apdu-box"><button class="copy-btn" onclick="copyBox(this)">Copy</button>bridge-server\run-tests.bat
+gradlew.bat --offline testDebugUnitTest</div>
+            <p>
+                Chạy từ thư mục gốc của dự án. Lệnh đầu đạt khi dòng cuối là <code>total=64 passed=64 failed=0</code>. Lệnh sau đạt khi có <code>BUILD SUCCESSFUL</code> và báo cáo <code>app/build/reports/tests/testDebugUnitTest/index.html</code> ghi 29 ca, 0 lỗi. Bộ test máy chủ dùng thẻ ảo và cơ sở dữ liệu tạm, không đụng dữ liệu demo.
+            </p>
+            <h4>Bước B. Test trên Web Console</h4>
+            <ol class="steps">
+                <li>Chạy <code>bridge-server\start-bridge-server.bat</code> và giữ cửa sổ mở.</li>
+                <li>Mở cửa sổ lệnh khác, gõ <code>curl.exe -i http://localhost:8080/api/cards</code>. Phải nhận HTTP <code>401</code> vì chưa đăng nhập.</li>
+                <li>Mở <code>http://localhost:8080</code>, đăng nhập <code>admin / admin123</code>, nạp file <code>the_1_vu_ngoc_hai.scr</code> ở tab Đầu đọc thẻ.</li>
+                <li>Sang tab Thẻ trên đầu đọc, bấm Kiểm tra thẻ. Trang hiện số lần thử PIN còn lại.</li>
+                <li>Nhập PIN <code>123456</code>, bấm Kiểm tra PIN và đọc hồ sơ. Sửa lớp, bấm Ghi hồ sơ lên thẻ rồi đọc lại: phải thấy lớp mới.</li>
+                <li>Đổi PIN sang <code>654321</code>. Nhập PIN cũ <code>123456</code>: báo sai, còn 2 lần. Nhập PIN mới: đọc được hồ sơ và bộ đếm trở lại 3.</li>
+                <li>Nhập sai PIN ba lần liên tiếp: còn 2, còn 1, rồi khóa. Nhập PIN đúng lúc này vẫn bị từ chối.</li>
+                <li>Nhập PUK <code>88888888</code>, bấm Mở khóa thẻ. PIN trở về <code>123456</code> và hồ sơ còn nguyên.</li>
+                <li>Bấm Xác thực thẻ: thẻ đã đăng ký hiện "Thẻ thật". Mở tab Giám sát APDU để xem lệnh và mã trả về của các bước trên, rồi bấm Bản mã AES thô để thấy hồ sơ lưu trên thẻ là bản mã.</li>
+            </ol>
+            <h4>Bước C. Test applet trên JCIDE</h4>
+            <ol class="steps">
+                <li>Build hai package <code>smartstudent</code> và <code>bankwallet</code>, nạp cả hai CAP lên simulator. Dùng instance mới cho mỗi script, trừ <code>05</code> chạy tiếp trên instance của <code>04</code>.</li>
+                <li>Mở Debug Shell, dán từng lệnh trong <code>javacard-applet/scripts/task1-acceptance/</code> theo thứ tự. Dòng <code>//</code> phía trên mỗi lệnh là kết quả mong đợi.</li>
+                <li>So dữ liệu và hai byte cuối của phản hồi với dòng <code>//</code>. Một ca chỉ đạt khi khớp cả hai.</li>
+                <li>Chạy <code>01</code> (PIN và hồ sơ rỗng), <code>02</code> (độ dài hồ sơ và PUK), <code>03</code> trên hai lần cài riêng (muối), <code>04</code> rồi <code>05</code> (giữ dữ liệu sau reset), <code>08</code> (nghiệp vụ và ví).</li>
+                <li>Thử thêm các chuỗi APDU ở mục 2.5, 3.5, 3.6 và 4.5. Nếu thẻ báo <code>6983</code>, mở khóa bằng <code>80 12 00 00 08 38 38 38 38 38 38 38 38</code> trước khi thử tiếp.</li>
+            </ol>
+            <h4>Bước D. Test trên điện thoại</h4>
+            <div class="apdu-box"><button class="copy-btn" onclick="copyBox(this)">Copy</button>gradlew.bat --offline assembleDebug
+adb install -r app\build\outputs\apk\debug\app-debug.apk
+adb reverse tcp:8080 tcp:8080</div>
+            <ol class="steps">
+                <li>Để máy chủ chạy và có thẻ trên đầu đọc (thẻ ảo ở bước B, hoặc thẻ nối qua PC/SC).</li>
+                <li>Mở app, đăng nhập chế độ Sinh viên. Nhập sai PIN một lần để thấy số lần còn lại, sau đó nhập đúng.</li>
+                <li>Kiểm tra hồ sơ và ảnh đúng với thẻ. Đổi PIN, thoát, đăng nhập lại bằng PIN mới.</li>
+                <li>Thanh toán hai lần liên tiếp ở màn hình ví. Cả hai lần app đều phải hỏi PIN ví.</li>
+                <li>Tắt máy chủ rồi thử thanh toán. App phải báo lỗi kết nối, không được báo giao dịch thành công.</li>
+            </ol>
+
+            <h3 class="sub-title">6.2 Ý nghĩa mã trạng thái khi test</h3>
+            <div class="table-wrap">
+                <table>
+                    <thead>
+                        <tr>
+                            <th>Mã SW</th>
+                            <th>Ý nghĩa</th>
+                            <th>Thường gặp khi</th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        <tr>
+                            <td><span class="pill pill-sw">9000</span></td>
+                            <td>Thành công</td>
+                            <td>Lệnh hợp lệ và đủ quyền</td>
+                        </tr>
+                        <tr>
+                            <td><span class="pill pill-err">63Cx</span></td>
+                            <td>Sai PIN hoặc PUK, còn x lần</td>
+                            <td>Nhập sai ở <code>80 10</code>, <code>80 11</code>, <code>80 12</code></td>
+                        </tr>
+                        <tr>
+                            <td><span class="pill pill-err">6983</span></td>
+                            <td>PIN bị khóa</td>
+                            <td>Sai PIN 3 lần hoặc quản trị khóa thẻ</td>
+                        </tr>
+                        <tr>
+                            <td><span class="pill pill-err">6984</span></td>
+                            <td>PUK bị khóa, hoặc dữ liệu không hợp lệ</td>
+                            <td>Sai PUK 5 lần; số tiền bằng 0 hoặc âm</td>
+                        </tr>
+                        <tr>
+                            <td><span class="pill pill-err">6982</span></td>
+                            <td>Chưa đủ quyền</td>
+                            <td>Chưa nhập PIN, đã chuyển applet, hoặc ví cần nhập lại PIN</td>
+                        </tr>
+                        <tr>
+                            <td><span class="pill pill-err">6985</span></td>
+                            <td>Điều kiện không cho phép</td>
+                            <td>Số dư không đủ, mượn trùng sách</td>
+                        </tr>
+                        <tr>
+                            <td><span class="pill pill-err">6700</span></td>
+                            <td>Sai độ dài dữ liệu</td>
+                            <td>PIN khác 6 số, hồ sơ trên 240 byte</td>
+                        </tr>
+                        <tr>
+                            <td><span class="pill pill-err">6A83</span></td>
+                            <td>Không tìm thấy dữ liệu</td>
+                            <td>Thẻ chưa có hồ sơ, trả sách chưa mượn</td>
+                        </tr>
+                        <tr>
+                            <td><span class="pill pill-err">6A84</span></td>
+                            <td>Vượt dung lượng hoặc trần</td>
+                            <td>Ví trên 50.000.000 VND</td>
+                        </tr>
+                        <tr>
+                            <td><span class="pill pill-err">6D00</span></td>
+                            <td>Applet không có lệnh này</td>
+                            <td>Gửi lệnh ví vào <code>SmartCampusApplet</code></td>
+                        </tr>
+                    </tbody>
+                </table>
+            </div>
+
+            <h3 class="sub-title">6.3 Trạng thái kiểm thử ngày 04/12/2026</h3>
+            <div class="table-wrap">
+                <table>
+                    <thead>
+                        <tr>
+                            <th>Hạng mục</th>
+                            <th>Kết quả</th>
+                            <th>Ghi chú</th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        <tr>
+                            <td><code>bridge-server\run-tests.bat</code></td>
+                            <td><span class="pill pill-pass">PASS</span></td>
+                            <td>68/68 ca</td>
+                        </tr>
+                        <tr>
+                            <td><code>gradlew.bat --offline testDebugUnitTest</code></td>
+                            <td><span class="pill pill-pass">PASS</span></td>
+                            <td>29/29 ca</td>
+                        </tr>
+                        <tr>
+                            <td>Script <code>01</code> đến <code>05</code> trên simulator JCIDE</td>
+                            <td><span class="pill pill-pass">PASS</span></td>
+                            <td>T=1, <code>jcvm_Default.exe</code>, hai CAP hiện tại</td>
+                        </tr>
+                        <tr>
+                            <td>Script <code>08</code> và <code>TC-WAL</code> với hai CAP mới</td>
+                            <td><span class="pill pill-pass">PASS</span></td>
+                            <td><code>08</code> 38/38 lệnh, <code>TC-WAL</code> 10/10 lệnh, trên <code>jcvm_Default.exe</code></td>
+                        </tr>
+                        <tr>
+                            <td>Script <code>06</code>, <code>07</code> (ngắt nguồn giữa transaction)</td>
+                            <td><span class="pill pill-warn">NOT RUN</span></td>
+                            <td>Cần công cụ ngắt được nguồn trước khi commit</td>
+                        </tr>
+                        <tr>
+                            <td>Điện thoại với hai CAP mới (bước D)</td>
+                            <td><span class="pill pill-warn">NOT RUN</span></td>
+                            <td>Cần nối thẻ trên JCIDE với đầu đọc ảo</td>
+                        </tr>
+                        <tr>
+                            <td>Thẻ vật lý</td>
+                            <td><span class="pill pill-warn">NOT RUN</span></td>
+                            <td>Chưa có kết quả</td>
+                        </tr>
+                    </tbody>
+                </table>
+            </div>
+
+            <h3 class="sub-title">6.4 Trình tự demo nhanh 5 phút cho buổi kiểm tra Lần 1</h3>
             <ol class="steps">
                 <li>Chạy <code>bridge-server\start-bridge-server.bat</code> và mở trình duyệt tới <code>http://localhost:8080</code>, đăng nhập tài khoản <code>admin / admin123</code> để trình bày giao diện 6 tab trên máy tính và cơ sở dữ liệu 10 bảng trong SQLite.</li>
                 <li>Mở tab Giám sát APDU trên màn hình máy tính lớn, đồng thời mở App Android trên điện thoại (đã bật <code>adb reverse tcp:8080 tcp:8080</code>) để người chấm theo dõi từng gói APDU Hex đi qua <code>/api/apdu</code> theo thời gian thực.</li>

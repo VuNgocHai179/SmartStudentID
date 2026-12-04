@@ -28,10 +28,10 @@ final class ApduConstants {
     static final byte INS_UPLOAD_AVATAR_CHUNK = (byte) 0x22;
     static final byte INS_DOWNLOAD_AVATAR_CHUNK = (byte) 0x23;
 
-    // Group 4: Academic, attendance, library & lab access
+    // Group 4: Academic, attendance & library
     static final byte INS_GET_ACADEMIC_LIBRARY_STATUS = (byte) 0x30;
     static final byte INS_BORROW_OR_ATTENDANCE = (byte) 0x31;
-    static final byte INS_RETURN_OR_LAB_ACCESS = (byte) 0x32;
+    static final byte INS_RETURN_BOOK = (byte) 0x32;
     static final byte INS_GET_ACTIVITY_LOG = (byte) 0x33;
 
     // P1 sub-commands
@@ -50,13 +50,11 @@ final class ApduConstants {
     static final byte P1_ACTION_BORROW_BOOK = (byte) 0x02;
 
     static final byte P1_ACTION_RETURN_BOOK = (byte) 0x01;
-    static final byte P1_ACTION_LAB_ACCESS = (byte) 0x02;
 
     // On-card circular log action types
     static final byte LOG_TYPE_ATTENDANCE = (byte) 0x01;
     static final byte LOG_TYPE_BORROW_BOOK = (byte) 0x02;
     static final byte LOG_TYPE_RETURN_BOOK = (byte) 0x03;
-    static final byte LOG_TYPE_LAB_ACCESS = (byte) 0x04;
 
     // PIN, PUK & cryptographic sizing
     static final byte PIN_TRY_LIMIT = (byte) 3;

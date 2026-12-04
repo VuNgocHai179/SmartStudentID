@@ -15,7 +15,6 @@ import android.view.ViewGroup;
 import android.widget.ArrayAdapter;
 import android.widget.AutoCompleteTextView;
 import android.widget.Button;
-import android.widget.CheckBox;
 import android.widget.EditText;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
@@ -1144,7 +1143,6 @@ public class AdminDashboardActivity extends BaseSecureActivity {
         AdminUi.addKeyValue(profile, "Ngày sinh", card.getDob());
         AdminUi.addKeyValue(profile, "Điểm rèn luyện", card.getTrainingScore() + "/100");
         AdminUi.addKeyValue(profile, "Điểm danh", card.getAttendanceCount() + " buổi");
-        AdminUi.addKeyValue(profile, "Phòng Lab", card.isLabAccessGranted() ? "Được phép vào" : "Không được vào");
         AdminUi.addKeyValue(profile, "Ngày cấp", AdminLabels.dateTime(card.getIssuedAt()));
         AdminUi.addKeyValue(profile, "Hết hạn", AdminLabels.dateTime(card.getExpiresAt()));
         AdminUi.addKeyValue(profile, "Lý do thu hồi", card.getRevokeReason());
@@ -1578,7 +1576,7 @@ public class AdminDashboardActivity extends BaseSecureActivity {
     }
 
     /**
-     * Edits the student identity fields, training score, lab access, and portrait,
+     * Edits the student identity fields, training score, and portrait,
      * writing them back to the selected card and Server SQLite.
      */
     private void showEditStudentInfoDialog(StudentCardRecord item) {
@@ -1622,12 +1620,6 @@ public class AdminDashboardActivity extends BaseSecureActivity {
         EditText etScore = AdminUi.addInput(form, "Điểm rèn luyện (0 - 100)",
                 String.valueOf(item.getTrainingScore()), INPUT_NUMBER);
 
-        CheckBox cbLabAccess = new CheckBox(this);
-        cbLabAccess.setText("Cho phép vào phòng Lab / khu thực hành");
-        cbLabAccess.setChecked(item.isLabAccessGranted());
-        AdminUi.styleChoice(cbLabAccess);
-        form.addView(cbLabAccess);
-
         EditText etAdminPuk = AdminUi.addInput(form, "Mã PUK quản trị", "", INPUT_PIN);
         AdminUi.setHelper(etAdminPuk, "8 chữ số, dùng để xác nhận việc ghi thẻ");
 
@@ -1669,11 +1661,10 @@ public class AdminDashboardActivity extends BaseSecureActivity {
                         showFieldError(etAdminPuk, "Nhập đúng mã PUK 8 chữ số!");
                         return;
                     }
-                    boolean labAccess = cbLabAccess.isChecked();
                     byte[] newAvatar = pendingEditAvatarWebp;
                     pendingEditAvatarWebp = null;
                     dialog.dismiss();
-                    saveStudentInfoToCard(item, fullName, dob, className, dept, score, labAccess, newAvatar, puk);
+                    saveStudentInfoToCard(item, fullName, dob, className, dept, score, newAvatar, puk);
                 }));
         dialog.show();
     }
@@ -1714,7 +1705,7 @@ public class AdminDashboardActivity extends BaseSecureActivity {
      */
     private void saveStudentInfoToCard(StudentCardRecord original, String fullName, String dob,
                                        String className, String dept, int trainingScore,
-                                       boolean labAccessGranted, byte[] newAvatarWebp, String puk) {
+                                       byte[] newAvatarWebp, String puk) {
         setCardActionStatus("Đang nạp thẻ " + original.getStudentId() + " và mở phiên PUK quản trị...", true);
         final String infoUtf8 = original.getStudentId() + "|" + fullName + "|" + dob
                 + "|" + className + "|" + dept;
@@ -1766,7 +1757,6 @@ public class AdminDashboardActivity extends BaseSecureActivity {
             updated.setWalletPublicKeyExponentHex(original.getWalletPublicKeyExponentHex());
             updated.setRawAesCiphertextHex(original.getRawAesCiphertextHex());
             updated.setWalletBalance(original.getWalletBalance());
-            updated.setLabAccessGranted(labAccessGranted);
             updated.setCardSerial(original.getCardSerial());
             updated.setCardStatus(original.getCardStatus());
             updated.setIssuedAt(original.getIssuedAt());

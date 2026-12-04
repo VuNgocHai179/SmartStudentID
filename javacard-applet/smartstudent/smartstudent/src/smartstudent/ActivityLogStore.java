@@ -5,7 +5,7 @@ import javacard.framework.Util;
 
 /**
  * Circular EEPROM buffer storing the 10 most recent on-card transactions
- * (attendance, library borrow/return, lab door access, and e-wallet events).
+ * (attendance, library borrow and return).
  */
 class ActivityLogStore {
 
