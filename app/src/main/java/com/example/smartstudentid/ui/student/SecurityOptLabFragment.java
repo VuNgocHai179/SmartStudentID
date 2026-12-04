@@ -479,9 +479,10 @@ public class SecurityOptLabFragment extends Fragment {
             ApduClient client = ApduClient.getInstance();
 
             // 1. Select BankWalletApplet (AID ...07 01) and verify independent Wallet PIN (INS 0x10)
-            client.selectWalletApplet();
-            if (client.isOfflineCardSession()) {
-                return WalletOpResult.failure("Không kết nối được với thẻ nên chưa có giao dịch nào. Vui lòng kiểm tra kết nối máy chủ.");
+            CardResponse selected = client.selectWalletApplet();
+            if (!selected.isSuccess()) {
+                return WalletOpResult.failure("Chưa có giao dịch nào. "
+                        + selected.failureMessage("Không đọc được ví trên thẻ."));
             }
             CardResponse pinResp = client.sendApdu(
                     ApduCommands.CLA_SMART_STUDENT,
@@ -498,7 +499,8 @@ public class SecurityOptLabFragment extends Fragment {
                 if (tries >= 0) {
                     return WalletOpResult.failure("Mã PIN Ví không đúng! Bạn còn " + tries + " lần thử.");
                 }
-                return WalletOpResult.failure("Xác thực mã PIN Ví thất bại.");
+                return WalletOpResult.failure("Chưa có giao dịch nào. "
+                        + pinResp.failureMessage("Xác thực mã PIN Ví thất bại."));
             }
             client.setTransientWalletPin(pin);
 
@@ -540,7 +542,7 @@ public class SecurityOptLabFragment extends Fragment {
                 return WalletOpResult.failure("Mất kết nối khi đang giao dịch, chưa biết kết quả. Hãy kiểm tra số dư trước khi thử lại.");
             }
             if (!opResp.isSuccess()) {
-                return WalletOpResult.failure("Giao dịch không thành công, vui lòng thử lại.");
+                return WalletOpResult.failure(opResp.failureMessage("Giao dịch không thành công, vui lòng thử lại."));
             }
 
             // 4. Query authoritative post-transaction balance via INS 0x42
@@ -674,6 +676,7 @@ public class SecurityOptLabFragment extends Fragment {
         tvWalletSyncBadge.setText("⏳ Đang cập nhật...");
         String campusSessionPin = new com.example.smartstudentid.security.PinSessionManager(requireContext())
                 .getTransientVerifiedPin();
+        final String[] cardError = new String[1];
         ApduThreadPool.getInstance().execute(() -> {
             ApduClient client = ApduClient.getInstance();
             String candidatePin = client.getTransientWalletPin();
@@ -684,7 +687,11 @@ public class SecurityOptLabFragment extends Fragment {
                 return null;
             }
 
-            client.selectWalletApplet();
+            CardResponse selected = client.selectWalletApplet();
+            if (!selected.isSuccess()) {
+                cardError[0] = selected.failureMessage("Không đọc được ví trên thẻ.");
+                return null;
+            }
             CardResponse pinResp = client.sendApdu(
                     ApduCommands.CLA_SMART_STUDENT,
                     ApduCommands.INS_VERIFY_PIN,
@@ -692,6 +699,10 @@ public class SecurityOptLabFragment extends Fragment {
                     (byte) 0x00,
                     candidatePin.getBytes(StandardCharsets.UTF_8)
             );
+            if (pinResp.connectionError() != null) {
+                cardError[0] = pinResp.connectionError();
+                return null;
+            }
             if (!pinResp.isSuccess()) {
                 client.setTransientWalletPin(null);
                 client.setAutoWalletPinSyncBlocked(true);
@@ -715,6 +726,7 @@ public class SecurityOptLabFragment extends Fragment {
                 }
                 return bal;
             }
+            cardError[0] = resp.failureMessage("Không đọc được số dư trên thẻ.");
             return null;
         }, (balance, mainBlockedMs, totalMs) -> {
             if (!isAdded()) return;
@@ -728,10 +740,17 @@ public class SecurityOptLabFragment extends Fragment {
                             "Đã cập nhật số dư mới nhất từ ví trên thẻ",
                             Toast.LENGTH_SHORT).show();
                 }
+            } else if (cardError[0] != null) {
+                tvWalletSyncBadge.setText("● Chưa đọc được thẻ");
+                if (showToast) {
+                    Toast.makeText(requireContext(),
+                            cardError[0] + " Đang hiển thị số dư lưu gần nhất.",
+                            Toast.LENGTH_LONG).show();
+                }
             } else {
                 tvWalletSyncBadge.setText(ApduClient.getInstance().isAutoWalletPinSyncBlocked()
                         ? "● Cần nhập PIN Ví riêng"
-                        : "● Chế độ ngoại tuyến");
+                        : "● Số dư lưu gần nhất");
                 if (showToast) {
                     Toast.makeText(requireContext(),
                             ApduClient.getInstance().isAutoWalletPinSyncBlocked()
@@ -789,7 +808,10 @@ public class SecurityOptLabFragment extends Fragment {
         setProcessingState(true, null);
         ApduThreadPool.getInstance().execute(() -> {
             ApduClient client = ApduClient.getInstance();
-            client.selectWalletApplet();
+            CardResponse selected = client.selectWalletApplet();
+            if (!selected.isSuccess()) {
+                return selected;
+            }
 
             CardResponse pinResp = client.sendApdu(
                     ApduCommands.CLA_SMART_STUDENT,
@@ -831,9 +853,12 @@ public class SecurityOptLabFragment extends Fragment {
                         "Ví đã bị khóa do nhập sai PIN quá số lần quy định!",
                         Toast.LENGTH_LONG).show();
             } else {
+                String msg = resp == null || resp.getRemainingPinTries() < 0
+                        ? "Đổi mã PIN Ví thất bại. Vui lòng thử lại."
+                        : "Mã PIN Ví hiện tại không chính xác! Còn " + resp.getRemainingPinTries() + " lần thử.";
                 Toast.makeText(requireContext(),
-                        "Mã PIN Ví hiện tại không chính xác!",
-                        Toast.LENGTH_SHORT).show();
+                        resp != null ? resp.failureMessage(msg) : msg,
+                        Toast.LENGTH_LONG).show();
             }
         });
     }

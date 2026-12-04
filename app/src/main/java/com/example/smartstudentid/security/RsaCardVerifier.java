@@ -27,124 +27,76 @@ public class RsaCardVerifier {
     }
 
     /**
-     * Executes a full 16-byte random Nonce Challenge-Response against the connected smart card:
-     * 1. Reads Modulus N (INS 0x13, P1=01) and Exponent E (INS 0x13, P1=02) from the card.
-     * 2. Generates a 16-byte random challenge nonce.
-     * 3. Requests the card to sign the nonce with its on-chip RSA-1024 Private Key (INS 0x14).
-     * 4. Verifies the returned signature using SHA1withRSA.
+     * Runs {@link #performChallengeResponse(String)} for whichever student's card is on the reader.
      */
     public VerificationResult performChallengeResponse() {
         return performChallengeResponse(null);
     }
 
     /**
-     * Executes RSA-1024 Challenge-Response authentication:
-     * 1. When BridgeServer is online, the Authentication Server generates a 16-byte random challenge
-     *    and verifies the chip signature against the card's registered K_pub in SQLite ID Database.
-     * 2. Only when BridgeServer is unreachable offline does it fall back to local on-device verification.
+     * Executes RSA-1024 Challenge-Response authentication: BridgeServer generates a 16-byte random challenge, the
+     * card signs it, and BridgeServer verifies the signature against the card's registered K_pub in SQLite.
+     * When the card or the server cannot be reached, nothing is verified and
+     * {@link VerificationResult#isServerVerified()} is false.
      */
     public VerificationResult performChallengeResponse(String explicitStudentId) {
-        apduClient.selectCampusApplet();
+        CardResponse selected = apduClient.selectCampusApplet();
+        if (!selected.isSuccess()) {
+            return notVerified(selected.failureMessage("Không đọc được thẻ. Vui lòng thử lại."),
+                    selected.connectionError() == null);
+        }
         String sid = (explicitStudentId != null && !explicitStudentId.trim().isEmpty())
                 ? explicitStudentId.trim()
                 : apduClient.fetchActiveReaderStudentId();
-        if (sid == null || sid.trim().isEmpty()) {
-            sid = apduClient.getActiveCardId();
+        if (sid.isEmpty()) {
+            return notVerified("Thẻ trên đầu đọc chưa được cấp cho sinh viên nào.", true);
         }
 
         ApduClient.HttpJsonResult chRes = apduClient.requestServerAuthChallenge(sid);
-        if (chRes.isOk()) {
-            try {
-                JsonObject obj = JsonParser.parseString(chRes.body).getAsJsonObject();
-                String challengeId = obj.has("challengeId") ? obj.get("challengeId").getAsString() : "";
-                String challengeHex = obj.has("challengeHex") ? obj.get("challengeHex").getAsString() : "";
-                String resolvedSid = obj.has("studentId") ? obj.get("studentId").getAsString() : sid;
-                byte[] challengeBytes = ApduCommands.hexToBytes(challengeHex);
-                if (challengeId.isEmpty() || challengeBytes.length == 0) {
-                    return new VerificationResult(false, "", "", "", "Máy chủ phản hồi không hợp lệ. Vui lòng thử lại.", true);
-                }
-
-                CardResponse sigResp = apduClient.sendApdu(
-                        ApduCommands.CLA_SMART_STUDENT,
-                        ApduCommands.INS_SIGN_CHALLENGE,
-                        (byte) 0x00,
-                        (byte) 0x00,
-                        challengeBytes
-                );
-                if (!sigResp.isSuccess() || sigResp.getData() == null || sigResp.getData().length != 128) {
-                    return new VerificationResult(false, "", "", "",
-                            "Thẻ không phản hồi khi xác thực. Vui lòng thử lại.", true);
-                }
-
-                String sigHex = ApduCommands.bytesToHexCompact(sigResp.getData());
-                ApduClient.HttpJsonResult verRes = apduClient.verifyServerAuthChallenge(challengeId, resolvedSid, sigHex);
-                if (verRes.isOk()) {
-                    JsonObject verObj = JsonParser.parseString(verRes.body).getAsJsonObject();
-                    boolean ok = verObj.has("verified") && verObj.get("verified").getAsBoolean();
-                    String modHex = verObj.has("publicKeyModulusHex") ? verObj.get("publicKeyModulusHex").getAsString() : "";
-                    String msg = verObj.has("message") ? verObj.get("message").getAsString()
-                            : ok ? "Đã xác thực thẻ" : "Không xác thực được thẻ";
-                    return new VerificationResult(ok, modHex, "010001", sigHex, msg, true);
-                }
-                if (!verRes.isNetworkError()) {
-                    return new VerificationResult(false, "", "", sigHex,
-                            verRes.extractMessage("Không xác thực được thẻ"), true);
-                }
-            } catch (Exception e) {
-                return new VerificationResult(false, "", "", "", "Không xác thực được thẻ. Vui lòng thử lại.", true);
-            }
-        } else if (!chRes.isNetworkError()) {
-            return new VerificationResult(false, "", "", "",
-                    chRes.extractMessage("Máy chủ từ chối xác thực thẻ này"), true);
+        if (!chRes.isOk()) {
+            return notVerified(chRes.extractMessage("Máy chủ từ chối xác thực thẻ này"), !chRes.isNetworkError());
         }
+        try {
+            JsonObject obj = JsonParser.parseString(chRes.body).getAsJsonObject();
+            String challengeId = obj.has("challengeId") ? obj.get("challengeId").getAsString() : "";
+            String challengeHex = obj.has("challengeHex") ? obj.get("challengeHex").getAsString() : "";
+            String resolvedSid = obj.has("studentId") ? obj.get("studentId").getAsString() : sid;
+            byte[] challengeBytes = ApduCommands.hexToBytes(challengeHex);
+            if (challengeId.isEmpty() || challengeBytes.length == 0) {
+                return notVerified("Máy chủ phản hồi không hợp lệ. Vui lòng thử lại.", true);
+            }
 
-        return performLocalOfflineChallengeResponse();
+            CardResponse sigResp = apduClient.sendApdu(
+                    ApduCommands.CLA_SMART_STUDENT,
+                    ApduCommands.INS_SIGN_CHALLENGE,
+                    (byte) 0x00,
+                    (byte) 0x00,
+                    challengeBytes
+            );
+            if (!sigResp.isSuccess() || sigResp.getData().length != 128) {
+                return notVerified(sigResp.failureMessage("Thẻ không ký được thử thách. Vui lòng thử lại."),
+                        sigResp.connectionError() == null);
+            }
+
+            String sigHex = ApduCommands.bytesToHexCompact(sigResp.getData());
+            ApduClient.HttpJsonResult verRes = apduClient.verifyServerAuthChallenge(challengeId, resolvedSid, sigHex);
+            if (!verRes.isOk()) {
+                return notVerified(verRes.extractMessage("Không xác thực được thẻ"), !verRes.isNetworkError());
+            }
+            JsonObject verObj = JsonParser.parseString(verRes.body).getAsJsonObject();
+            boolean ok = verObj.has("verified") && verObj.get("verified").getAsBoolean();
+            String modHex = verObj.has("publicKeyModulusHex") ? verObj.get("publicKeyModulusHex").getAsString() : "";
+            String msg = verObj.has("message") ? verObj.get("message").getAsString()
+                    : ok ? "Đã xác thực thẻ" : "Không xác thực được thẻ";
+            return new VerificationResult(ok, modHex, "010001", sigHex, msg, true);
+        } catch (Exception e) {
+            return notVerified("Không xác thực được thẻ. Vui lòng thử lại.", true);
+        }
     }
 
-    private VerificationResult performLocalOfflineChallengeResponse() {
-        apduClient.selectCampusApplet();
-        CardResponse modResp = apduClient.sendApdu(
-                ApduCommands.CLA_SMART_STUDENT,
-                ApduCommands.INS_GET_PUBLIC_KEY,
-                ApduCommands.P1_GET_MODULUS,
-                (byte) 0x00,
-                null
-        );
-        CardResponse expResp = apduClient.sendApdu(
-                ApduCommands.CLA_SMART_STUDENT,
-                ApduCommands.INS_GET_PUBLIC_KEY,
-                ApduCommands.P1_GET_EXPONENT,
-                (byte) 0x00,
-                null
-        );
-
-        if (!modResp.isSuccess() || !expResp.isSuccess()
-                || modResp.getData().length == 0 || expResp.getData().length == 0) {
-            return new VerificationResult(false, "", "", "", "Không đọc được thẻ. Vui lòng thử lại.", false);
-        }
-
-        byte[] nonce = CryptoManager.generateRandomBytes(16);
-        CardResponse sigResp = apduClient.sendApdu(
-                ApduCommands.CLA_SMART_STUDENT,
-                ApduCommands.INS_SIGN_CHALLENGE,
-                (byte) 0x00,
-                (byte) 0x00,
-                nonce
-        );
-
-        if (!sigResp.isSuccess() || sigResp.getData().length == 0) {
-            return new VerificationResult(false, "", "", "", "Thẻ không phản hồi khi xác thực. Vui lòng thử lại.", false);
-        }
-
-        boolean valid = verifySignature(modResp.getData(), expResp.getData(), nonce, sigResp.getData());
-        return new VerificationResult(
-                valid,
-                ApduCommands.bytesToHex(modResp.getData()),
-                ApduCommands.bytesToHex(expResp.getData()),
-                ApduCommands.bytesToHex(sigResp.getData()),
-                valid ? "Đã xác thực thẻ" : "Không xác thực được thẻ",
-                false
-        );
+    /** @param answered false when the card or the server could not be reached */
+    private static VerificationResult notVerified(String message, boolean answered) {
+        return new VerificationResult(false, "", "", "", message, answered);
     }
 
     /**
@@ -215,6 +167,7 @@ public class RsaCardVerifier {
             return verified;
         }
 
+        /** True when the card and the server both answered, so the result is their verdict. */
         public boolean isServerVerified() {
             return serverVerified;
         }

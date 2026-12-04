@@ -81,6 +81,10 @@ public final class ApduCommands {
     public static final int SW_NO_ERROR = 0x9000;
     /** Not a card status word: the command was sent but no answer came back, so it may or may not have run. */
     public static final int SW_NO_RESPONSE = 0x0000;
+    /** Not a card status word: the reader is empty, so the command did not run. */
+    public static final int SW_NO_CARD = 0x0001;
+    /** Not a card status word: no bridge was reached, so the command did not run. */
+    public static final int SW_NO_READER = 0x0002;
     public static final int SW_UNKNOWN_ERROR = 0x6F00;
     public static final int SW_FUNCTION_NOT_SUPPORTED = 0x6A81;
     public static final int SW_SECURITY_STATUS_NOT_SATISFIED = 0x6982;

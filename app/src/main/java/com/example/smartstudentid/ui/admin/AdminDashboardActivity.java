@@ -837,12 +837,14 @@ public class AdminDashboardActivity extends BaseSecureActivity {
             }
             CardResponse selCampus = client.selectCampusApplet();
             if (!selCampus.isSuccess()) {
-                return new IssueCardOutcome(false, 200, "Không đọc được thẻ sinh viên. Vui lòng thử lại.");
+                return new IssueCardOutcome(false, 200,
+                        selCampus.failureMessage("Không đọc được thẻ sinh viên. Vui lòng thử lại."));
             }
             CardResponse pinResp = client.sendApdu(ApduCommands.CLA_SMART_STUDENT, ApduCommands.INS_VERIFY_PIN,
                     (byte) 0x00, (byte) 0x00, "123456".getBytes(StandardCharsets.UTF_8));
             if (!pinResp.isSuccess()) {
-                return new IssueCardOutcome(false, 200, "Không xác thực được PIN mặc định của thẻ mới.");
+                return new IssueCardOutcome(false, 200,
+                        pinResp.failureMessage("Không xác thực được PIN mặc định của thẻ mới."));
             }
 
             // 2. Encrypt and store student profile in EEPROM using AES-128 (INS 0x20)
@@ -850,7 +852,8 @@ public class AdminDashboardActivity extends BaseSecureActivity {
             CardResponse infoResp = client.sendApdu(ApduCommands.CLA_SMART_STUDENT, ApduCommands.INS_SET_STUDENT_INFO,
                     (byte) 0x00, (byte) 0x00, utf8Info);
             if (!infoResp.isSuccess()) {
-                return new IssueCardOutcome(false, 200, "Ghi thông tin sinh viên lên thẻ thất bại.");
+                return new IssueCardOutcome(false, 200,
+                        infoResp.failureMessage("Ghi thông tin sinh viên lên thẻ thất bại."));
             }
 
             // 3. Generate a new on-card RSA-1024 key pair on SmartCampusApplet (INS 0x13)
@@ -881,12 +884,14 @@ public class AdminDashboardActivity extends BaseSecureActivity {
             // 5. Generate independent RSA-1024 key pair on BankWalletApplet (AID ...07 01)
             CardResponse selWallet = client.selectWalletApplet();
             if (!selWallet.isSuccess()) {
-                return new IssueCardOutcome(false, 200, "Không đọc được ví trên thẻ. Vui lòng thử lại.");
+                return new IssueCardOutcome(false, 200,
+                        selWallet.failureMessage("Không đọc được ví trên thẻ. Vui lòng thử lại."));
             }
             CardResponse walletPinResp = client.sendApdu(ApduCommands.CLA_SMART_STUDENT, ApduCommands.INS_VERIFY_PIN,
                     (byte) 0x00, (byte) 0x00, "123456".getBytes(StandardCharsets.UTF_8));
             if (!walletPinResp.isSuccess()) {
-                return new IssueCardOutcome(false, 200, "Không xác thực được PIN mặc định của ví.");
+                return new IssueCardOutcome(false, 200,
+                        walletPinResp.failureMessage("Không xác thực được PIN mặc định của ví."));
             }
             CardResponse walletModResp = client.sendApdu(ApduCommands.CLA_SMART_STUDENT,
                     ApduCommands.INS_GET_PUBLIC_KEY, ApduCommands.P1_GEN_RSA_KEYPAIR, (byte) 0x00, null);
@@ -1086,7 +1091,7 @@ public class AdminDashboardActivity extends BaseSecureActivity {
             if (res.isOk()) {
                 activeReaderStudentId = item.getStudentId();
                 if (adapter != null) adapter.notifyDataSetChanged();
-                setCardActionStatus("✓ Đã gắn thẻ " + item.getStudentId() + " lên đầu đọc ảo.", true);
+                setCardActionStatus("✓ Đã gắn thẻ " + item.getStudentId() + " lên đầu đọc.", true);
                 Toast.makeText(this, "Đã gắn thẻ " + item.getStudentId() + " lên đầu đọc!", Toast.LENGTH_SHORT).show();
             } else {
                 String msg = res.extractMessage("Không thể gắn thẻ. Vui lòng thử lại.");
@@ -1420,7 +1425,7 @@ public class AdminDashboardActivity extends BaseSecureActivity {
                         redirectToAdminLogin("Phiên quản trị đã hết hạn.");
                         return;
                     }
-                    if (res.body == null || res.body.isEmpty()) {
+                    if (res.isNetworkError() || res.body.isEmpty()) {
                         String msg = res.extractMessage("Lỗi kết nối máy chủ xác thực QR");
                         setCardActionStatus("❌ " + msg, false);
                         Toast.makeText(this, msg, Toast.LENGTH_LONG).show();
@@ -1720,7 +1725,7 @@ public class AdminDashboardActivity extends BaseSecureActivity {
             if (!original.getStudentId().equalsIgnoreCase(currentlyActive)) {
                 ApduClient.HttpJsonResult actRes = client.activateVirtualCardWithResult(
                         original.getStudentId(), original.toPipeDelimitedString(), "");
-                if (!actRes.isOk() && !actRes.isNetworkError()) {
+                if (!actRes.isOk()) {
                     return new CardInfoUpdateResult(false, null, actRes.statusCode,
                             actRes.extractMessage("Không có quyền thao tác thẻ"));
                 }
@@ -1728,7 +1733,7 @@ public class AdminDashboardActivity extends BaseSecureActivity {
             CardResponse selCampus = client.selectCampusApplet();
             if (!selCampus.isSuccess()) {
                 return new CardInfoUpdateResult(false, null, 200,
-                        "Không đọc được thẻ sinh viên. Vui lòng thử lại.");
+                        selCampus.failureMessage("Không đọc được thẻ sinh viên. Vui lòng thử lại."));
             }
 
             CardResponse adminAuth = client.openPukAdminSession(puk);
@@ -1741,7 +1746,7 @@ public class AdminDashboardActivity extends BaseSecureActivity {
                     ApduCommands.INS_SET_STUDENT_INFO, (byte) 0x00, (byte) 0x00,
                     infoUtf8.getBytes(StandardCharsets.UTF_8));
             if (!writeResp.isSuccess()) {
-                return new CardInfoUpdateResult(false, null, 200, null);
+                return new CardInfoUpdateResult(false, null, 200, writeResp.connectionError());
             }
 
             if (newAvatarWebp != null && newAvatarWebp.length > 0) {
@@ -1847,7 +1852,7 @@ public class AdminDashboardActivity extends BaseSecureActivity {
             if (!item.getStudentId().equalsIgnoreCase(currentlyActive)) {
                 ApduClient.HttpJsonResult actRes = client.activateVirtualCardWithResult(
                         item.getStudentId(), item.toPipeDelimitedString(), "");
-                if (!actRes.isOk() && !actRes.isNetworkError()) {
+                if (!actRes.isOk()) {
                     return new PukActionResult(null, false, actRes.statusCode,
                             actRes.extractMessage("Không có quyền thao tác thẻ"));
                 }
@@ -1855,7 +1860,7 @@ public class AdminDashboardActivity extends BaseSecureActivity {
             CardResponse selCampus = client.selectCampusApplet();
             if (!selCampus.isSuccess()) {
                 return new PukActionResult(selCampus, false, 200,
-                        "Không đọc được thẻ sinh viên. Vui lòng thử lại.");
+                        selCampus.failureMessage("Không đọc được thẻ sinh viên. Vui lòng thử lại."));
             }
 
             CardResponse resp = client.sendPukAdminAction(puk, lock);
@@ -1931,6 +1936,7 @@ public class AdminDashboardActivity extends BaseSecureActivity {
 
     private String formatPukFailureMessage(CardResponse resp) {
         if (resp == null) return "Không nhận được phản hồi từ thẻ.";
+        if (resp.connectionError() != null) return resp.connectionError();
         int sw = resp.getSw();
         if (sw == ApduCommands.SW_PUK_BLOCKED) {
             return "Mã PUK quản trị đã bị khóa vĩnh viễn do nhập sai 5 lần!";
@@ -1979,7 +1985,7 @@ public class AdminDashboardActivity extends BaseSecureActivity {
             if (!item.getStudentId().equalsIgnoreCase(currentlyActive)) {
                 ApduClient.HttpJsonResult actRes = client.activateVirtualCardWithResult(
                         item.getStudentId(), item.toPipeDelimitedString(), "");
-                if (!actRes.isOk() && !actRes.isNetworkError()) {
+                if (!actRes.isOk()) {
                     return new PukActionResult(null, false, actRes.statusCode,
                             actRes.extractMessage("Không có quyền thao tác thẻ"));
                 }
@@ -2094,19 +2100,22 @@ public class AdminDashboardActivity extends BaseSecureActivity {
 
             CardResponse selCampus = client.selectCampusApplet();
             if (!selCampus.isSuccess()) {
-                return new ReissueOutcome(false, 200, "Không đọc được thẻ sinh viên. Vui lòng thử lại.", "");
+                return new ReissueOutcome(false, 200,
+                        selCampus.failureMessage("Không đọc được thẻ sinh viên. Vui lòng thử lại."), "");
             }
             CardResponse pinResp = client.sendApdu(ApduCommands.CLA_SMART_STUDENT, ApduCommands.INS_VERIFY_PIN,
                     (byte) 0x00, (byte) 0x00, "123456".getBytes(StandardCharsets.UTF_8));
             if (!pinResp.isSuccess()) {
-                return new ReissueOutcome(false, 200, "Không xác thực được PIN mặc định của thẻ mới.", "");
+                return new ReissueOutcome(false, 200,
+                        pinResp.failureMessage("Không xác thực được PIN mặc định của thẻ mới."), "");
             }
 
             byte[] utf8Info = item.toPipeDelimitedString().getBytes(StandardCharsets.UTF_8);
             CardResponse infoResp = client.sendApdu(ApduCommands.CLA_SMART_STUDENT, ApduCommands.INS_SET_STUDENT_INFO,
                     (byte) 0x00, (byte) 0x00, utf8Info);
             if (!infoResp.isSuccess()) {
-                return new ReissueOutcome(false, 200, "Ghi thông tin sinh viên lên thẻ mới thất bại.", "");
+                return new ReissueOutcome(false, 200,
+                        infoResp.failureMessage("Ghi thông tin sinh viên lên thẻ mới thất bại."), "");
             }
 
             CardResponse modResp = client.sendApdu(ApduCommands.CLA_SMART_STUDENT,
@@ -2119,12 +2128,14 @@ public class AdminDashboardActivity extends BaseSecureActivity {
 
             CardResponse selWallet = client.selectWalletApplet();
             if (!selWallet.isSuccess()) {
-                return new ReissueOutcome(false, 200, "Không đọc được ví trên thẻ. Vui lòng thử lại.", "");
+                return new ReissueOutcome(false, 200,
+                        selWallet.failureMessage("Không đọc được ví trên thẻ. Vui lòng thử lại."), "");
             }
             CardResponse walletPinResp = client.sendApdu(ApduCommands.CLA_SMART_STUDENT, ApduCommands.INS_VERIFY_PIN,
                     (byte) 0x00, (byte) 0x00, "123456".getBytes(StandardCharsets.UTF_8));
             if (!walletPinResp.isSuccess()) {
-                return new ReissueOutcome(false, 200, "Không xác thực được PIN mặc định của ví.", "");
+                return new ReissueOutcome(false, 200,
+                        walletPinResp.failureMessage("Không xác thực được PIN mặc định của ví."), "");
             }
             CardResponse wModResp = client.sendApdu(ApduCommands.CLA_SMART_STUDENT,
                     ApduCommands.INS_GET_PUBLIC_KEY, ApduCommands.P1_GEN_RSA_KEYPAIR, (byte) 0x00, null);

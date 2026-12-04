@@ -300,10 +300,14 @@ public class CardProfileFragment extends Fragment {
         ApduThreadPool.getInstance().execute(() -> {
             byte[] webpBytes = ImageOptimizer.decodeAndCompressAvatar(appContext, uri);
             if (webpBytes == null) {
-                return new AvatarUpdateResult(null, 0);
+                return new AvatarUpdateResult(null, 0, null);
             }
             // Re-assert SmartCampusApplet selection & PIN state before writing to EEPROM (INS 0x22).
-            ApduClient.getInstance().selectCampusApplet();
+            CardResponse selected = ApduClient.getInstance().selectCampusApplet();
+            if (!selected.isSuccess()) {
+                return new AvatarUpdateResult(webpBytes, -1,
+                        selected.failureMessage("Không đọc được thẻ sinh viên."));
+            }
             String verifiedPin = pinSessionManager.getTransientVerifiedPin();
             if (verifiedPin != null && !verifiedPin.isEmpty()) {
                 ApduClient.getInstance().sendApdu(ApduCommands.CLA_SMART_STUDENT,
@@ -311,7 +315,7 @@ public class CardProfileFragment extends Fragment {
                         verifiedPin.getBytes(StandardCharsets.UTF_8));
             }
             int packets = ApduClient.getInstance().uploadAvatarInChunks(webpBytes);
-            return new AvatarUpdateResult(webpBytes, packets);
+            return new AvatarUpdateResult(webpBytes, packets, null);
         }, (result, mainBlockedMs, totalMs) -> {
             avatarUploadInProgress = false;
             if (!isAdded()) return;
@@ -322,9 +326,9 @@ public class CardProfileFragment extends Fragment {
                 return;
             }
             if (result.packets < 0) {
-                tvProfileSyncStatus.setText("❌ Cập nhật ảnh thất bại.");
-                Toast.makeText(requireContext(), "Cập nhật ảnh thất bại!",
-                        Toast.LENGTH_SHORT).show();
+                String msg = result.cardError != null ? result.cardError : "Cập nhật ảnh thất bại.";
+                tvProfileSyncStatus.setText("❌ " + msg);
+                Toast.makeText(requireContext(), msg, Toast.LENGTH_LONG).show();
                 return;
             }
 
@@ -339,8 +343,10 @@ public class CardProfileFragment extends Fragment {
     private static class AvatarUpdateResult {
         final byte[] webpBytes;
         final int packets;
+        final String cardError;
 
-        AvatarUpdateResult(byte[] webpBytes, int packets) {
+        AvatarUpdateResult(byte[] webpBytes, int packets, String cardError) {
+            this.cardError = cardError;
             this.webpBytes = webpBytes;
             this.packets = packets;
         }
@@ -355,10 +361,16 @@ public class CardProfileFragment extends Fragment {
             String sessionPin = pinSessionManager.getTransientVerifiedPin();
             String verifiedPin = (sessionPin != null && !sessionPin.isEmpty()) ? sessionPin : "123456";
             LocalCacheManager.ProfileLoadResult res = localCacheManager.fetchStudentProfileFromCard(verifiedPin);
+            if (res.getCardError() != null) {
+                return new CardReloadPayload(res, null);
+            }
             byte[] downloadedAvatar = ApduClient.getInstance().downloadAvatarInChunks(
                     OptimizationConfig.isOptimizedModeEnabled()
             );
-            if (downloadedAvatar == null || downloadedAvatar.length == 0) {
+            if (downloadedAvatar == null) {
+                return new CardReloadPayload(res, null);
+            }
+            if (downloadedAvatar.length == 0) {
                 Bitmap generated = ImageOptimizer.generateSampleStudentAvatar(
                         extractInitials(res.getRecord().getFullName()), 150);
                 downloadedAvatar = ImageOptimizer.compressToOptimizedWebP(generated);
@@ -370,6 +382,11 @@ public class CardProfileFragment extends Fragment {
         }, (payload, mainBlockedMs, totalMs) -> {
             if (!isAdded()) return;
             bindRecordToUi(payload.profileResult.getRecord());
+            if (payload.avatarBytes == null) {
+                String error = payload.profileResult.getCardError();
+                tvProfileSyncStatus.setText("❌ " + (error != null ? error : CardResponse.NO_READER_MESSAGE));
+                return;
+            }
             Bitmap bmp = BitmapFactory.decodeByteArray(payload.avatarBytes, 0, payload.avatarBytes.length);
             if (bmp != null) {
                 ivStudentAvatar.setImageBitmap(bmp);
@@ -487,9 +504,9 @@ public class CardProfileFragment extends Fragment {
                 int rem = resp.getRemainingPinTries();
                 String msg = rem >= 0
                         ? ("Mã PIN hiện tại không đúng! Còn " + rem + " lần thử.")
-                        : "Đổi mã PIN thất bại. Vui lòng thử lại.";
+                        : resp.failureMessage("Đổi mã PIN thất bại. Vui lòng thử lại.");
                 tvProfileSyncStatus.setText("❌ " + msg);
-                Toast.makeText(requireContext(), msg, Toast.LENGTH_SHORT).show();
+                Toast.makeText(requireContext(), msg, Toast.LENGTH_LONG).show();
             }
         });
     }
@@ -621,7 +638,7 @@ public class CardProfileFragment extends Fragment {
             byte[] sigBytes = sigResp.getData();
             if (!sigResp.isSuccess() || sigBytes == null || sigBytes.length != 128) {
                 return new IdentityQrRenderResult(null,
-                        "Không tạo được mã QR định danh từ thẻ. Vui lòng thử lại.");
+                        sigResp.failureMessage("Không tạo được mã QR định danh từ thẻ. Vui lòng thử lại."));
             }
             String sigB64Url = Base64.encodeToString(sigBytes,
                     Base64.URL_SAFE | Base64.NO_WRAP | Base64.NO_PADDING);
