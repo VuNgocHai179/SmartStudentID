@@ -679,36 +679,16 @@ public class SecurityOptLabFragment extends Fragment {
         final String[] cardError = new String[1];
         ApduThreadPool.getInstance().execute(() -> {
             ApduClient client = ApduClient.getInstance();
-            String candidatePin = client.getTransientWalletPin();
-            if (candidatePin == null && !client.isAutoWalletPinSyncBlocked()) {
-                candidatePin = campusSessionPin;
-            }
-            if (candidatePin == null || candidatePin.isEmpty()) {
+            CardResponse opened = client.openWalletWithKnownPin(campusSessionPin);
+            if (opened == null) {
                 return null;
             }
-
-            CardResponse selected = client.selectWalletApplet();
-            if (!selected.isSuccess()) {
-                cardError[0] = selected.failureMessage("Không đọc được ví trên thẻ.");
+            if (!opened.isSuccess()) {
+                if (!client.isAutoWalletPinSyncBlocked()) {
+                    cardError[0] = opened.failureMessage("Không đọc được ví trên thẻ.");
+                }
                 return null;
             }
-            CardResponse pinResp = client.sendApdu(
-                    ApduCommands.CLA_SMART_STUDENT,
-                    ApduCommands.INS_VERIFY_PIN,
-                    (byte) 0x00,
-                    (byte) 0x00,
-                    candidatePin.getBytes(StandardCharsets.UTF_8)
-            );
-            if (pinResp.connectionError() != null) {
-                cardError[0] = pinResp.connectionError();
-                return null;
-            }
-            if (!pinResp.isSuccess()) {
-                client.setTransientWalletPin(null);
-                client.setAutoWalletPinSyncBlocked(true);
-                return null;
-            }
-            client.setTransientWalletPin(candidatePin);
 
             CardResponse resp = client.sendApdu(
                     ApduCommands.CLA_SMART_STUDENT,
@@ -806,40 +786,9 @@ public class SecurityOptLabFragment extends Fragment {
 
     private void executeChangeWalletPin(String oldPin, String newPin) {
         setProcessingState(true, null);
-        ApduThreadPool.getInstance().execute(() -> {
-            ApduClient client = ApduClient.getInstance();
-            CardResponse selected = client.selectWalletApplet();
-            if (!selected.isSuccess()) {
-                return selected;
-            }
-
-            CardResponse pinResp = client.sendApdu(
-                    ApduCommands.CLA_SMART_STUDENT,
-                    ApduCommands.INS_VERIFY_PIN,
-                    (byte) 0x00,
-                    (byte) 0x00,
-                    oldPin.getBytes(StandardCharsets.UTF_8)
-            );
-            if (!pinResp.isSuccess()) {
-                return pinResp;
-            }
-
-            byte[] oldBytes = oldPin.getBytes(StandardCharsets.UTF_8);
-            byte[] newBytes = newPin.getBytes(StandardCharsets.UTF_8);
-            byte[] payload = new byte[2 + oldBytes.length + newBytes.length];
-            payload[0] = (byte) oldBytes.length;
-            System.arraycopy(oldBytes, 0, payload, 1, oldBytes.length);
-            payload[1 + oldBytes.length] = (byte) newBytes.length;
-            System.arraycopy(newBytes, 0, payload, 2 + oldBytes.length, newBytes.length);
-
-            return client.sendApdu(
-                    ApduCommands.CLA_SMART_STUDENT,
-                    ApduCommands.INS_CHANGE_PIN,
-                    (byte) 0x00,
-                    (byte) 0x00,
-                    payload
-            );
-        }, (resp, mainBlockedMs, totalMs) -> {
+        ApduThreadPool.getInstance().execute(
+                () -> ApduClient.getInstance().changeWalletPin(oldPin, newPin),
+                (resp, mainBlockedMs, totalMs) -> {
             if (!isAdded()) return;
             setProcessingState(false, null);
             if (resp != null && resp.isSuccess()) {

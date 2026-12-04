@@ -358,9 +358,8 @@ public class CardProfileFragment extends Fragment {
     private void reloadProfileAndAvatarFromCard() {
         tvProfileSyncStatus.setText("Đang cập nhật thông tin...");
         ApduThreadPool.getInstance().execute(() -> {
-            String sessionPin = pinSessionManager.getTransientVerifiedPin();
-            String verifiedPin = (sessionPin != null && !sessionPin.isEmpty()) ? sessionPin : "123456";
-            LocalCacheManager.ProfileLoadResult res = localCacheManager.fetchStudentProfileFromCard(verifiedPin);
+            LocalCacheManager.ProfileLoadResult res = localCacheManager.fetchStudentProfileFromCard(
+                    pinSessionManager.getTransientVerifiedPin());
             if (res.getCardError() != null) {
                 return new CardReloadPayload(res, null);
             }
@@ -448,22 +447,7 @@ public class CardProfileFragment extends Fragment {
 
     private void executeChangePinOnCard(String oldPin, String newPin) {
         ApduThreadPool.getInstance().execute(() -> {
-            ApduClient.getInstance().ensureCampusAppletSelected(oldPin);
-            byte[] oldBytes = oldPin.getBytes(StandardCharsets.UTF_8);
-            byte[] newBytes = newPin.getBytes(StandardCharsets.UTF_8);
-            byte[] payload = new byte[2 + oldBytes.length + newBytes.length];
-            payload[0] = (byte) oldBytes.length;
-            System.arraycopy(oldBytes, 0, payload, 1, oldBytes.length);
-            payload[1 + oldBytes.length] = (byte) newBytes.length;
-            System.arraycopy(newBytes, 0, payload, 2 + oldBytes.length, newBytes.length);
-
-            CardResponse chgResp = ApduClient.getInstance().sendApdu(
-                    ApduCommands.CLA_SMART_STUDENT,
-                    ApduCommands.INS_CHANGE_PIN,
-                    (byte) 0x00,
-                    (byte) 0x00,
-                    payload
-            );
+            CardResponse chgResp = ApduClient.getInstance().changeCampusPin(oldPin, newPin);
             ApduClient.HttpJsonResult serverRes = null;
             if (chgResp.isSuccess()) {
                 StudentCardRecord rec = encryptedCacheManager.getStudentProfile();
