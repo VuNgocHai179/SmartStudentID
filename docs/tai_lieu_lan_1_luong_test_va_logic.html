@@ -436,8 +436,8 @@
                 <div class="badge-row">
                     <span class="badge badge-blue">Mốc Lần 1 (30/11/2026)</span>
                     <span class="badge badge-indigo">Java Card 2.2.2 / 3.0.5</span>
-                    <span class="badge badge-emerald">63/63 Bridge Tests PASS</span>
-                    <span class="badge badge-amber">27/27 Android Unit Tests PASS</span>
+                    <span class="badge badge-emerald">64/64 Bridge Tests PASS</span>
+                    <span class="badge badge-amber">29/29 Android Unit Tests PASS</span>
                 </div>
                 <h1>Tài liệu kỹ thuật Lần 1: Luồng hoạt động, Logic, Bảo mật và Kiểm thử</h1>
                 <p>
@@ -488,7 +488,7 @@
                             <td>1. Lên được giao diện cho phần mềm trên máy tính</td>
                             <td><code>BridgeServer.java</code>, <code>DatabaseManager.java</code></td>
                             <td>Web Console 6 tab phân quyền qua Bearer token 8 giờ, bảng Giám sát APDU theo dõi gói lệnh từ điện thoại, định tuyến PC/SC và thẻ ảo theo cơ chế fail-closed.</td>
-                            <td><span class="pill pill-pass">PASS (63/63 Bridge tests)</span></td>
+                            <td><span class="pill pill-pass">PASS (64/64 Bridge tests)</span></td>
                         </tr>
                         <tr>
                             <td>2. Lên được ý tưởng chung cho bài toán, mô tả rõ ràng, chi tiết các chức năng</td>
@@ -524,7 +524,7 @@
 
             <h3 class="sub-title">1.1 Luồng hoạt động</h3>
             <p>
-                Phần mềm máy tính vận hành qua script khởi động <code>bridge-server\start-bridge-server.bat</code>. Khi khởi chạy, <code>BridgeServer</code> mở cơ sở dữ liệu SQLite tại <code>bridge-server/data/smartcard.db</code>, bật luồng dò đầu đọc thẻ thông minh PC/SC, nạp sẵn bộ giả lập <code>VirtualSmartCardEmulator</code> làm kênh dự phòng khi gắn thẻ từ file <code>.scr</code>, đồng thời mở máy chủ HTTP trên cổng <code>8080</code> phục vụ Web Console và API cho ứng dụng Android (qua <code>adb reverse tcp:8080 tcp:8080</code> hoặc mạng LAN).
+                Phần mềm máy tính vận hành qua script khởi động <code>bridge-server\start-bridge-server.bat</code>. Khi khởi chạy, <code>BridgeServer</code> mở cơ sở dữ liệu SQLite tại <code>bridge-server/data/smartcard.db</code>, bật luồng dò đầu đọc thẻ thông minh PC/SC, nạp sẵn bộ giả lập <code>VirtualSmartCardEmulator</code> cho thẻ ảo gắn từ file <code>.scr</code> (máy chủ không tự chuyển sang thẻ ảo khi mất đầu đọc hoặc mất thẻ), đồng thời mở máy chủ HTTP trên cổng <code>8080</code> phục vụ Web Console và API cho ứng dụng Android (qua <code>adb reverse tcp:8080 tcp:8080</code> hoặc mạng LAN).
             </p>
             <div class="diagram-wrap">
                 <svg viewBox="0 0 980 265" width="960" height="260" role="img" aria-label="Luồng hoạt động giao diện PC Bridge, Android và Java Card">
@@ -838,7 +838,7 @@
                             <td>Ví điện tử nội bộ và Giám sát APDU</td>
                             <td>Sinh viên, Quản trị viên và Hội đồng chấm</td>
                             <td>Android tab Ví điện tử và PC tab Giám sát APDU</td>
-                            <td>Thanh toán (<code>0x41</code>), đọc số dư (<code>0x42</code>) tách PIN độc lập ở <code>BankWalletApplet</code>, ký biên lai 13 byte; PC theo dõi trực tiếp mọi frame APDU Hex đi qua <code>/api/apdu</code>.</td>
+                            <td>Thanh toán (<code>0x41</code>), đọc số dư (<code>0x42</code>) tách PIN độc lập ở <code>BankWalletApplet</code>, mỗi lần nạp hoặc thanh toán phải nhập lại PIN ví, ký biên lai 13 byte; PC theo dõi trực tiếp mọi frame APDU Hex đi qua <code>/api/apdu</code>.</td>
                         </tr>
                     </tbody>
                 </table>
@@ -1033,7 +1033,7 @@
                             <td>Wallet</td>
                             <td>Nạp, Thanh toán, Số dư</td>
                             <td><code>00 / 00</code></td>
-                            <td>PIN ví riêng</td>
+                            <td>PIN ví riêng; nạp và thanh toán cần VERIFY cho từng lần</td>
                             <td>Cập nhật số dư nguyên tử trong transaction (tối đa 50.000.000 VND), ký biên lai 13B bằng RSA-1024.</td>
                         </tr>
                     </tbody>
@@ -1513,7 +1513,7 @@
                             <td>Đánh cắp điện thoại và dò PIN mở khóa phiên cục bộ</td>
                             <td>Lưu phiên trong <code>EncryptedSharedPreferences</code>, xác thực PIN bằng <code>PBKDF2WithHmacSHA256</code> + <code>constantTimeEquals()</code>, tự xóa phiên (Auto-Wipe) sau 3 lần sai.</td>
                             <td><code>PinSessionManager.java</code>, <code>CryptoManager.java</code></td>
-                            <td><code>TC-PIN-03</code>, <code>27/27 Android Unit Tests PASS</code> (<code>AdminPresentationTest</code>, <code>ApduClientTransportTest</code>, <code>CardPinTest</code>, <code>StreamUtilsTest</code>)</td>
+                            <td><code>TC-PIN-03</code>, <code>29/29 Android Unit Tests PASS</code> (<code>AdminPresentationTest</code>, <code>ApduClientTransportTest</code>, <code>CardPinTest</code>, <code>StreamUtilsTest</code>, <code>StudentCardRecordTest</code>)</td>
                         </tr>
                         <tr data-group="android">
                             <td>Android App</td>
@@ -1552,7 +1552,7 @@
                     <div class="apdu-box"><button class="copy-btn" onclick="copyBox(this)">Copy</button>bridge-server\run-tests.bat
 gradlew.bat --offline testDebugUnitTest assembleDebug</div>
                     <p>
-                        Bộ test <code>BridgeRegressionTest</code> đạt 63/63 ca PASS (bao gồm PIN đúng 6 số, màn hình Thẻ trên đầu đọc, xác thực RSA với thẻ sao chép và thẻ bị thu hồi, nhận diện thẻ theo khóa công khai, đầu đọc trống, đăng nhập thẻ ảo sau restart, giữ nguyên cấu hình thẻ khi gắn lại, biên <code>INS 0x11</code>/<code>0x13</code>/<code>0x14</code>/<code>0x23</code>, muối AES theo từng thẻ, bảo vệ replay ví, Giám sát APDU và lọc sạch nhật ký kỹ thuật). Bộ build Android đạt 27/27 unit test PASS (<code>AdminPresentationTest</code> 9 ca, <code>ApduClientTransportTest</code> 13 ca, <code>CardPinTest</code> 2 ca, <code>StreamUtilsTest</code> 2 ca, <code>ExampleUnitTest</code> 1 ca) với APK biên dịch thành công ở <code>minSdk = 24</code>.
+                        Bộ test <code>BridgeRegressionTest</code> đạt 64/64 ca PASS (bao gồm PIN đúng 6 số, màn hình Thẻ trên đầu đọc, xác thực RSA với thẻ sao chép và thẻ bị thu hồi, nhận diện thẻ theo khóa công khai, đầu đọc trống, đăng nhập thẻ ảo sau restart, giữ nguyên cấu hình thẻ khi gắn lại, biên <code>INS 0x11</code>/<code>0x13</code>/<code>0x14</code>/<code>0x23</code>, muối AES theo từng thẻ, bảo vệ replay ví, PIN ví cho từng giao dịch, Giám sát APDU và lọc sạch nhật ký kỹ thuật). Bộ build Android đạt 29/29 unit test PASS (<code>AdminPresentationTest</code> 9 ca, <code>ApduClientTransportTest</code> 13 ca, <code>CardPinTest</code> 2 ca, <code>StreamUtilsTest</code> 2 ca, <code>StudentCardRecordTest</code> 2 ca, <code>ExampleUnitTest</code> 1 ca) với APK biên dịch thành công ở <code>minSdk = 24</code>.
                     </p>
                     <p>
                         Hai package Java Card <code>smartstudent</code> và <code>bankwallet</code> biên dịch bằng <code>ecj.jar</code> chuẩn 1.7 và chuyển sang tệp CAP qua converter 2.2.2 (cờ <code>-i</code>) đạt 0 lỗi, 0 cảnh báo. Ngày 2026-12-04, các script <code>01</code> đến <code>05</code> và <code>08</code> đạt với hai CAP này trên simulator của JCIDE (T=1). Script <code>06</code>, <code>07</code> (ngắt nguồn thật giữa transaction) và thẻ vật lý chưa được kiểm chứng.

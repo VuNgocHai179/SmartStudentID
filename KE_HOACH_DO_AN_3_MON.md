@@ -113,8 +113,8 @@ flowchart TB
 | `0x31` | `INS_BORROW_OR_ATTENDANCE`| `P1=01`: Điểm danh<br>`P1=02`: Mượn sách | `[Mã Môn/Sách 2B][Timestamp 4B]` | Cập nhật trạng thái trong `Transaction` + Ký số `RSA-1024` lên dữ liệu giao dịch. |
 | `0x32` | `INS_RETURN_OR_LAB_ACCESS`| `P1=01`: Trả sách<br>`P1=02`: Vào phòng Lab | `[Mã Sách/Lab 2B][Timestamp 4B]` | Cập nhật trả sách / kiểm tra quyền Lab trong `Transaction` + Ký số `RSA-1024`. |
 | `0x33` | `INS_GET_ACTIVITY_LOG` | `0x00`, `0x00` | Rỗng | Đọc 10 hoạt động gần nhất từ bộ nhớ đệm vòng (`Circular Buffer`) trên thẻ. |
-| `0x40` | `INS_WALLET_CREDIT` *(Mới)*| `0x00`, `0x00` | `[Số tiền nạp 4B][Nonce/Time 4B]` | **Nạp tiền:** Yêu cầu đã xác thực PIN $\rightarrow$ Cộng số dư (Atomic) $\rightarrow$ Ký số `RSA-1024` lên `[Loại GD + Số tiền + Số dư mới + Nonce]`. |
-| `0x41` | `INS_WALLET_DEBIT` *(Mới)* | `0x00`, `0x00` | `[Số tiền trừ 4B][Nonce/Time 4B]` | **Thanh toán:** Yêu cầu đã xác thực PIN & đủ số dư $\rightarrow$ Trừ số dư (Atomic) $\rightarrow$ Ký số `RSA-1024` lên biên lai giao dịch. |
+| `0x40` | `INS_WALLET_CREDIT` *(Mới)*| `0x00`, `0x00` | `[Số tiền nạp 4B][Nonce/Time 4B]` | **Nạp tiền:** Yêu cầu xác thực PIN ví riêng cho từng lần nạp $\rightarrow$ Cộng số dư (Atomic) $\rightarrow$ Ký số `RSA-1024` lên `[Loại GD + Số tiền + Số dư mới + Nonce]`. |
+| `0x41` | `INS_WALLET_DEBIT` *(Mới)* | `0x00`, `0x00` | `[Số tiền trừ 4B][Nonce/Time 4B]` | **Thanh toán:** Yêu cầu xác thực PIN ví riêng cho từng lần thanh toán & đủ số dư $\rightarrow$ Trừ số dư (Atomic) $\rightarrow$ Ký số `RSA-1024` lên biên lai giao dịch. |
 | `0x42` | `INS_WALLET_GET_BALANCE` *(Mới)*| `0x00`, `0x00` | Rỗng | Yêu cầu đã xác thực PIN $\rightarrow$ Trả về số dư hiện tại của ví trên thẻ (4 bytes). |
 
 ---
@@ -126,7 +126,7 @@ flowchart TB
   - [x] Lên được ý tưởng chung cho bài toán, mô tả rõ ràng, chi tiết các chức năng.
   - [x] Tạo mã PIN, thay đổi, kiểm tra mã PIN, có cơ chế giới hạn số lần nhập sai (3 lần khóa thẻ + mở khóa bằng PUK).
   - [x] Triển khai lưu thông tin cá nhân + ảnh lên thẻ và thay đổi thông tin.
-  - [x] Giao diện điều khiển trực tiếp trên máy tính (`PC Web Dashboard` chạy tại `http://localhost:8080`, tab **PIN và hồ sơ** đọc/ghi hồ sơ, đổi PIN, mở khóa PUK) để demo trực tiếp trên PC bên cạnh App Android.
+  - [x] Giao diện điều khiển trực tiếp trên máy tính (`PC Web Dashboard` chạy tại `http://localhost:8080`, tab **Thẻ trên đầu đọc** đọc/ghi hồ sơ, đổi PIN, mở khóa PUK) để demo trực tiếp trên PC bên cạnh App Android.
 
 ### 🚩 MỐC 2 (14/12/2026) – Mã hóa AES (Khóa từ PIN), Xác thực RSA & Nạp tiền/Thanh toán
 * **Yêu cầu tối thiểu của giảng viên:**
