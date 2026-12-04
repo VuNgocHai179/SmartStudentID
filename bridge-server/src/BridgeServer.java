@@ -4731,6 +4731,8 @@ public class BridgeServer {
         int walletPinTries = 3;
         int walletPukTries = 5;
         boolean walletPinValidated = false;
+        /** Set by a correct wallet VERIFY and used up by one top-up or payment, like on the applet. */
+        boolean walletTransactionAuthorized = false;
         boolean walletAdminSessionValidated = false;
         boolean walletAdminLocked = false;
         int walletBalance = 500000;
@@ -5426,6 +5428,7 @@ public class BridgeServer {
                     if (verifyWalletPin(inputPin)) {
                         walletPinTries = 3;
                         walletPinValidated = true;
+                        walletTransactionAuthorized = true;
                         saveCurrentCardRuntimeState();
                         return swOnly(0x9000);
                     } else {
@@ -5825,7 +5828,7 @@ public class BridgeServer {
         private static final int MAX_WALLET_BALANCE = 50_000_000;
 
         private byte[] handleWalletMutation(boolean isCredit, byte[] cdata) throws Exception {
-            if (!walletPinValidated || walletAdminLocked) return swOnly(0x6982);
+            if (!walletPinValidated || !walletTransactionAuthorized || walletAdminLocked) return swOnly(0x6982);
             String cardStatus = DatabaseManager.getCardStatus(activeCardId);
             if ("REVOKED".equals(cardStatus) || "EXPIRED".equals(cardStatus)) {
                 return swOnly(0x6985);
@@ -5850,6 +5853,7 @@ public class BridgeServer {
                 if (walletBalance < amount) return swOnly(0x6985);
                 walletBalance -= amount;
             }
+            walletTransactionAuthorized = false;
 
             byte logCode = (byte) (isCredit ? 0x40 : 0x41);
             byte[] receiptPayload = buildCanonicalWalletReceipt(logCode, amount, walletBalance, (int) ts);

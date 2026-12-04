@@ -67,6 +67,7 @@ class WalletLedgerStore {
         transientBuffer[17] = WalletConstants.INS_WALLET_CREDIT;
         Util.arrayCopyNonAtomic(buffer, (short) (ISO7816.OFFSET_CDATA + 4), transientBuffer, (short) 18, (short) 4);
 
+        pinCrypto.consumeTransactionAuthorization();
         JCSystem.beginTransaction();
         Util.arrayCopy(transientBuffer, (short) 0, walletBalance, (short) 0, (short) 4);
         appendLogInTransaction(WalletConstants.LOG_TYPE_CREDIT, transientBuffer, (short) 16);
@@ -113,6 +114,7 @@ class WalletLedgerStore {
         transientBuffer[17] = WalletConstants.INS_WALLET_DEBIT;
         Util.arrayCopyNonAtomic(buffer, (short) (ISO7816.OFFSET_CDATA + 4), transientBuffer, (short) 18, (short) 4);
 
+        pinCrypto.consumeTransactionAuthorization();
         JCSystem.beginTransaction();
         Util.arrayCopy(transientBuffer, (short) 0, walletBalance, (short) 0, (short) 4);
         appendLogInTransaction(WalletConstants.LOG_TYPE_DEBIT, transientBuffer, (short) 16);
