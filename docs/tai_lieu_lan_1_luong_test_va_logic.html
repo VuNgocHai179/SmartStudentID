@@ -436,8 +436,8 @@
                 <div class="badge-row">
                     <span class="badge badge-blue">Mốc Lần 1 (30/11/2026)</span>
                     <span class="badge badge-indigo">Java Card 2.2.2 / 3.0.5</span>
-                    <span class="badge badge-emerald">53/53 Bridge Tests PASS</span>
-                    <span class="badge badge-amber">18/18 Android Unit Tests PASS</span>
+                    <span class="badge badge-emerald">63/63 Bridge Tests PASS</span>
+                    <span class="badge badge-amber">27/27 Android Unit Tests PASS</span>
                 </div>
                 <h1>Tài liệu kỹ thuật Lần 1: Luồng hoạt động, Logic, Bảo mật và Kiểm thử</h1>
                 <p>
@@ -488,7 +488,7 @@
                             <td>1. Lên được giao diện cho phần mềm trên máy tính</td>
                             <td><code>BridgeServer.java</code>, <code>DatabaseManager.java</code></td>
                             <td>Web Console 6 tab phân quyền qua Bearer token 8 giờ, bảng Giám sát APDU theo dõi gói lệnh từ điện thoại, định tuyến PC/SC và thẻ ảo theo cơ chế fail-closed.</td>
-                            <td><span class="pill pill-pass">PASS (53/53 Bridge tests)</span></td>
+                            <td><span class="pill pill-pass">PASS (63/63 Bridge tests)</span></td>
                         </tr>
                         <tr>
                             <td>2. Lên được ý tưởng chung cho bài toán, mô tả rõ ràng, chi tiết các chức năng</td>
@@ -535,7 +535,7 @@
                     </defs>
                     <rect x="16" y="20" width="256" height="96" rx="12" fill="#e0f2fe" stroke="#0284c7" stroke-width="1.6"/>
                     <text x="144" y="45" text-anchor="middle" font-size="13" font-weight="700" fill="#0c4a6e">Web Console PC (:8080)</text>
-                    <text x="144" y="66" text-anchor="middle" font-size="11" fill="#0369a1">6 tab: Đầu đọc, PIN và hồ sơ,</text>
+                    <text x="144" y="66" text-anchor="middle" font-size="11" fill="#0369a1">6 tab: Đầu đọc, Thẻ trên đầu đọc,</text>
                     <text x="144" y="83" text-anchor="middle" font-size="11" fill="#0369a1">Thư viện, Điểm danh QR,</text>
                     <text x="144" y="100" text-anchor="middle" font-size="11" fill="#0369a1">Cơ sở dữ liệu, Giám sát APDU</text>
 
@@ -608,10 +608,10 @@
                             <td>Xem thẻ đang nằm trên đầu đọc, chọn một thẻ trong danh sách để gắn lên đầu đọc, hoặc chạy các lệnh APDU trong file <code>.scr</code> và xem nhật ký từng lệnh.</td>
                         </tr>
                         <tr>
-                            <td><code>tab-chip</code> (PIN và hồ sơ)</td>
+                            <td><code>tab-chip</code> (Thẻ trên đầu đọc)</td>
                             <td><code>SUPER_ADMIN</code>, <code>CARD_ADMIN</code></td>
                             <td><code>/api/reader/card</code></td>
-                            <td>Thao tác trực tiếp với thẻ trên đầu đọc: xem số lần thử PIN còn lại, kiểm tra PIN và đọc hồ sơ, ghi hồ sơ lên thẻ rồi đọc lại để đối chiếu, đổi PIN, mở khóa bằng PUK.</td>
+                            <td>Thao tác trực tiếp với thẻ trên đầu đọc: xem số lần thử PIN còn lại, kiểm tra PIN và đọc hồ sơ, ghi hồ sơ lên thẻ rồi đọc lại để đối chiếu, đổi PIN, mở khóa bằng PUK, xác thực thẻ thật bằng RSA (không cần PIN).</td>
                         </tr>
                         <tr>
                             <td><code>tab-kiosk</code> (Quầy Thư viện)</td>
@@ -646,7 +646,7 @@
                 <div class="panel-box">
                     <h4>Định tuyến đầu đọc PC/SC và chặn fallback giữa phiên</h4>
                     <p>
-                        Luồng <code>startJcideMonitorThread()</code> quét đầu đọc qua <code>TerminalFactory</code> mỗi 2 giây. Khi có đầu đọc vật lý hoặc JCIDE, hàm <code>transmitApdu()</code> gửi khung lệnh trực tiếp tới <code>pcscChannel</code>. Nếu đường truyền PC/SC bị ngắt giữa chừng (<code>CardException</code>), hàm <code>dropPcscReader()</code> xóa phiên PIN trên thẻ ảo và gán cờ chỉ cho phép lệnh <code>SELECT (00 A4)</code> chuyển sang thẻ ảo. Mọi lệnh nghiệp vụ gửi sau khi rớt kênh PC/SC đều trả về mã lỗi <code>6F00</code> để ngăn một giao dịch chạy lặp trên hai thẻ khác nhau.
+                        Luồng <code>startJcideMonitorThread()</code> quét đầu đọc qua <code>TerminalFactory</code> mỗi 2 giây. Khi có đầu đọc vật lý hoặc JCIDE, hàm <code>transmitApdu()</code> gửi khung lệnh tới thẻ qua <code>CardReader</code>. Máy chủ nhận ra sinh viên bằng cách đối chiếu khóa công khai đọc từ thẻ với khóa đã đăng ký trong SQLite. Nếu mất thẻ giữa chừng, lệnh đang chạy trả <code>6F00</code> (chưa rõ kết quả) và <code>dropPcscReader()</code> để đầu đọc trống. Các lệnh sau nhận HTTP <code>409 NO_CARD</code> cho tới khi có thẻ mới hoặc cán bộ gắn thẻ ảo, nên một giao dịch không thể chạy lặp trên hai thẻ. App báo "Chưa có thẻ trên đầu đọc" hoặc "Mất kết nối đầu đọc" và không tự giả lập thẻ.
                     </p>
                 </div>
                 <div class="panel-box">
@@ -702,7 +702,7 @@
                         <tr>
                             <td><code>TC-UI-04</code></td>
                             <td>Giả lập mất kênh PC/SC ngay trước lệnh trừ tiền <code>0x41</code> trong <code>BridgeRegressionTest</code>.</td>
-                            <td><code>transmitApdu()</code> và <code>dropPcscReader()</code> không tự chuyển sang thẻ ảo khi lệnh khác <code>00 A4</code>.</td>
+                            <td><code>transmitApdu()</code> và <code>dropPcscReader()</code> để đầu đọc trống, không tự chuyển sang thẻ ảo.</td>
                             <td>Bridge trả mã <code>6F00</code>; App thông báo lỗi giao dịch và số dư trên thẻ ảo không bị thay đổi.</td>
                         </tr>
                         <tr>
@@ -713,7 +713,7 @@
                         </tr>
                         <tr>
                             <td><code>TC-UI-06</code></td>
-                            <td>Trên tab PIN và hồ sơ: nhập PIN <code>123456</code> để đọc hồ sơ, sửa lớp rồi ghi lên thẻ, đổi PIN sang <code>654321</code>. Nhập sai PIN 3 lần, sau đó mở khóa bằng PUK <code>88888888</code>.</td>
+                            <td>Trên tab Thẻ trên đầu đọc: nhập PIN <code>123456</code> để đọc hồ sơ, sửa lớp rồi ghi lên thẻ, đổi PIN sang <code>654321</code>. Nhập sai PIN 3 lần, sau đó mở khóa bằng PUK <code>88888888</code>.</td>
                             <td><code>/api/reader/card</code> gửi <code>0x10</code>, <code>0x20</code>, <code>0x21</code>, <code>0x11</code>, <code>0x12</code> tới thẻ trên đầu đọc; PIN mới phải nhập hai lần giống nhau.</td>
                             <td>Đọc lại thấy lớp mới; PIN cũ bị từ chối; sai PIN báo còn 2, còn 1 rồi khóa (<code>63C2</code>, <code>63C1</code>, <code>6983</code>); sau PUK, PIN trở về <code>123456</code> và hồ sơ giữ nguyên.</td>
                         </tr>
@@ -722,6 +722,12 @@
                             <td>Với thẻ ảo <code>CT070318</code>, ghi hồ sơ và nhập sai PIN một lần, rồi khởi động lại <code>BridgeServer</code>.</td>
                             <td>Trạng thái thẻ ảo lưu trong <code>bridge-server/data/virtual-eeprom</code>, PIN chỉ lưu dạng băm có muối.</td>
                             <td>Hồ sơ đã sửa, PIN, số lần thử PIN và PUK còn lại giữ nguyên sau khi khởi động lại.</td>
+                        </tr>
+                        <tr>
+                            <td><code>TC-UI-08</code></td>
+                            <td>Trên tab Thẻ trên đầu đọc, bấm Xác thực thẻ với thẻ đã cấp, rồi với thẻ chưa đăng ký khóa.</td>
+                            <td><code>/api/reader/card</code> (<code>AUTH</code>) gửi 16 byte ngẫu nhiên tới <code>INS 0x14</code> và kiểm tra chữ ký bằng khóa công khai trong SQLite.</td>
+                            <td>Thẻ đã cấp hiện "Thẻ thật" kèm chuỗi ngẫu nhiên và chữ ký; thẻ chưa đăng ký, thẻ sao chép và thẻ bị thu hồi bị từ chối. Không mất lần thử PIN.</td>
                         </tr>
                     </tbody>
                 </table>
@@ -801,13 +807,13 @@
                         <tr>
                             <td>Quản trị phát hành và trạng thái thẻ</td>
                             <td><code>SUPER_ADMIN</code>, <code>CARD_ADMIN</code></td>
-                            <td>Android <code>AdminDashboardActivity</code>; trên PC có tab PIN và hồ sơ (ghi hồ sơ, PIN/PUK) và tab Cơ sở dữ liệu (thu hồi thẻ)</td>
+                            <td>Android <code>AdminDashboardActivity</code>; trên PC có tab Thẻ trên đầu đọc (ghi hồ sơ, PIN/PUK) và tab Cơ sở dữ liệu (thu hồi thẻ)</td>
                             <td>Tạo thẻ mới, cập nhật họ tên/lớp/khoa/ảnh chân dung, cấp khóa PUK admin (<code>0x12</code>), khóa thẻ, thu hồi, cấp lại thẻ và nạp tiền tại quầy.</td>
                         </tr>
                         <tr>
                             <td>Xác thực thẻ và quản lý PIN/PUK</td>
                             <td>Sinh viên và Quản trị viên</td>
-                            <td>Android <code>LoginPinActivity</code>, mục Đổi PIN trên <code>CardProfileFragment</code>, PC Web Console tab PIN và hồ sơ</td>
+                            <td>Android <code>LoginPinActivity</code>, mục Đổi PIN trên <code>CardProfileFragment</code>, PC Web Console tab Thẻ trên đầu đọc</td>
                             <td>Xác thực challenge RSA 16 byte bằng khóa công khai trong DB, nhập PIN đúng 6 số (<code>0x10</code>), đổi PIN tái mã hóa dữ liệu (<code>0x11</code>), mở khóa bằng PUK 8 số (<code>0x12</code>).</td>
                         </tr>
                         <tr>
@@ -1498,7 +1504,7 @@
                         <tr data-group="bridge">
                             <td>PC Bridge</td>
                             <td>Rớt kết nối đầu đọc khiến giao dịch chạy lặp lên thẻ ảo, hoặc thẻ ảo mạo danh thẻ vật lý</td>
-                            <td><code>dropPcscReader()</code> chỉ mở lại thẻ ảo khi có lệnh <code>00 A4</code> (còn lại trả <code>6F00</code>); <code>getVirtualCardPublicKey()</code> tách khóa thẻ ảo theo MSSV.</td>
+                            <td><code>dropPcscReader()</code> để đầu đọc trống (HTTP <code>409 NO_CARD</code>), không tự mở lại thẻ ảo; <code>getVirtualCardPublicKey()</code> tách khóa thẻ ảo theo MSSV.</td>
                             <td><code>BridgeServer.java</code></td>
                             <td><code>TC-UI-02</code>, <code>TC-UI-04</code></td>
                         </tr>
@@ -1507,7 +1513,7 @@
                             <td>Đánh cắp điện thoại và dò PIN mở khóa phiên cục bộ</td>
                             <td>Lưu phiên trong <code>EncryptedSharedPreferences</code>, xác thực PIN bằng <code>PBKDF2WithHmacSHA256</code> + <code>constantTimeEquals()</code>, tự xóa phiên (Auto-Wipe) sau 3 lần sai.</td>
                             <td><code>PinSessionManager.java</code>, <code>CryptoManager.java</code></td>
-                            <td><code>TC-PIN-03</code>, <code>18/18 Android Unit Tests PASS</code> (<code>AdminPresentationTest</code>, <code>ApduClientTransportTest</code>, <code>CardPinTest</code>, <code>StreamUtilsTest</code>)</td>
+                            <td><code>TC-PIN-03</code>, <code>27/27 Android Unit Tests PASS</code> (<code>AdminPresentationTest</code>, <code>ApduClientTransportTest</code>, <code>CardPinTest</code>, <code>StreamUtilsTest</code>)</td>
                         </tr>
                         <tr data-group="android">
                             <td>Android App</td>
@@ -1546,7 +1552,7 @@
                     <div class="apdu-box"><button class="copy-btn" onclick="copyBox(this)">Copy</button>bridge-server\run-tests.bat
 gradlew.bat --offline testDebugUnitTest assembleDebug</div>
                     <p>
-                        Bộ test <code>BridgeRegressionTest</code> đạt 53/53 ca PASS (bao gồm PIN đúng 6 số, màn hình PIN và hồ sơ trên PC, đăng nhập thẻ ảo sau restart, giữ nguyên cấu hình thẻ khi gắn lại, biên <code>INS 0x11</code>/<code>0x13</code>/<code>0x14</code>/<code>0x23</code>, muối AES theo từng thẻ, bảo vệ replay ví, Giám sát APDU và lọc sạch nhật ký kỹ thuật). Bộ build Android đạt 18/18 unit test PASS (<code>AdminPresentationTest</code> 9 ca, <code>ApduClientTransportTest</code> 4 ca, <code>CardPinTest</code> 2 ca, <code>StreamUtilsTest</code> 2 ca, <code>ExampleUnitTest</code> 1 ca) với APK biên dịch thành công ở <code>minSdk = 24</code>.
+                        Bộ test <code>BridgeRegressionTest</code> đạt 63/63 ca PASS (bao gồm PIN đúng 6 số, màn hình Thẻ trên đầu đọc, xác thực RSA với thẻ sao chép và thẻ bị thu hồi, nhận diện thẻ theo khóa công khai, đầu đọc trống, đăng nhập thẻ ảo sau restart, giữ nguyên cấu hình thẻ khi gắn lại, biên <code>INS 0x11</code>/<code>0x13</code>/<code>0x14</code>/<code>0x23</code>, muối AES theo từng thẻ, bảo vệ replay ví, Giám sát APDU và lọc sạch nhật ký kỹ thuật). Bộ build Android đạt 27/27 unit test PASS (<code>AdminPresentationTest</code> 9 ca, <code>ApduClientTransportTest</code> 13 ca, <code>CardPinTest</code> 2 ca, <code>StreamUtilsTest</code> 2 ca, <code>ExampleUnitTest</code> 1 ca) với APK biên dịch thành công ở <code>minSdk = 24</code>.
                     </p>
                     <p>
                         Hai package Java Card <code>smartstudent</code> và <code>bankwallet</code> biên dịch bằng <code>ecj.jar</code> chuẩn 1.7 và chuyển sang tệp CAP qua converter 2.2.2 (cờ <code>-i</code>) đạt 0 lỗi, 0 cảnh báo. Ngày 2026-12-04, các script <code>01</code> đến <code>05</code> và <code>08</code> đạt với hai CAP này trên simulator của JCIDE (T=1). Script <code>06</code>, <code>07</code> (ngắt nguồn thật giữa transaction) và thẻ vật lý chưa được kiểm chứng.
@@ -1558,7 +1564,7 @@ gradlew.bat --offline testDebugUnitTest assembleDebug</div>
             <ol class="steps">
                 <li>Chạy <code>bridge-server\start-bridge-server.bat</code> và mở trình duyệt tới <code>http://localhost:8080</code>, đăng nhập tài khoản <code>admin / admin123</code> để trình bày giao diện 6 tab trên máy tính và cơ sở dữ liệu 10 bảng trong SQLite.</li>
                 <li>Mở tab Giám sát APDU trên màn hình máy tính lớn, đồng thời mở App Android trên điện thoại (đã bật <code>adb reverse tcp:8080 tcp:8080</code>) để người chấm theo dõi từng gói APDU Hex đi qua <code>/api/apdu</code> theo thời gian thực.</li>
-                <li>Trên tab PIN và hồ sơ của Web Console, nhập PIN <code>123456</code> để đọc hồ sơ, đổi PIN, rồi nhập sai PIN 3 lần (<code>63C2</code>, <code>63C1</code>, <code>6983</code>) và mở khóa bằng PUK <code>88888888</code> (<code>9000</code>). Có thể làm lại bằng APDU trong JCIDE với <code>01-empty-profile.scr</code> trên instance mới.</li>
+                <li>Trên tab Thẻ trên đầu đọc của Web Console, nhập PIN <code>123456</code> để đọc hồ sơ, đổi PIN, rồi nhập sai PIN 3 lần (<code>63C2</code>, <code>63C1</code>, <code>6983</code>) và mở khóa bằng PUK <code>88888888</code> (<code>9000</code>). Có thể làm lại bằng APDU trong JCIDE với <code>01-empty-profile.scr</code> trên instance mới.</li>
                 <li>Đăng nhập chế độ Phòng Đào tạo trên Android (hoặc nạp <code>the_1_vu_ngoc_hai.scr</code>), lưu hồ sơ và ảnh WebP lên thẻ, rồi nhấn nút Bản mã AES thô (<code>80 21 01</code>) và Khóa công khai RSA Campus (<code>80 13 01</code>) trên tab Giám sát APDU để đối chiếu trực tiếp bản mã AES-128 CBC và Modulus RSA-1024 với dữ liệu rõ đang hiển thị trên điện thoại.</li>
                 <li>Trên ứng dụng Android chế độ Sinh viên, đổi mã PIN từ <code>123456</code> sang mã 6 số mới, đăng nhập lại bằng PIN mới và kiểm tra lại hồ sơ, ảnh chân dung để chứng minh dữ liệu đã tự động tái mã hóa nguyên tử trên thẻ.</li>
             </ol>
