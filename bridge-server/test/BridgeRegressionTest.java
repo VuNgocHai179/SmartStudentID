@@ -296,6 +296,105 @@ public class BridgeRegressionTest {
                 assertSw("6983", apdu("801000000431323334"));
             }
         });
+        check("virtual INS 20 accepts 1 to 240 bytes like the applet", () -> {
+            newCard("123456", true, false);
+            mount(SID, INFO);
+            assertSw("9000", apdu(SELECT_CAMPUS));
+            assertSw("9000", apdu("8010000006313233343536"));
+            assertSw("6700", apdu("8020000000"));
+            assertSw("6700", apdu("80200000F1" + zeros(241)));
+            assertEquals(hex(INFO.getBytes(StandardCharsets.UTF_8)) + "9000", apdu("8021000000"));
+            assertSw("9000", apdu("80200000F0" + zeros(240)));
+        });
+        check("PC station checks the PIN, reads the profile and counts the tries", () -> {
+            newCard("123456", true, false);
+            mount(SID, INFO);
+            String read = reader("READ", "123456", "", "");
+            assertHas(read, "\"success\":true", "\"studentId\":\"TEST01\"", "\"fullName\":\"Test Student\"",
+                    "\"triesLeft\":3");
+            assertHas(reader("READ", "000000", "", ""), "\"success\":false", "\"swHex\":\"63C2\"", "\"triesLeft\":2");
+            assertHas(reader("READ", "1234", "", ""), "\"success\":false", "\"triesLeft\":-1");
+            assertHas(reader("STATUS", "", "", ""), "\"success\":true", "\"triesLeft\":2");
+            assertSw("6982", apdu("8021000000"));
+            reader("READ", "000000", "", "");
+            assertHas(reader("READ", "000000", "", ""), "\"swHex\":\"6983\"", "\"triesLeft\":0");
+            assertHas(reader("READ", "123456", "", ""), "\"success\":false", "\"swHex\":\"6983\"");
+            assertHas(reader("UNBLOCK", "", "", "00000000"), "\"success\":false", "\"swHex\":\"63C4\"");
+            assertHas(reader("UNBLOCK", "", "", "88888888"), "\"success\":true", "\"triesLeft\":3");
+            assertHas(reader("READ", "123456", "", ""), "\"success\":true", "\"fullName\":\"Test Student\"");
+        });
+        check("PC station changes the PIN and keeps the profile", () -> {
+            newCard("123456", true, false);
+            exec("UPDATE cards SET must_change_pin = 1 WHERE student_id = '" + SID + "'");
+            mount(SID, INFO);
+            for (String bad : new String[]{"1234", "12345678", "abcdef", "123456"}) {
+                assertHas(reader("CHANGE_PIN", "123456", bad, ""), "\"success\":false", "\"swHex\":\"\"");
+            }
+            assertHas(reader("CHANGE_PIN", "123456", "246810", ""), "\"success\":true", "\"triesLeft\":3");
+            assertHas(DatabaseManager.getCardPinStatusJson(SID), "\"mustChangePin\":false");
+            assertHas(reader("READ", "123456", "", ""), "\"success\":false", "\"swHex\":\"63C2\"");
+            assertHas(reader("READ", "246810", "", ""), "\"success\":true", "\"fullName\":\"Test Student\"");
+        });
+        check("PC station writes the profile to the card and the DB", () -> {
+            newCard("123456", true, false);
+            mount(SID, INFO);
+            String ok = reader("WRITE", "123456", "", "", SID, "Nguyễn Văn Á", "29/02/2004", "CT7D", "An toàn thông tin");
+            assertHas(ok, "\"success\":true", "\"fullName\":\"Nguyễn Văn Á\"");
+            assertHas(reader("READ", "123456", "", ""), "\"fullName\":\"Nguyễn Văn Á\"", "\"className\":\"CT7D\"");
+            assertEquals("Nguyễn Văn Á|29/02/2004|CT7D|An toàn thông tin", profileRow());
+            String[][] bad = {
+                    {"VICTIM", "Other", "01/01/2003", "CT7C", "CNTT"},
+                    {SID, "A|B", "01/01/2003", "CT7C", "CNTT"},
+                    {SID, "", "01/01/2003", "CT7C", "CNTT"},
+                    {SID, "Other", "29/02/2003", "CT7C", "CNTT"},
+                    {SID, "Ữ".repeat(80), "01/01/2003", "CT7C", "CNTT"}};
+            for (String[] p : bad) {
+                assertHas(reader("WRITE", "123456", "", "", p), "\"success\":false");
+            }
+            assertEquals("Nguyễn Văn Á|29/02/2004|CT7D|An toàn thông tin", profileRow());
+            assertHas(reader("READ", "123456", "", ""), "\"fullName\":\"Nguyễn Văn Á\"");
+        });
+        check("PC station updates the DB only for the registered chip on PC/SC", () -> {
+            FakeReader r = insertChip(0);
+            putProfile(r, INFO);
+            assertHas(reader("WRITE", "123456", "", "", SID, "Chip Name", "01/01/2003", "CT7C", "CNTT"),
+                    "\"success\":true", "\"dbUpdated\":true");
+            assertEquals("Chip Name|01/01/2003|CT7C|CNTT", profileRow());
+            exec("UPDATE cards SET must_change_pin = 1 WHERE student_id = '" + SID + "'");
+            assertHas(reader("CHANGE_PIN", "123456", "246810", ""), "\"success\":true", "\"dbUpdated\":true");
+            assertHas(DatabaseManager.getCardPinStatusJson(SID), "\"mustChangePin\":false");
+            assertEquals("Chip Name|01/01/2003|CT7C|CNTT", profileRow());
+
+            storeForeignKey(SID);
+            assertHas(reader("WRITE", "246810", "", "", SID, "Fake Name", "01/01/2003", "CT7C", "CNTT"),
+                    "\"success\":true", "\"dbUpdated\":false");
+            assertEquals("Chip Name|01/01/2003|CT7C|CNTT", profileRow());
+        });
+        check("PC station stops when the PC/SC card is removed instead of using the virtual card", () -> {
+            FakeReader r = insertChip(0);
+            putProfile(r, INFO);
+            mount(SID, INFO);
+            r.failAtIns = 0x20;
+            assertHas(reader("WRITE", "123456", "", "", SID, "Lost Name", "01/01/2003", "CT7C", "CNTT"),
+                    "\"success\":false");
+            assertEquals("Test Student|01/01/2003|CT7C|CNTT", profileRow());
+            field("pcscChannel").set(null, r);
+            r.failAtIns = 0xA4;
+            assertHas(reader("READ", "123456", "", ""), "\"success\":false", "\"triesLeft\":-1");
+        });
+        check("PC station refuses to change a revoked chip", () -> {
+            FakeReader r = insertChip(0);
+            putProfile(r, INFO);
+            assertTrue("revoked", DatabaseManager.revokeCard(SID, "lost", "admin", "CARD_ADMIN"));
+            assertHas(reader("CHANGE_PIN", "123456", "246810", ""), "\"success\":false", "thu hồi");
+            assertHas(reader("READ", "123456", "", ""), "\"success\":true");
+        });
+        check("PC web console has the PIN and profile screen", () -> {
+            Method m = BridgeServer.class.getDeclaredMethod("buildPcLoaderHtml");
+            m.setAccessible(true);
+            assertHas((String) m.invoke(null), "id='tab-chip'", "/api/reader/card", "chipAction('CHANGE_PIN')",
+                    "chipAction('WRITE')", "chipAction('UNBLOCK')");
+        });
         check("two virtual cards with the same PIN and profile have different AES ciphertexts (salted)", () -> {
             newCard("123456", true, false);
             mount(SID, "SAME|Same Name|01/01/2003|CT7C|CNTT");
@@ -425,6 +524,8 @@ public class BridgeRegressionTest {
             BridgeServer.clearApduTrace();
             BridgeServer.recordApduTrace("PHONE", bytes("8010000006313233343536"), new byte[0], 0x9000, 3L);
             String allJson = BridgeServer.getApduTraceJsonSince(0L);
+            // The sequence goes on from the entries of earlier tests.
+            long phoneSeq = Long.parseLong(allJson.replaceAll("(?s).*?\"seq\":(\\d+).*", "$1"));
             assertTrue("has VERIFY_PIN label", allJson.contains("VERIFY_PIN (0x10)"));
             assertTrue("has PHONE source", allJson.contains("\"source\":\"PHONE\""));
 
@@ -437,7 +538,7 @@ public class BridgeRegressionTest {
             String walletRsaJson = (String) mInspect.invoke(null, "RSA_WALLET");
             assertTrue("RSA wallet inspect succeeded", walletRsaJson.contains("\"ok\":true") && walletRsaJson.contains("\"modulusLen\":128"));
 
-            String delta = BridgeServer.getApduTraceJsonSince(1L);
+            String delta = BridgeServer.getApduTraceJsonSince(phoneSeq);
             assertTrue("sinceSeq excludes first PHONE entry", !delta.contains("VERIFY_PIN (0x10)"));
             assertTrue("sinceSeq includes GET_RAW_AES_CIPHERTEXT", delta.contains("GET_RAW_AES_CIPHERTEXT (0x21 P1=01)"));
             BridgeServer.clearApduTrace();
@@ -758,6 +859,37 @@ public class BridgeRegressionTest {
 
         @Override
         public void close() {
+        }
+    }
+
+    /** Runs one action of the PC station: pin, new PIN, PUK, then the profile fields when it writes one. */
+    private static String reader(String action, String pin, String newPin, String puk, String... profile)
+            throws Exception {
+        Method m = BridgeServer.class.getDeclaredMethod("operateReaderCard", String.class, String.class, String.class,
+                String.class, String[].class, String.class, String.class);
+        m.setAccessible(true);
+        return (String) m.invoke(null, action, pin, newPin, puk, profile, "admin", "CARD_ADMIN");
+    }
+
+    private static void putProfile(FakeReader r, String info) {
+        byte[] data = info.getBytes(StandardCharsets.UTF_8);
+        assertSw("9000", hex(r.chip.processApdu(bytes(SELECT_CAMPUS))));
+        assertSw("9000", hex(r.chip.processApdu(bytes("8010000006313233343536"))));
+        assertSw("9000", hex(r.chip.processApdu(bytes("80200000" + String.format("%02X", data.length) + hex(data)))));
+    }
+
+    private static String profileRow() throws Exception {
+        try (Connection c = DatabaseManager.getConnection();
+             PreparedStatement ps = c.prepareStatement("SELECT full_name || '|' || dob || '|' || class_name || '|' "
+                     + "|| department FROM cards WHERE student_id = '" + SID + "'");
+             ResultSet rs = ps.executeQuery()) {
+            return rs.next() ? rs.getString(1) : "missing";
+        }
+    }
+
+    private static void assertHas(String text, String... parts) {
+        for (String part : parts) {
+            if (!text.contains(part)) throw new AssertionError("expected " + part + " in " + text);
         }
     }
 
