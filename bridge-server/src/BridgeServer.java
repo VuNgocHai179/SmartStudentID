@@ -86,7 +86,8 @@ public class BridgeServer {
     private static final ConcurrentHashMap<String, Long> consumedPinChangeProofs = new ConcurrentHashMap<>();
     private static final ConcurrentHashMap<String, AuthChallenge> pendingAuthChallenges = new ConcurrentHashMap<>();
     private static final SecureRandom SECURE_RANDOM = new SecureRandom();
-    private static final String CARD_PIN_PATTERN = "[0-9]{6}";
+    private static final int CARD_PIN_LENGTH = 6;
+    private static final String CARD_PIN_PATTERN = "[0-9]{" + CARD_PIN_LENGTH + "}";
     private static final int MAX_APDU_TRACE = 200;
     private static final ArrayDeque<ApduTraceEntry> apduTraceLog = new ArrayDeque<>();
     private static final AtomicLong apduTraceSeq = new AtomicLong(0L);
@@ -4971,6 +4972,7 @@ public class BridgeServer {
             switch (ins) {
                 case 0x10: {
                     if (walletAdminLocked || walletPinTries == 0) return swOnly(0x6983);
+                    if (cdata.length != CARD_PIN_LENGTH) return swOnly(0x6700);
                     String inputPin = new String(cdata, StandardCharsets.UTF_8);
                     if (verifyWalletPin(inputPin)) {
                         walletPinTries = 3;
@@ -4993,7 +4995,7 @@ public class BridgeServer {
                     int oldLen = cdata[0] & 0xFF;
                     if (1 + oldLen >= cdata.length) return swOnly(0x6700);
                     int newLen = cdata[1 + oldLen] & 0xFF;
-                    if (2 + oldLen + newLen != cdata.length || newLen < 4 || newLen > 8) return swOnly(0x6700);
+                    if (2 + oldLen + newLen != cdata.length || newLen != CARD_PIN_LENGTH) return swOnly(0x6700);
                     String oldPin = new String(cdata, 1, oldLen, StandardCharsets.UTF_8);
                     if (!verifyWalletPin(oldPin)) {
                         walletPinValidated = false;
@@ -5093,6 +5095,7 @@ public class BridgeServer {
             switch (ins) {
                     case 0x10: {
                         if (adminLocked || pinTriesRemaining == 0) return swOnly(0x6983);
+                        if (cdata.length != CARD_PIN_LENGTH) return swOnly(0x6700);
                         String inputPin = new String(cdata, StandardCharsets.UTF_8);
                         if (verifyCampusPin(inputPin)) {
                             pinTriesRemaining = 3;
@@ -5117,7 +5120,7 @@ public class BridgeServer {
                         if (1 + oldLen >= cdata.length) return swOnly(0x6700);
                         byte newLen = cdata[1 + oldLen];
                         if (2 + oldLen + (newLen & 0xFF) != cdata.length
-                                || newLen < 4 || newLen > 8) return swOnly(0x6700);
+                                || newLen != CARD_PIN_LENGTH) return swOnly(0x6700);
                         String oldPin = new String(cdata, 1, oldLen, StandardCharsets.UTF_8);
                         if (!verifyCampusPin(oldPin)) {
                             pinValidated = false;

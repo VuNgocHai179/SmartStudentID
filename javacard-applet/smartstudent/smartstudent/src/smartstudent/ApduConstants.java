@@ -61,8 +61,7 @@ final class ApduConstants {
     // PIN, PUK & cryptographic sizing
     static final byte PIN_TRY_LIMIT = (byte) 3;
     static final byte PUK_TRY_LIMIT = (byte) 5;
-    static final byte MIN_PIN_SIZE = (byte) 4;
-    static final byte MAX_PIN_SIZE = (byte) 8;
+    static final byte PIN_SIZE = (byte) 6;
     static final byte PUK_SIZE = (byte) 8;
 
     static final short AES_BLOCK_SIZE = (short) 16;
