@@ -100,7 +100,7 @@ flowchart TB
 
 | INS | Tên lệnh | Tham số `P1` / `P2` | Dữ liệu gửi (`CDATA`) | Dữ liệu nhận & Xử lý trên Thẻ |
 | :---: | :--- | :--- | :--- | :--- |
-| `0x10` | `INS_VERIFY_PIN` | `0x00`, `0x00` | Mã PIN (4–8 bytes) | Kiểm tra PIN (tối đa 3 lần sai), dẫn xuất khóa AES từ PIN. Trả về `9000`, `63CX` hoặc `6983`. |
+| `0x10` | `INS_VERIFY_PIN` | `0x00`, `0x00` | Mã PIN (đúng 6 bytes) | Kiểm tra PIN (tối đa 3 lần sai), dẫn xuất khóa AES từ PIN. Trả về `9000`, `63CX` hoặc `6983`. |
 | `0x11` | `INS_CHANGE_PIN` | `0x00`, `0x00` | `[LenOld][OldPIN][LenNew][NewPIN]` | Giải mã dữ liệu bằng khóa AES từ PIN cũ $\rightarrow$ Đổi PIN & tạo khóa AES từ PIN mới $\rightarrow$ Tái mã hóa dữ liệu (Atomic). |
 | `0x12` | `INS_UNBLOCK_CARD_PUK` | `P1=00`: Mở khóa & khôi phục PIN mặc định<br>`P1=01`: Khóa thẻ bằng PUK | Mã PUK Admin (8 bytes) | Mở khóa thẻ / khóa thẻ, khôi phục PIN mặc định và tái mã hóa dữ liệu theo PIN mặc định. |
 | `0x13` | `INS_GET_PUBLIC_KEY` | `P1=00`: Gen mới + Lấy N<br>`P1=01`: Lấy Modulus N<br>`P1=02`: Lấy Exponent E | Rỗng | Sinh cặp khóa `RSA-1024` trên thẻ và xuất khóa công khai `(N, E)`. |
@@ -126,7 +126,7 @@ flowchart TB
   - [x] Lên được ý tưởng chung cho bài toán, mô tả rõ ràng, chi tiết các chức năng.
   - [x] Tạo mã PIN, thay đổi, kiểm tra mã PIN, có cơ chế giới hạn số lần nhập sai (3 lần khóa thẻ + mở khóa bằng PUK).
   - [x] Triển khai lưu thông tin cá nhân + ảnh lên thẻ và thay đổi thông tin.
-  - [ ] **Cần hoàn thiện thêm cho Mốc 1:** Tích hợp giao diện điều khiển trực tiếp trên máy tính (`PC Web/Desktop Dashboard` chạy tại `http://localhost:8080`) để demo trực tiếp trên PC bên cạnh App Android.
+  - [x] Giao diện điều khiển trực tiếp trên máy tính (`PC Web Dashboard` chạy tại `http://localhost:8080`, tab **PIN và hồ sơ** đọc/ghi hồ sơ, đổi PIN, mở khóa PUK) để demo trực tiếp trên PC bên cạnh App Android.
 
 ### 🚩 MỐC 2 (14/12/2026) – Mã hóa AES (Khóa từ PIN), Xác thực RSA & Nạp tiền/Thanh toán
 * **Yêu cầu tối thiểu của giảng viên:**
