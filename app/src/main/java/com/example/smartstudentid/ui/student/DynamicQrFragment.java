@@ -172,16 +172,16 @@ public class DynamicQrFragment extends Fragment {
 
     private void refreshStudentSubtitle() {
         StudentCardRecord profile = cacheManager.getStudentProfile();
-        if (profile != null && profile.getStudentId() != null) {
+        if (!StudentCardRecord.idOf(profile).isEmpty()) {
             tvQrStudentSubtitle.setText(profile.getFullName() + " • "
                     + profile.getStudentId() + " • Lớp " + profile.getClassName());
+        } else {
+            tvQrStudentSubtitle.setText("Chưa có hồ sơ thẻ");
         }
     }
 
     private String getCurrentStudentId() {
-        StudentCardRecord profile = cacheManager.getStudentProfile();
-        return (profile != null && profile.getStudentId() != null && !profile.getStudentId().isEmpty())
-                ? profile.getStudentId() : "CT070318";
+        return StudentCardRecord.idOf(cacheManager.getStudentProfile());
     }
 
     private void refreshAllAttendanceData() {
@@ -235,6 +235,15 @@ public class DynamicQrFragment extends Fragment {
 
     private void loadActiveSessionsFromServer() {
         final String studentId = getCurrentStudentId();
+        if (studentId.isEmpty()) {
+            // Without an ID the server would answer for the card on the reader.
+            ApduClient.ActiveSessionsPayload empty = new ApduClient.ActiveSessionsPayload();
+            empty.serverReachable = true;
+            renderActiveSessionsPayload(empty);
+            renderCourseProgressList(empty);
+            tvNoActiveSessionHint.setText(StudentCardRecord.NO_PROFILE_MESSAGE);
+            return;
+        }
         ApduThreadPool.getInstance().execute(
                 () -> ApduClient.getInstance().fetchActiveAttendanceSessions(studentId),
                 (payload, mainBlockedMs, totalMs) -> {
@@ -477,8 +486,12 @@ public class DynamicQrFragment extends Fragment {
             Toast.makeText(requireContext(), "Đang xử lý điểm danh, vui lòng đợi...", Toast.LENGTH_SHORT).show();
             return;
         }
-        isCheckInProcessing = true;
         final String studentId = getCurrentStudentId();
+        if (studentId.isEmpty()) {
+            Toast.makeText(requireContext(), StudentCardRecord.NO_PROFILE_MESSAGE, Toast.LENGTH_LONG).show();
+            return;
+        }
+        isCheckInProcessing = true;
         final String verifiedPin = pinSessionManager.getTransientVerifiedPin();
 
         tvAttendanceSignResult.setVisibility(View.VISIBLE);
@@ -972,6 +985,11 @@ public class DynamicQrFragment extends Fragment {
 
     private void renderAttendanceHistory() {
         final String studentId = getCurrentStudentId();
+        if (studentId.isEmpty()) {
+            // Without an ID the server would answer with every student's history.
+            latestAttendanceHistory.clear();
+            return;
+        }
         ApduThreadPool.getInstance().execute(
                 () -> ApduClient.getInstance().fetchAttendanceByStudentFromServerDb(studentId),
                 (history, mainBlockedMs, totalMs) -> {
