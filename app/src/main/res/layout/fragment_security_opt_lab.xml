@@ -55,7 +55,7 @@
                         android:layout_height="wrap_content"
                         android:layout_marginStart="8dp"
                         android:layout_weight="1"
-                        android:text="Số tài khoản: CT070318"
+                        android:text="Số tài khoản: —"
                         android:textColor="#D1FAE5"
                         android:textSize="11sp"
                         android:textStyle="bold" />
@@ -125,7 +125,7 @@
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
                     android:layout_marginTop="4dp"
-                    android:text="Chủ ví: Vũ Ngọc Hải"
+                    android:text="Chủ ví: chưa có hồ sơ thẻ"
                     android:textColor="#D1FAE5"
                     android:textSize="12sp" />
 

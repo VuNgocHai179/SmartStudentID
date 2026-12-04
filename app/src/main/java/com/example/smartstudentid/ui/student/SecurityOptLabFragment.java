@@ -278,10 +278,7 @@ public class SecurityOptLabFragment extends Fragment {
     }
 
     private String getCurrentStudentId() {
-        StudentCardRecord rec = encryptedCacheManager.getStudentProfile();
-        return (rec != null && rec.getStudentId() != null && !rec.getStudentId().isEmpty())
-                ? rec.getStudentId()
-                : "CT070318";
+        return StudentCardRecord.idOf(encryptedCacheManager.getStudentProfile());
     }
 
     private void bindCachedHeader() {
@@ -289,10 +286,10 @@ public class SecurityOptLabFragment extends Fragment {
         String id = getCurrentStudentId();
         String name = (rec != null && rec.getFullName() != null && !rec.getFullName().isEmpty())
                 ? rec.getFullName()
-                : "Vũ Ngọc Hải";
+                : "chưa có hồ sơ thẻ";
         currentLiveBalance = (rec != null) ? rec.getWalletBalance() : 0;
 
-        tvWalletAccountNumber.setText("Số tài khoản: " + id);
+        tvWalletAccountNumber.setText("Số tài khoản: " + (id.isEmpty() ? "—" : id));
         tvWalletOwnerInfo.setText("Chủ ví: " + name);
         renderBalanceText();
     }
@@ -304,6 +301,10 @@ public class SecurityOptLabFragment extends Fragment {
     private void handleActionClick(boolean isCredit) {
         if (isProcessing) {
             Toast.makeText(requireContext(), "Đang xử lý giao dịch, vui lòng chờ...", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        if (getCurrentStudentId().isEmpty()) {
+            Toast.makeText(requireContext(), StudentCardRecord.NO_PROFILE_MESSAGE, Toast.LENGTH_LONG).show();
             return;
         }
         long rawAmount = parseAmountInput(isCredit ? etWalletCreditAmount : etWalletDebitAmount);
@@ -814,6 +815,13 @@ public class SecurityOptLabFragment extends Fragment {
 
     private void loadWalletTransactions() {
         String studentId = getCurrentStudentId();
+        if (studentId.isEmpty()) {
+            // Without an ID the server would answer with every student's transactions.
+            currentDisplaySource.clear();
+            updateCashflowTotals();
+            renderFilteredTransactions();
+            return;
+        }
         ApduThreadPool.getInstance().execute(
                 () -> ApduClient.getInstance().fetchWalletTransactionsByStudent(studentId),
                 (serverList, mainBlockedMs, totalMs) -> {

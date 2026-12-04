@@ -48,7 +48,7 @@
                 android:layout_height="wrap_content"
                 android:ellipsize="end"
                 android:maxLines="1"
-                android:text="Vũ Ngọc Hải • CT7C"
+                android:text="Chưa có hồ sơ thẻ"
                 android:textColor="@color/slate_900"
                 android:textSize="16sp"
                 android:textStyle="bold" />

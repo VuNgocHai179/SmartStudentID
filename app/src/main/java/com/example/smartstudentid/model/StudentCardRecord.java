@@ -65,6 +65,14 @@ public class StudentCardRecord {
         return record;
     }
 
+    public static final String NO_PROFILE_MESSAGE =
+            "Chưa đọc được hồ sơ thẻ. Hãy đặt thẻ lên đầu đọc rồi đăng nhập lại.";
+
+    /** The student ID of a cached profile, or "" when there is none. Never another student's ID. */
+    public static String idOf(StudentCardRecord record) {
+        return record != null && record.studentId != null ? record.studentId.trim() : "";
+    }
+
     /**
      * Formats the profile into a pipe-delimited string for INS 0x20 encryption on the card.
      */

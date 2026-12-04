@@ -504,6 +504,12 @@ public class CardProfileFragment extends Fragment {
         if (identityQrDialog != null && identityQrDialog.isShowing()) {
             return;
         }
+        StudentCardRecord profile = encryptedCacheManager.getStudentProfile();
+        String studentId = StudentCardRecord.idOf(profile);
+        if (studentId.isEmpty()) {
+            Toast.makeText(requireContext(), StudentCardRecord.NO_PROFILE_MESSAGE, Toast.LENGTH_LONG).show();
+            return;
+        }
 
         View popupView = LayoutInflater.from(requireContext()).inflate(R.layout.dialog_identity_qr, null, false);
         Dialog dialog = new Dialog(requireContext());
@@ -524,10 +530,8 @@ public class CardProfileFragment extends Fragment {
         SwitchMaterial swFlagSecure = popupView.findViewById(R.id.swIdentityFlagSecure);
         MaterialButton btnClose = popupView.findViewById(R.id.btnCloseIdentityQr);
 
-        StudentCardRecord profile = encryptedCacheManager.getStudentProfile();
-        String studentId = (profile != null && profile.getStudentId() != null) ? profile.getStudentId() : "CT070318";
-        String fullName = (profile != null && profile.getFullName() != null) ? profile.getFullName() : "Vũ Ngọc Hải";
-        String className = (profile != null && profile.getClassName() != null) ? profile.getClassName() : "CT7C";
+        String className = profile.getClassName() != null ? profile.getClassName() : "";
+        String fullName = profile.getFullName() != null ? profile.getFullName() : "";
         tvInfo.setText(fullName + " • " + studentId + " • Lớp " + className);
 
         if (getActivity() instanceof BaseSecureActivity) {
