@@ -2,7 +2,10 @@ package com.example.smartstudentid.apdu;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
+
+import com.example.smartstudentid.security.RsaCardVerifier;
 
 import org.junit.After;
 import org.junit.Before;
@@ -18,16 +21,20 @@ import java.nio.charset.StandardCharsets;
 import java.util.List;
 import java.util.concurrent.CopyOnWriteArrayList;
 
-/** A command that may have reached the card must not be sent again or answered by the offline simulator. */
+/** Only a card answers a command: a lost one is not sent again, and an empty or missing reader is reported. */
 public class ApduClientTransportTest {
 
     private final List<String> requests = new CopyOnWriteArrayList<>();
     private final ApduClient client = ApduClient.getInstance();
     private ServerSocket server;
+    private final String[] knownBridges = ApduClient.candidateBaseUrls;
     private volatile String dropRequestsContaining;
+    private volatile boolean readerEmpty;
+    private volatile String statusJson = "{}";
 
     @Before
     public void startBridge() throws Exception {
+        ApduClient.candidateBaseUrls = new String[0]; // a real bridge may be running on this PC
         server = new ServerSocket(0, 50, InetAddress.getByName("127.0.0.1"));
         Thread t = new Thread(this::serve);
         t.setDaemon(true);
@@ -38,6 +45,7 @@ public class ApduClientTransportTest {
     @After
     public void stopBridge() throws Exception {
         server.close();
+        ApduClient.candidateBaseUrls = knownBridges;
     }
 
     @Test
@@ -78,35 +86,87 @@ public class ApduClientTransportTest {
         assertEquals("fallback was used", false, "fallback".equals(res.extractMessage("fallback")));
     }
 
-    /** Runs on the offline card itself: a SELECT through the client could reach a real bridge on this PC. */
     @Test
-    public void offlineCardAcceptsOnlySixDigitPins() {
-        for (byte[] aid : new byte[][]{ApduCommands.APPLET_AID, ApduCommands.WALLET_APPLET_AID}) {
-            ApduClient.LocalFallbackCardEngine card = new ApduClient.LocalFallbackCardEngine();
-            assertTrue(offline(card, 0x00, 0xA4, 0x04, aid).endsWith("9000"));
-            assertEquals("6700", offlinePin(card, 0x10, "1234"));
-            assertEquals("6700", offlinePin(card, 0x10, "12345678"));
-            assertEquals("63C2", offlinePin(card, 0x10, "000000"));
-            assertEquals("9000", offlinePin(card, 0x10, "123456"));
-            assertEquals("6700", offlinePin(card, 0x11, "\006123456\00512345"));
-            assertEquals("6700", offlinePin(card, 0x11, "\006123456\0071234567"));
-            assertEquals("9000", offlinePin(card, 0x11, "\006123456\006654321"));
-            assertEquals("9000", offlinePin(card, 0x10, "654321"));
+    public void withoutABridgeNoCommandIsAnswered() throws Exception {
+        server.close();
+
+        CardResponse select = client.selectCampusApplet();
+        CardResponse pin = client.sendApdu((byte) 0x80, (byte) 0x10, (byte) 0, (byte) 0, "123456".getBytes());
+
+        for (CardResponse resp : new CardResponse[]{select, pin}) {
+            assertFalse(resp.isSuccess());
+            assertEquals(0, resp.getData().length);
+            assertEquals(CardResponse.NO_READER_MESSAGE, resp.connectionError());
+            assertFalse("the command did not run", resp.isResultUnknown());
         }
     }
 
-    private static String offlinePin(ApduClient.LocalFallbackCardEngine card, int ins, String data) {
-        return offline(card, 0x80, ins, 0x00, data.getBytes(StandardCharsets.UTF_8));
+    @Test
+    public void emptyReaderIsReportedAndThePinIsNotSent() {
+        readerEmpty = true;
+
+        assertEquals(CardResponse.NO_CARD_MESSAGE, client.selectCampusApplet().connectionError());
+        client.ensureCampusAppletSelected("123456");
+        CardResponse pin = client.sendApdu((byte) 0x80, (byte) 0x10, (byte) 0, (byte) 0, "123456".getBytes());
+
+        assertEquals(CardResponse.NO_CARD_MESSAGE, pin.connectionError());
+        assertEquals(0, requestsContaining("8010"));
     }
 
-    private static String offline(ApduClient.LocalFallbackCardEngine card, int cla, int ins, int p1, byte[] data) {
-        byte[] frame = new byte[5 + data.length];
-        frame[0] = (byte) cla;
-        frame[1] = (byte) ins;
-        frame[2] = (byte) p1;
-        frame[4] = (byte) data.length;
-        System.arraycopy(data, 0, frame, 5, data.length);
-        return ApduCommands.bytesToHexCompact(card.processApdu(frame));
+    @Test
+    public void cardTakenOutMidwayEndsTheSession() {
+        assertTrue(client.selectCampusApplet().isSuccess());
+        readerEmpty = true;
+        CardResponse resp = client.sendApdu((byte) 0x80, (byte) 0x30, (byte) 0, (byte) 0, null);
+        assertEquals(CardResponse.NO_CARD_MESSAGE, resp.connectionError());
+        assertNull("a lost avatar is not an empty one", client.downloadAvatarInChunks(false));
+
+        readerEmpty = false;
+        requests.clear();
+        client.ensureCampusAppletSelected("123456");
+
+        assertEquals(2, requests.size());
+        assertTrue(requests.get(0).contains("00A40400"));
+        assertTrue(requests.get(1).contains("80100000"));
+    }
+
+    @Test
+    public void wrongPinIsTheCardsAnswerNotAConnectionError() {
+        assertNull(new CardResponse(null, 0x63C2, 1, "", "").connectionError());
+        assertEquals("sai PIN", new CardResponse(null, 0x63C2, 1, "", "").failureMessage("sai PIN"));
+    }
+
+    @Test
+    public void pollNamesOnlyTheStudentWhoseCardIsOnTheReader() throws Exception {
+        String info = "CT070301|An|01/01/2003|CT7C|CNTT";
+        statusJson = "{\"tapEventId\":5,\"cardPresent\":true,\"activeStudentInfo\":\"" + info + "\"}";
+        client.pollBridgeCardTapEvent();
+        assertEquals(info, client.getReaderStudentInfo());
+        assertNull(client.getReaderProblem());
+
+        statusJson = "{\"tapEventId\":6,\"cardPresent\":true,\"activeStudentInfo\":\"\"}";
+        assertTrue(client.pollBridgeCardTapEvent());
+        assertEquals("", client.getReaderStudentInfo());
+        assertTrue(client.getReaderProblem().contains("chưa được cấp"));
+
+        statusJson = "{\"tapEventId\":6,\"cardPresent\":false,\"activeStudentInfo\":\"\"}";
+        assertFalse(client.pollBridgeCardTapEvent());
+        assertEquals(CardResponse.NO_CARD_MESSAGE, client.getReaderProblem());
+
+        server.close();
+        assertFalse(client.pollBridgeCardTapEvent());
+        assertEquals(CardResponse.NO_READER_MESSAGE, client.getReaderProblem());
+    }
+
+    @Test
+    public void cardLoginWithoutABridgeIsNotVerified() throws Exception {
+        server.close();
+
+        RsaCardVerifier.VerificationResult res = new RsaCardVerifier().performChallengeResponse("CT070318");
+
+        assertFalse(res.isVerified());
+        assertFalse(res.isServerVerified());
+        assertEquals(CardResponse.NO_READER_MESSAGE, res.getMessage());
     }
 
     private long requestsContaining(String text) {
@@ -118,6 +178,7 @@ public class ApduClientTransportTest {
             try (Socket s = server.accept()) {
                 BufferedReader in = new BufferedReader(new InputStreamReader(s.getInputStream(), StandardCharsets.UTF_8));
                 int length = 0;
+                String requestLine = in.readLine();
                 for (String line = in.readLine(); line != null && !line.isEmpty(); line = in.readLine()) {
                     if (line.toLowerCase().startsWith("content-length:")) {
                         length = Integer.parseInt(line.substring(15).trim());
@@ -130,8 +191,11 @@ public class ApduClientTransportTest {
                 requests.add(text);
                 String drop = dropRequestsContaining;
                 if (drop != null && text.contains(drop)) continue;
-                String json = "{\"data\":\"\",\"sw\":\"9000\"}";
-                s.getOutputStream().write(("HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Length: " + json.length()
+                boolean noCard = readerEmpty && requestLine.contains("/api/apdu");
+                String json = noCard ? "{\"errorCode\":\"NO_CARD\"}"
+                        : requestLine.contains("/api/status") ? statusJson : "{\"data\":\"\",\"sw\":\"9000\"}";
+                s.getOutputStream().write(("HTTP/1.1 " + (noCard ? "409 Conflict" : "200 OK")
+                        + "\r\nConnection: close\r\nContent-Length: " + json.length()
                         + "\r\n\r\n" + json).getBytes(StandardCharsets.UTF_8));
             } catch (IOException ignored) {
             }

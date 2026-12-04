@@ -54,8 +54,11 @@ public class LocalCacheManager {
         int apduCount = 0;
 
         // 1. SELECT SmartCampusApplet (00 A4 04 00)
-        apduClient.selectCampusApplet();
+        CardResponse selected = apduClient.selectCampusApplet();
         apduCount++;
+        if (!selected.isSuccess()) {
+            return keepCachedProfile(selected, apduCount, startNs);
+        }
 
         // 2. VERIFY PIN (80 10 00 00)
         String safePin = (pin != null && !pin.isEmpty()) ? pin : "123456";
@@ -73,14 +76,7 @@ public class LocalCacheManager {
         boolean infoReadOk = infoResp.isSuccess() && infoParts.length >= 2
                 && !infoParts[1].trim().isEmpty();
         if (!infoReadOk) {
-            // Card locked / info not readable: keep the last known good profile instead of
-            // overwriting the encrypted cache (and the server DB) with a blank record.
-            StudentCardRecord cached = encryptedCache.getStudentProfile();
-            if (cached == null) {
-                cached = new StudentCardRecord();
-            }
-            long fallbackElapsed = Math.max(12, (System.nanoTime() - startNs) / 1_000_000);
-            return new ProfileLoadResult(cached, true, apduCount, fallbackElapsed);
+            return keepCachedProfile(infoResp, apduCount, startNs);
         }
         StudentCardRecord record = StudentCardRecord.fromPipeDelimitedString(infoUtf8);
 
@@ -110,12 +106,14 @@ public class LocalCacheManager {
             walletPinCandidate = safePin;
         }
         if (walletPinCandidate != null && !walletPinCandidate.isEmpty()) {
-            apduClient.selectWalletApplet();
+            CardResponse walletPinResp = apduClient.selectWalletApplet();
             apduCount++;
-            CardResponse walletPinResp = apduClient.sendApdu(ApduCommands.CLA_SMART_STUDENT,
-                    ApduCommands.INS_VERIFY_PIN, (byte) 0x00, (byte) 0x00,
-                    walletPinCandidate.getBytes(StandardCharsets.UTF_8));
-            apduCount++;
+            if (walletPinResp.isSuccess()) {
+                walletPinResp = apduClient.sendApdu(ApduCommands.CLA_SMART_STUDENT,
+                        ApduCommands.INS_VERIFY_PIN, (byte) 0x00, (byte) 0x00,
+                        walletPinCandidate.getBytes(StandardCharsets.UTF_8));
+                apduCount++;
+            }
             if (walletPinResp.isSuccess()) {
                 apduClient.setTransientWalletPin(walletPinCandidate);
                 CardResponse balResp = apduClient.sendApdu(ApduCommands.CLA_SMART_STUDENT,
@@ -129,21 +127,29 @@ public class LocalCacheManager {
                             | (balData[3] & 0xFF);
                     record.setWalletBalance(balance);
                 }
-            } else {
+            } else if (walletPinResp.connectionError() == null) {
                 apduClient.setAutoWalletPinSyncBlocked(true);
             }
         }
-        apduClient.selectCampusApplet();
-        apduCount++;
-        apduClient.sendApdu(ApduCommands.CLA_SMART_STUDENT, ApduCommands.INS_VERIFY_PIN,
-                (byte) 0x00, (byte) 0x00, safePin.getBytes(StandardCharsets.UTF_8));
-        apduCount++;
+        apduClient.selectCampusAppletWithPin(safePin);
+        apduCount += 2;
 
         // Save into EncryptedSharedPreferences for subsequent fast loads
         encryptedCache.saveStudentProfile(record);
 
         long elapsedMs = Math.max(12, (System.nanoTime() - startNs) / 1_000_000);
         return new ProfileLoadResult(record, false, apduCount, elapsedMs);
+    }
+
+    /**
+     * Card not readable: keeps the last known good profile instead of overwriting the encrypted cache
+     * (and the server DB) with a blank record.
+     */
+    private ProfileLoadResult keepCachedProfile(CardResponse failure, int apduCount, long startNs) {
+        StudentCardRecord cached = encryptedCache.getStudentProfile();
+        long elapsedMs = Math.max(12, (System.nanoTime() - startNs) / 1_000_000);
+        return new ProfileLoadResult(cached != null ? cached : new StudentCardRecord(), true, apduCount, elapsedMs,
+                failure.failureMessage("Không đọc được hồ sơ trên thẻ. Vui lòng thử lại."));
     }
 
     /**
@@ -199,13 +205,25 @@ public class LocalCacheManager {
         private final boolean fromLocalCache;
         private final int apduCommandsSent;
         private final long elapsedMs;
+        private final String cardError;
 
         public ProfileLoadResult(StudentCardRecord record, boolean fromLocalCache,
                                  int apduCommandsSent, long elapsedMs) {
+            this(record, fromLocalCache, apduCommandsSent, elapsedMs, null);
+        }
+
+        ProfileLoadResult(StudentCardRecord record, boolean fromLocalCache,
+                          int apduCommandsSent, long elapsedMs, String cardError) {
+            this.cardError = cardError;
             this.record = record;
             this.fromLocalCache = fromLocalCache;
             this.apduCommandsSent = apduCommandsSent;
             this.elapsedMs = elapsedMs;
+        }
+
+        /** Why the card could not be read, so the record is only the cached one; null when it was not needed or read. */
+        public String getCardError() {
+            return cardError;
         }
 
         public StudentCardRecord getRecord() {

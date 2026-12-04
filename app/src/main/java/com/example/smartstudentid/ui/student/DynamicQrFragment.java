@@ -497,7 +497,11 @@ public class DynamicQrFragment extends Fragment {
             }
 
             // 2. Ensure SmartCampusApplet is selected & re-assert card PIN state before INS 0x31
-            client.selectCampusApplet();
+            CardResponse selected = client.selectCampusApplet();
+            if (!selected.isSuccess()) {
+                return AttendanceCheckInResult.error("CARD_APDU_" + selected.getSwHex(),
+                        selected.failureMessage("Không đọc được thẻ sinh viên. Vui lòng thử lại."));
+            }
             if (verifiedPin != null && !verifiedPin.isEmpty()) {
                 CardResponse pinResp = client.sendApdu(
                         ApduCommands.CLA_SMART_STUDENT,
@@ -508,7 +512,7 @@ public class DynamicQrFragment extends Fragment {
                 );
                 if (!pinResp.isSuccess()) {
                     return AttendanceCheckInResult.error("PIN_REQUIRED",
-                            "Xác thực mã PIN trên thẻ thất bại. Vui lòng đăng nhập lại.");
+                            pinResp.failureMessage("Xác thực mã PIN trên thẻ thất bại. Vui lòng đăng nhập lại."));
                 }
             }
 
@@ -529,7 +533,7 @@ public class DynamicQrFragment extends Fragment {
             );
             if (!apduResp.isSuccess()) {
                 return AttendanceCheckInResult.error("CARD_APDU_" + apduResp.getSwHex(),
-                        "Thẻ chưa sẵn sàng để điểm danh. Vui lòng xác thực lại mã PIN.");
+                        apduResp.failureMessage("Thẻ chưa sẵn sàng để điểm danh. Vui lòng xác thực lại mã PIN."));
             }
 
             // 4. Submit full 128-byte RSA-1024 signature to server for 5-layer verification

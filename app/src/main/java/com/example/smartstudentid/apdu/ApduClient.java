@@ -7,7 +7,6 @@ import com.example.smartstudentid.model.BookLoanRecord;
 import com.example.smartstudentid.model.CourseAttendanceProgress;
 import com.example.smartstudentid.model.StudentCardRecord;
 import com.example.smartstudentid.model.WalletTransactionRecord;
-import com.example.smartstudentid.security.CardPin;
 import com.google.gson.Gson;
 import com.google.gson.JsonArray;
 import com.google.gson.JsonElement;
@@ -23,20 +22,12 @@ import java.net.HttpURLConnection;
 import java.net.URL;
 import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
-import java.security.KeyPair;
-import java.security.KeyPairGenerator;
-import java.security.MessageDigest;
-import java.security.Signature;
-import java.security.interfaces.RSAPublicKey;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
-import javax.crypto.Cipher;
-import javax.crypto.spec.IvParameterSpec;
-import javax.crypto.spec.SecretKeySpec;
 
 /**
- * Client responsible for transmitting APDU frames to the PC Bridge Server (or local fallback simulator),
+ * Client responsible for transmitting APDU frames to the card on the PC Bridge Server's reader,
  * synchronizing relational records with the PC SQLite Database (`smartcard.db`),
  * auto-discovering the active bridge server endpoint (USB cable `127.0.0.1` vs Wi-Fi LAN `192.168.0.101`),
  * and managing reusable byte buffers to prevent memory churn (OPT-05).
@@ -49,7 +40,8 @@ public class ApduClient {
     // 1. USB cable with ADB reverse (127.0.0.1:8080)
     // 2. Wi-Fi Local Area Network (192.168.0.101:8080)
     // 3. Android Studio Emulator loopback (10.0.2.2:8080)
-    private static final String[] CANDIDATE_BASE_URLS = new String[]{
+    // Not final so that tests can keep away from a real bridge on this PC.
+    static String[] candidateBaseUrls = new String[]{
             "http://127.0.0.1:8080",
             "http://192.168.0.101:8080",
             "http://10.0.2.2:8080"
@@ -58,9 +50,8 @@ public class ApduClient {
     private volatile String serverBaseUrl = "http://127.0.0.1:8080";
     private volatile String adminAuthToken = "";
     private volatile String activeSelectedAidHex = "";
-    // Where the last SELECT was answered: a bridge base URL, LOCAL_SESSION, or null when there is no card session.
+    // The bridge whose card answered the last SELECT, or null when there is no card session.
     // Every other command goes only there, because PIN state and balance belong to that one card.
-    private static final String LOCAL_SESSION = "local";
     private volatile String cardSession = null;
     private volatile String transientWalletPin = null;
     private volatile boolean autoWalletPinSyncBlocked = false;
@@ -68,9 +59,6 @@ public class ApduClient {
 
     // Reusable buffer for chunked avatar transfers to prevent memory churn (OPT-05)
     private final ByteArrayOutputStream reusableAvatarStream = new ByteArrayOutputStream(8192);
-
-    // Local fallback simulator used when the Android device/emulator is offline from the PC Bridge
-    private final LocalFallbackCardEngine localFallback = new LocalFallbackCardEngine();
 
     private ApduClient() {
     }
@@ -85,7 +73,7 @@ public class ApduClient {
     public void setServerBaseUrl(String url) {
         if (url != null && !url.trim().isEmpty()) {
             this.serverBaseUrl = url.trim();
-            this.cardSession = null;
+            endCardSession();
         }
     }
 
@@ -143,47 +131,34 @@ public class ApduClient {
         this.autoWalletPinSyncBlocked = blocked;
     }
 
-    public synchronized CardResponse selectCampusApplet() {
-        CardResponse resp = sendApdu(ApduCommands.CLA_ISO, ApduCommands.INS_SELECT,
+    public CardResponse selectCampusApplet() {
+        return sendApdu(ApduCommands.CLA_ISO, ApduCommands.INS_SELECT,
                 (byte) 0x04, (byte) 0x00, ApduCommands.APPLET_AID);
-        if (resp.isSuccess()) {
-            activeSelectedAidHex = ApduCommands.APPLET_AID_HEX;
-        }
-        return resp;
     }
 
-    public synchronized CardResponse selectWalletApplet() {
-        CardResponse resp = sendApdu(ApduCommands.CLA_ISO, ApduCommands.INS_SELECT,
+    public CardResponse selectWalletApplet() {
+        return sendApdu(ApduCommands.CLA_ISO, ApduCommands.INS_SELECT,
                 (byte) 0x04, (byte) 0x00, ApduCommands.WALLET_APPLET_AID);
-        if (resp.isSuccess()) {
-            activeSelectedAidHex = ApduCommands.WALLET_APPLET_AID_HEX;
-        }
-        return resp;
     }
 
     public synchronized void ensureCampusAppletSelected(String sessionPin) {
-        if (!ApduCommands.APPLET_AID_HEX.equalsIgnoreCase(activeSelectedAidHex) || isOfflineCardSession()) {
+        if (!ApduCommands.APPLET_AID_HEX.equalsIgnoreCase(activeSelectedAidHex)) {
             selectCampusAppletWithPin(sessionPin);
         }
     }
 
     public synchronized void selectCampusAppletWithPin(String sessionPin) {
-        selectCampusApplet();
-        if (sessionPin != null && !sessionPin.isEmpty()) {
+        if (selectCampusApplet().isSuccess() && sessionPin != null && !sessionPin.isEmpty()) {
             sendApdu(ApduCommands.CLA_SMART_STUDENT, ApduCommands.INS_VERIFY_PIN,
                     (byte) 0x00, (byte) 0x00, sessionPin.getBytes(StandardCharsets.UTF_8));
         }
     }
 
-    /** True when the last SELECT was answered by the simulator inside the app, not by a card on the bridge. */
-    public boolean isOfflineCardSession() {
-        return LOCAL_SESSION.equals(cardSession);
-    }
-
     /**
-     * Transmits a raw APDU frame. A SELECT looks for a card (current bridge, other known bridges, then the local
-     * simulator); later commands go only to the card that answered it. A command is never sent twice: if its answer
-     * is lost, the session ends and the result is {@link ApduCommands#SW_NO_RESPONSE}.
+     * Transmits a raw APDU frame. A SELECT looks for a bridge (the current one, then the other known ones); later
+     * commands go only to the card that answered it. Only a card answers: without one the result is
+     * {@link ApduCommands#SW_NO_CARD} or {@link ApduCommands#SW_NO_READER}. A command is never sent twice: if its
+     * answer is lost, the session ends and the result is {@link ApduCommands#SW_NO_RESPONSE}.
      */
     public synchronized CardResponse transmitRawFrame(byte[] frame) {
         long startNs = System.nanoTime();
@@ -192,60 +167,57 @@ public class ApduClient {
                 && frame[0] == ApduCommands.CLA_ISO && frame[1] == ApduCommands.INS_SELECT;
 
         if (isSelect) {
+            endCardSession();
+            CardResponse resp = discoverCard(cmdHex, frame, startNs);
+            if (resp == null) {
+                return withoutCard(ApduCommands.SW_NO_READER, cmdHex, startNs);
+            }
             int lc = frame[4] & 0xFF;
-            if (frame.length >= 5 + lc && lc > 0) {
+            if (resp.isSuccess() && frame.length >= 5 + lc) {
                 activeSelectedAidHex = ApduCommands.bytesToHexCompact(Arrays.copyOfRange(frame, 5, 5 + lc));
             }
-            CardResponse remoteResp = discoverCard(cmdHex, frame, startNs);
-            if (remoteResp != null) {
-                return remoteResp;
-            }
-            cardSession = LOCAL_SESSION;
-        } else {
-            if (cardSession == null) {
-                selectCampusApplet();
-            }
-            if (!isOfflineCardSession()) {
-                CardResponse remoteResp = tryTransmitApdu(cardSession, cmdHex, frame, startNs);
-                if (remoteResp != null) {
-                    return remoteResp;
-                }
-                cardSession = null;
-                activeSelectedAidHex = "";
-                long elapsedMs = (System.nanoTime() - startNs) / 1_000_000;
-                return new CardResponse(null, ApduCommands.SW_NO_RESPONSE, elapsedMs, cmdHex, "");
-            }
-        }
-
-        byte[] fullResp = localFallback.processApdu(frame);
-        long elapsedMs = Math.max(1, (System.nanoTime() - startNs) / 1_000_000);
-        int sw = ApduCommands.SW_NO_ERROR;
-        byte[] dataBytes = new byte[0];
-        if (fullResp.length >= 2) {
-            sw = ((fullResp[fullResp.length - 2] & 0xFF) << 8) | (fullResp[fullResp.length - 1] & 0xFF);
-            dataBytes = Arrays.copyOf(fullResp, fullResp.length - 2);
-        }
-        String rawRespHex = ApduCommands.bytesToHex(dataBytes)
-                + (dataBytes.length > 0 ? " " : "") + String.format("%04X", sw);
-        return new CardResponse(dataBytes, sw, elapsedMs, cmdHex, rawRespHex);
-    }
-
-    private CardResponse discoverCard(String cmdHex, byte[] frame, long startNs) {
-        CardResponse resp = tryTransmitApdu(serverBaseUrl, cmdHex, frame, startNs);
-        if (resp != null) {
-            cardSession = serverBaseUrl;
             return resp;
         }
-        for (String candidate : CANDIDATE_BASE_URLS) {
-            if (candidate.equalsIgnoreCase(serverBaseUrl)) continue;
-            resp = tryTransmitApdu(candidate, cmdHex, frame, startNs);
-            if (resp != null) {
-                this.serverBaseUrl = candidate;
-                cardSession = candidate;
-                return resp;
+
+        if (cardSession == null) {
+            CardResponse selected = selectCampusApplet();
+            if (!selected.isSuccess()) {
+                return selected;
             }
         }
-        return null;
+        CardResponse resp = tryTransmitApdu(cardSession, cmdHex, frame, startNs);
+        if (resp == null) {
+            resp = withoutCard(ApduCommands.SW_NO_RESPONSE, cmdHex, startNs);
+        }
+        if (resp.getSw() == ApduCommands.SW_NO_RESPONSE || resp.getSw() == ApduCommands.SW_NO_CARD) {
+            endCardSession();
+        }
+        return resp;
+    }
+
+    private void endCardSession() {
+        cardSession = null;
+        activeSelectedAidHex = "";
+    }
+
+    private static CardResponse withoutCard(int sw, String cmdHex, long startNs) {
+        return new CardResponse(null, sw, (System.nanoTime() - startNs) / 1_000_000, cmdHex, "");
+    }
+
+    /** Returns null when no bridge was reached. A bridge with an empty reader ends the search too. */
+    private CardResponse discoverCard(String cmdHex, byte[] frame, long startNs) {
+        String bridge = serverBaseUrl;
+        CardResponse resp = tryTransmitApdu(bridge, cmdHex, frame, startNs);
+        for (int i = 0; resp == null && i < candidateBaseUrls.length; i++) {
+            if (candidateBaseUrls[i].equalsIgnoreCase(serverBaseUrl)) continue;
+            bridge = candidateBaseUrls[i];
+            resp = tryTransmitApdu(bridge, cmdHex, frame, startNs);
+        }
+        if (resp != null) {
+            serverBaseUrl = bridge;
+            cardSession = resp.getSw() == ApduCommands.SW_NO_CARD ? null : bridge;
+        }
+        return resp;
     }
 
     private static int apduReadTimeoutMs(byte[] frame) {
@@ -271,7 +243,11 @@ public class ApduClient {
                 os.write(payload);
             }
 
-            if (conn.getResponseCode() == 200) {
+            int status = conn.getResponseCode();
+            if (status == HttpURLConnection.HTTP_CONFLICT) {
+                return withoutCard(ApduCommands.SW_NO_CARD, cmdHex, startNs);
+            }
+            if (status == 200) {
                 try (InputStream is = conn.getInputStream()) {
                     String respText = new String(StreamUtils.readFully(is), StandardCharsets.UTF_8);
                     JsonObject obj = JsonParser.parseString(respText).getAsJsonObject();
@@ -317,6 +293,8 @@ public class ApduClient {
 
     /**
      * Downloads an avatar from the card in chunks (INS 0x23), optionally reusing the internal buffer (OPT-05).
+     *
+     * @return the stored bytes (empty when the card has no avatar), or null when the connection was lost.
      */
     public synchronized byte[] downloadAvatarInChunks(boolean reuseBuffer) {
         ByteArrayOutputStream out = reuseBuffer ? reusableAvatarStream : new ByteArrayOutputStream();
@@ -329,6 +307,9 @@ public class ApduClient {
             byte p2 = (byte) (offset & 0xFF);
             CardResponse resp = sendApdu(ApduCommands.CLA_SMART_STUDENT,
                     ApduCommands.INS_DOWNLOAD_AVATAR_CHUNK, p1, p2, new byte[]{(byte) 240});
+            if (resp.connectionError() != null) {
+                return null;
+            }
             byte[] chunk = resp.getData();
             if (!resp.isSuccess() || chunk.length == 0) {
                 break;
@@ -343,7 +324,7 @@ public class ApduClient {
     }
 
     /**
-     * Switches the active virtual card on both the PC Bridge Server and local fallback engine.
+     * Mounts a student's virtual card on the PC Bridge Server's reader.
      */
     public void activateVirtualCard(String studentId, String pipeDelimitedInfo, String pin) {
         activateVirtualCardWithResult(studentId, pipeDelimitedInfo, pin);
@@ -353,7 +334,6 @@ public class ApduClient {
         activeSelectedAidHex = "";
         transientWalletPin = null;
         autoWalletPinSyncBlocked = false;
-        localFallback.loadSnapshot(studentId, pipeDelimitedInfo, pin);
         String json = String.format("{\"studentId\":\"%s\",\"studentInfo\":\"%s\",\"pin\":\"%s\"}",
                 escapeJsonString(studentId), escapeJsonString(pipeDelimitedInfo), escapeJsonString(pin));
         return postJsonWithResult("/api/activate-card", json);
@@ -365,11 +345,7 @@ public class ApduClient {
         autoWalletPinSyncBlocked = false;
         String json = String.format("{\"studentId\":\"%s\",\"studentInfo\":\"%s\",\"pin\":\"%s\",\"prepareNewCard\":true}",
                 escapeJsonString(studentId), escapeJsonString(pipeDelimitedInfo), escapeJsonString(pin));
-        HttpJsonResult res = postJsonWithResult("/api/activate-card", json);
-        if (res.isOk() || res.isNetworkError()) {
-            localFallback.loadSnapshot(studentId, pipeDelimitedInfo, pin);
-        }
-        return res;
+        return postJsonWithResult("/api/activate-card", json);
     }
 
     public HttpJsonResult activateBlankCardForReissue(String studentId, String pipeDelimitedInfo, String pin) {
@@ -378,11 +354,7 @@ public class ApduClient {
         autoWalletPinSyncBlocked = false;
         String json = String.format("{\"studentId\":\"%s\",\"studentInfo\":\"%s\",\"pin\":\"%s\",\"freshBlankCard\":true}",
                 escapeJsonString(studentId), escapeJsonString(pipeDelimitedInfo), escapeJsonString(pin));
-        HttpJsonResult res = postJsonWithResult("/api/activate-card", json);
-        if (res.isOk() || res.isNetworkError()) {
-            localFallback.loadSnapshot(studentId, pipeDelimitedInfo, pin);
-        }
-        return res;
+        return postJsonWithResult("/api/activate-card", json);
     }
 
     // =========================================================================
@@ -409,11 +381,7 @@ public class ApduClient {
             payload.addProperty("createOnly", true);
             payload.addProperty("initialBalance", Math.max(0, initialBalance));
         }
-        HttpJsonResult res = postJsonWithResult("/api/cards", payload.toString());
-        if (createOnly && res.isOk()) {
-            localFallback.syncFallbackBalance(card.getStudentId(), Math.max(0, initialBalance));
-        }
-        return res;
+        return postJsonWithResult("/api/cards", payload.toString());
     }
 
     /** @param walletPin the student's wallet PIN, needed only when their card is on the server's reader */
@@ -423,17 +391,7 @@ public class ApduClient {
         obj.addProperty("amount", amount);
         obj.addProperty("note", note != null ? note : "");
         obj.addProperty("walletPin", walletPin != null ? walletPin : "");
-        HttpJsonResult res = postJsonWithResult("/api/cards/topup", obj.toString());
-        if (res.isOk() && studentId != null) {
-            try {
-                JsonObject body = com.google.gson.JsonParser.parseString(res.body).getAsJsonObject();
-                if (body.has("balanceAfter")) {
-                    localFallback.syncFallbackBalance(studentId, body.get("balanceAfter").getAsInt());
-                }
-            } catch (Exception ignored) {
-            }
-        }
-        return res;
+        return postJsonWithResult("/api/cards/topup", obj.toString());
     }
 
     public HttpJsonResult revokeCardOnServer(String studentId, String reason) {
@@ -700,7 +658,7 @@ public class ApduClient {
         AttendanceCheckInResult res = tryPostAttendanceCheckIn(serverBaseUrl + path, jsonBody);
         if (res != null) return res;
 
-        for (String candidate : CANDIDATE_BASE_URLS) {
+        for (String candidate : candidateBaseUrls) {
             if (candidate.equalsIgnoreCase(serverBaseUrl)) continue;
             res = tryPostAttendanceCheckIn(candidate + path, jsonBody);
             if (res != null) {
@@ -810,7 +768,7 @@ public class ApduClient {
         AdminAuthResult res = tryPostAdminAuth(serverBaseUrl + "/api/auth/admin-login", jsonBody);
         if (res != null) return res;
 
-        for (String candidate : CANDIDATE_BASE_URLS) {
+        for (String candidate : candidateBaseUrls) {
             if (candidate.equalsIgnoreCase(serverBaseUrl)) continue;
             res = tryPostAdminAuth(candidate + "/api/auth/admin-login", jsonBody);
             if (res != null) {
@@ -1000,6 +958,8 @@ public class ApduClient {
         return executeHttpWithResult("DELETE", path, null);
     }
 
+    private static final String NO_SERVER_JSON = "{\"message\":\"Không kết nối được máy chủ. "
+            + "Hãy kiểm tra máy chủ trên PC rồi thử lại.\"}";
     private static final String NO_REPLY_JSON = "{\"message\":\"Máy chủ không trả lời nên chưa biết kết quả. "
             + "Hãy kiểm tra lại trước khi thao tác lần nữa.\"}";
 
@@ -1007,7 +967,7 @@ public class ApduClient {
         HttpJsonResult res = tryHttpWithResult(method, serverBaseUrl + path, jsonBody);
         if (res != null) return res;
 
-        for (String candidate : CANDIDATE_BASE_URLS) {
+        for (String candidate : candidateBaseUrls) {
             if (candidate.equalsIgnoreCase(serverBaseUrl)) continue;
             res = tryHttpWithResult(method, candidate + path, jsonBody);
             if (res != null) {
@@ -1015,7 +975,7 @@ public class ApduClient {
                 return res;
             }
         }
-        return new HttpJsonResult(0, "");
+        return new HttpJsonResult(0, NO_SERVER_JSON);
     }
 
     /**
@@ -1075,7 +1035,7 @@ public class ApduClient {
         String res = tryGet(serverBaseUrl + path);
         if (res != null) return res;
 
-        for (String candidate : CANDIDATE_BASE_URLS) {
+        for (String candidate : candidateBaseUrls) {
             if (candidate.equalsIgnoreCase(serverBaseUrl)) continue;
             res = tryGet(candidate + path);
             if (res != null) {
@@ -1107,11 +1067,18 @@ public class ApduClient {
         return null;
     }
 
-    /**
-     * Embedded fallback smart card simulator mirroring SmartCampusApplet for offline emulator testing.
-     */
-    public String getActiveCardId() { return localFallback.activeCardId; }
-    public String getActiveCardInfo() { return localFallback.activeInfoUtf8; }
+    private volatile String readerStudentInfo = "";
+    private volatile String readerProblem = null;
+
+    /** The profile line of the card on the reader at the last poll, or "" when no identified card was there. */
+    public String getReaderStudentInfo() {
+        return readerStudentInfo;
+    }
+
+    /** Why the last poll found no student's card on the reader, or null when it found one. */
+    public String getReaderProblem() {
+        return readerProblem;
+    }
 
     /**
      * Returns the BridgeServer API version (2+ supports admin PUK lock), 1 for an outdated
@@ -1136,20 +1103,20 @@ public class ApduClient {
      */
     public boolean pollBridgeCardTapEvent() {
         String respText = getJsonSilently("/api/status");
-        if (respText == null || respText.isEmpty()) return false;
+        if (respText == null || respText.isEmpty()) {
+            readerStudentInfo = "";
+            readerProblem = CardResponse.NO_READER_MESSAGE;
+            return false;
+        }
         try {
             JsonObject obj = JsonParser.parseString(respText).getAsJsonObject();
             long remoteTapId = obj.has("tapEventId") ? obj.get("tapEventId").getAsLong() : 0L;
-            String studentId = obj.has("activeStudentId") ? obj.get("activeStudentId").getAsString() : "";
             String studentInfo = obj.has("activeStudentInfo") ? obj.get("activeStudentInfo").getAsString() : "";
-
-            if (!studentInfo.isEmpty() && studentInfo.contains("|")) {
-                boolean cardChanged = !studentId.isEmpty() && !studentId.equalsIgnoreCase(localFallback.activeCardId);
-                boolean newTapEvent = (lastSeenTapEventId != -1L && remoteTapId > 0L && remoteTapId != lastSeenTapEventId);
-                if (cardChanged || newTapEvent) {
-                    localFallback.loadSnapshot(studentId, studentInfo, "");
-                }
-            }
+            boolean cardPresent = !obj.has("cardPresent") || obj.get("cardPresent").getAsBoolean();
+            boolean identified = cardPresent && studentInfo.contains("|");
+            readerStudentInfo = identified ? studentInfo : "";
+            readerProblem = identified ? null : cardPresent
+                    ? "Thẻ trên đầu đọc chưa được cấp cho sinh viên nào." : CardResponse.NO_CARD_MESSAGE;
 
             if (lastSeenTapEventId == -1L) {
                 lastSeenTapEventId = remoteTapId;
@@ -1162,543 +1129,5 @@ public class ApduClient {
         } catch (Exception ignored) {
         }
         return false;
-    }
-
-    static class LocalFallbackCardEngine {
-        boolean walletAppletSelected = false;
-
-        String activeInfoUtf8 = "CT070318|Vũ Ngọc Hải|15/08/2003|CT7C|Công nghệ thông tin";
-        String activeCardId = "CT070318";
-        String currentPin = "123456";
-        final String adminPuk = "88888888";
-        int pinTriesRemaining = 3;
-        int pukTriesRemaining = 5;
-        boolean pinValidated = false;
-        boolean adminSessionValidated = false;
-        boolean adminLocked = false;
-
-        byte[] encryptedInfo = new byte[0];
-        int plainInfoLen = 0;
-        final byte[] avatarBuffer = new byte[8192];
-        int avatarLength = 0;
-        private final java.util.Map<String, byte[]> perCardAvatars = new java.util.HashMap<>();
-
-        short trainingScore = 88;
-        short attendanceCount = 12;
-        byte labAccess = 1;
-        final short[] borrowedBooks = new short[]{0x0102, 0x0205, 0, 0, 0};
-        byte borrowedCount = 2;
-
-        final byte[] activityLogs = new byte[70];
-        byte logHead = 0;
-        byte logCount = 0;
-
-        KeyPair rsaKeyPair;
-        private final java.util.Map<String, String> perCardPins = new java.util.HashMap<>();
-        private final java.util.Map<String, Integer> perCardPinTries = new java.util.HashMap<>();
-        private final java.util.Map<String, Boolean> perCardAdminLocked = new java.util.HashMap<>();
-        private final java.util.Map<String, Integer> perCardPukTries = new java.util.HashMap<>();
-        private final java.util.Map<String, String> perCardWalletPins = new java.util.HashMap<>();
-        private final java.util.Map<String, Integer> perCardWalletPinTries = new java.util.HashMap<>();
-        private final java.util.Map<String, Boolean> perCardWalletAdminLocked = new java.util.HashMap<>();
-        private final java.util.Map<String, Integer> perCardWalletPukTries = new java.util.HashMap<>();
-
-        // Independent BankWalletApplet fallback state
-        String walletPin = "123456";
-        int walletPinTries = 3;
-        int walletPukTries = 5;
-        boolean walletPinValidated = false;
-        boolean walletAdminSessionValidated = false;
-        boolean walletAdminLocked = false;
-        int walletBalance = 500000;
-        private final java.util.Map<String, Integer> perCardBalances = new java.util.HashMap<>();
-        final byte[] walletLogs = new byte[70];
-        byte walletLogHead = 0;
-        byte walletLogCount = 0;
-        KeyPair walletRsaKeyPair;
-
-        LocalFallbackCardEngine() {
-            try {
-                KeyPairGenerator kpg = KeyPairGenerator.getInstance("RSA");
-                kpg.initialize(1024);
-                rsaKeyPair = kpg.generateKeyPair();
-                walletRsaKeyPair = kpg.generateKeyPair();
-                loadSnapshot("CT070318", "CT070318|Vũ Ngọc Hải|15/08/2003|CT7C|Công nghệ thông tin", "123456");
-            } catch (Exception ignored) {
-            }
-        }
-
-        private SecretKeySpec deriveAesKeyFromPin(String pin) throws Exception {
-            byte[] sha1 = MessageDigest.getInstance("SHA-1").digest(pin.getBytes(StandardCharsets.UTF_8));
-            return new SecretKeySpec(Arrays.copyOf(sha1, 16), "AES");
-        }
-
-        private void saveCurrentCardRuntimeState() {
-            if (activeCardId == null || activeCardId.trim().isEmpty()) return;
-            String key = activeCardId.trim().toUpperCase(java.util.Locale.US);
-            perCardPins.put(key, currentPin != null ? currentPin : "123456");
-            perCardPinTries.put(key, pinTriesRemaining);
-            perCardAdminLocked.put(key, adminLocked);
-            perCardPukTries.put(key, pukTriesRemaining);
-            perCardWalletPins.put(key, walletPin != null ? walletPin : "123456");
-            perCardWalletPinTries.put(key, walletPinTries);
-            perCardWalletAdminLocked.put(key, walletAdminLocked);
-            perCardWalletPukTries.put(key, walletPukTries);
-            perCardBalances.put(key, this.walletBalance);
-            if (this.avatarLength > 0) {
-                perCardAvatars.put(key, Arrays.copyOf(avatarBuffer, avatarLength));
-            }
-        }
-
-        void loadSnapshot(String cardId, String infoUtf8, String pin) {
-            boolean sameCard = cardId != null && cardId.equalsIgnoreCase(this.activeCardId);
-            if (!sameCard && this.activeCardId != null) {
-                saveCurrentCardRuntimeState();
-            }
-            this.activeCardId = cardId;
-            this.activeInfoUtf8 = infoUtf8;
-            String key = cardId != null ? cardId.trim().toUpperCase(java.util.Locale.US) : "";
-            if (!sameCard) {
-                Integer savedBalance = !key.isEmpty() ? perCardBalances.get(key) : null;
-                this.walletBalance = savedBalance != null ? savedBalance : 0;
-                byte[] saved = !key.isEmpty() ? perCardAvatars.get(key) : null;
-                if (saved != null && saved.length <= avatarBuffer.length) {
-                    System.arraycopy(saved, 0, avatarBuffer, 0, saved.length);
-                    this.avatarLength = saved.length;
-                } else {
-                    this.avatarLength = 0;
-                }
-            }
-            boolean explicitPin = pin != null && !pin.trim().isEmpty();
-            this.pinValidated = false;
-            this.adminSessionValidated = false;
-            this.walletPinValidated = false;
-            this.walletAdminSessionValidated = false;
-            if (!sameCard || explicitPin) {
-                String resolvedPin = explicitPin ? pin.trim()
-                        : perCardPins.getOrDefault(key, "123456");
-                this.currentPin = resolvedPin;
-                this.pukTriesRemaining = perCardPukTries.getOrDefault(key, 5);
-                this.adminLocked = perCardAdminLocked.getOrDefault(key, false);
-                this.pinTriesRemaining = this.adminLocked ? 0 : perCardPinTries.getOrDefault(key, 3);
-                this.walletPin = explicitPin ? pin.trim()
-                        : perCardWalletPins.getOrDefault(key, resolvedPin);
-                this.walletPukTries = perCardWalletPukTries.getOrDefault(key, 5);
-                this.walletAdminLocked = perCardWalletAdminLocked.getOrDefault(key, false);
-                this.walletPinTries = this.walletAdminLocked ? 0 : perCardWalletPinTries.getOrDefault(key, 3);
-                saveCurrentCardRuntimeState();
-            }
-            encryptAndStoreInfo(infoUtf8.getBytes(StandardCharsets.UTF_8));
-        }
-
-        void syncFallbackBalance(String studentId, int balance) {
-            if (studentId == null || studentId.trim().isEmpty()) return;
-            perCardBalances.put(studentId.trim().toUpperCase(java.util.Locale.US), Math.max(0, balance));
-            if (studentId.equalsIgnoreCase(this.activeCardId)) {
-                this.walletBalance = Math.max(0, balance);
-            }
-        }
-
-        private void encryptAndStoreInfo(byte[] plain) {
-            try {
-                plainInfoLen = plain.length;
-                int paddedLen = ((plain.length + 16) / 16) * 16;
-                byte padVal = (byte) (paddedLen - plain.length);
-                byte[] padded = Arrays.copyOf(plain, paddedLen);
-                Arrays.fill(padded, plain.length, paddedLen, padVal);
-
-                Cipher cipher = Cipher.getInstance("AES/CBC/NoPadding");
-                cipher.init(Cipher.ENCRYPT_MODE, deriveAesKeyFromPin(currentPin), new IvParameterSpec(new byte[16]));
-                encryptedInfo = cipher.doFinal(padded);
-            } catch (Exception ignored) {
-            }
-        }
-
-        byte[] processApdu(byte[] apdu) {
-            if (apdu == null || apdu.length < 4) return swOnly(0x6F00);
-            int cla = apdu[0] & 0xFF;
-            int ins = apdu[1] & 0xFF;
-            int p1 = apdu[2] & 0xFF;
-            int p2 = apdu[3] & 0xFF;
-            int lc = (apdu.length > 4) ? (apdu[4] & 0xFF) : 0;
-            byte[] cdata = (apdu.length >= 5 + lc && lc > 0)
-                    ? Arrays.copyOfRange(apdu, 5, 5 + lc)
-                    : new byte[0];
-
-            if (cla == 0x00 && ins == 0xA4) {
-                String aidHex = ApduCommands.bytesToHexCompact(cdata);
-                pinValidated = false;
-                adminSessionValidated = false;
-                walletPinValidated = false;
-                walletAdminSessionValidated = false;
-                if (ApduCommands.WALLET_APPLET_AID_HEX.equalsIgnoreCase(aidHex)) {
-                    walletAppletSelected = true;
-                    return withSw(new byte[]{
-                            (byte) (walletAdminLocked ? 0 : walletPinTries),
-                            (byte) (walletAdminLocked ? 0 : 1)
-                    }, 0x9000);
-                }
-                walletAppletSelected = false;
-                return withSw(new byte[]{
-                        (byte) (adminLocked ? 0 : pinTriesRemaining),
-                        (byte) (plainInfoLen > 0 ? 1 : 0)
-                }, 0x9000);
-            }
-            if (cla != 0x80) return swOnly(0x6E00);
-
-            try {
-                if (walletAppletSelected) {
-                    return processWalletAppletApdu(ins, p1, cdata);
-                }
-                switch (ins) {
-                    case 0x10: {
-                        if (adminLocked || pinTriesRemaining == 0) return swOnly(0x6983);
-                        if (cdata.length != CardPin.LENGTH) return swOnly(0x6700);
-                        String inputPin = new String(cdata, StandardCharsets.UTF_8);
-                        if (currentPin.equals(inputPin)) {
-                            pinTriesRemaining = 3;
-                            pinValidated = true;
-                            saveCurrentCardRuntimeState();
-                            return swOnly(0x9000);
-                        } else {
-                            pinTriesRemaining--;
-                            pinValidated = false;
-                            if (pinTriesRemaining == 0) adminLocked = true;
-                            saveCurrentCardRuntimeState();
-                            return swOnly(pinTriesRemaining == 0 ? 0x6983 : (0x63C0 | pinTriesRemaining));
-                        }
-                    }
-                    case 0x11: {
-                        if (adminLocked || !pinValidated) return swOnly(0x6982);
-                        if (cdata.length < 2) return swOnly(0x6700);
-                        int oldLen = cdata[0] & 0xFF;
-                        if (1 + oldLen >= cdata.length) return swOnly(0x6700);
-                        int newLen = cdata[1 + oldLen] & 0xFF;
-                        if (2 + oldLen + newLen != cdata.length || newLen != CardPin.LENGTH) return swOnly(0x6700);
-                        String oldPin = new String(cdata, 1, oldLen, StandardCharsets.UTF_8);
-                        if (!currentPin.equals(oldPin)) {
-                            pinValidated = false;
-                            pinTriesRemaining = Math.max(0, pinTriesRemaining - 1);
-                            if (pinTriesRemaining == 0) adminLocked = true;
-                            saveCurrentCardRuntimeState();
-                            return swOnly(pinTriesRemaining == 0 ? 0x6983 : (0x63C0 | pinTriesRemaining));
-                        }
-                        byte[] plainSnapshot = null;
-                        if (encryptedInfo != null && encryptedInfo.length > 0 && plainInfoLen > 0) {
-                            Cipher decCipher = Cipher.getInstance("AES/CBC/NoPadding");
-                            decCipher.init(Cipher.DECRYPT_MODE, deriveAesKeyFromPin(currentPin), new IvParameterSpec(new byte[16]));
-                            plainSnapshot = Arrays.copyOf(decCipher.doFinal(encryptedInfo), plainInfoLen);
-                        }
-                        currentPin = new String(cdata, 2 + oldLen, newLen, StandardCharsets.UTF_8);
-                        saveCurrentCardRuntimeState();
-                        if (plainSnapshot != null) {
-                            encryptAndStoreInfo(plainSnapshot);
-                        }
-                        return swOnly(0x9000);
-                    }
-                    case 0x12: {
-                        if (p1 != 0x00 && p1 != 0x01 && p1 != 0x02) {
-                            return swOnly(0x6A86);
-                        }
-                        if (pukTriesRemaining <= 0) {
-                            adminSessionValidated = false;
-                            return swOnly(0x6984);
-                        }
-                        String puk = new String(cdata, StandardCharsets.UTF_8);
-                        if (puk.length() != 8 || !adminPuk.equals(puk)) {
-                            adminSessionValidated = false;
-                            pukTriesRemaining = Math.max(0, pukTriesRemaining - 1);
-                            saveCurrentCardRuntimeState();
-                            return swOnly(pukTriesRemaining == 0 ? 0x6984 : (0x63C0 | pukTriesRemaining));
-                        }
-                        pukTriesRemaining = 5;
-                        if (p1 == 0x02) {
-                            adminSessionValidated = true;
-                            saveCurrentCardRuntimeState();
-                            return swOnly(0x9000);
-                        }
-                        adminSessionValidated = false;
-                        if (p1 == 0x01) {
-                            // P1=01: Admin PUK locks the card (all PIN operations rejected)
-                            adminLocked = true;
-                            pinTriesRemaining = 0;
-                            pinValidated = false;
-                        } else {
-                            // P1=00: Admin PUK unblocks and restores the default PIN (matching JavaCard resetAndUnblock)
-                            byte[] plainSnapshot = null;
-                            if (encryptedInfo != null && encryptedInfo.length > 0 && plainInfoLen > 0) {
-                                Cipher decCipher = Cipher.getInstance("AES/CBC/NoPadding");
-                                decCipher.init(Cipher.DECRYPT_MODE, deriveAesKeyFromPin(currentPin), new IvParameterSpec(new byte[16]));
-                                plainSnapshot = Arrays.copyOf(decCipher.doFinal(encryptedInfo), plainInfoLen);
-                            }
-                            adminLocked = false;
-                            pinTriesRemaining = 3;
-                            currentPin = "123456";
-                            pinValidated = false;
-                            if (plainSnapshot != null) {
-                                encryptAndStoreInfo(plainSnapshot);
-                            }
-                        }
-                        saveCurrentCardRuntimeState();
-                        return swOnly(0x9000);
-                    }
-                    case 0x13: {
-                        if (p1 == 0x00) {
-                            if (adminLocked || (!pinValidated && !adminSessionValidated)) return swOnly(0x6982);
-                            KeyPairGenerator kpg = KeyPairGenerator.getInstance("RSA");
-                            kpg.initialize(1024);
-                            rsaKeyPair = kpg.generateKeyPair();
-                        }
-                        RSAPublicKey pub = (RSAPublicKey) rsaKeyPair.getPublic();
-                        if (p1 == 0x02) {
-                            return withSw(pub.getPublicExponent().toByteArray(), 0x9000);
-                        }
-                        byte[] mod = pub.getModulus().toByteArray();
-                        if (mod.length == 129 && mod[0] == 0) {
-                            mod = Arrays.copyOfRange(mod, 1, 129);
-                        }
-                        return withSw(mod, 0x9000);
-                    }
-                    case 0x14: {
-                        if (cdata.length < 16) return swOnly(0x6700);
-                        if (cdata.length > 16 && (!pinValidated || adminLocked)) return swOnly(0x6982);
-                        Signature sig = Signature.getInstance("SHA1withRSA");
-                        sig.initSign(rsaKeyPair.getPrivate());
-                        sig.update(cdata);
-                        return withSw(sig.sign(), 0x9000);
-                    }
-                    case 0x15: {
-                        if (!pinValidated || adminLocked) return swOnly(0x6982);
-                        if (cdata.length != 128) return swOnly(0x6700);
-                        try {
-                            Cipher rsaDec = Cipher.getInstance("RSA/ECB/PKCS1Padding");
-                            rsaDec.init(Cipher.DECRYPT_MODE, rsaKeyPair.getPrivate());
-                            byte[] plain = rsaDec.doFinal(cdata);
-                            return withSw(plain, 0x9000);
-                        } catch (Exception e) {
-                            return swOnly(0x6984);
-                        }
-                    }
-                    case 0x20: {
-                        if (adminLocked || (!pinValidated && !adminSessionValidated)) return swOnly(0x6982);
-                        encryptAndStoreInfo(cdata);
-                        return swOnly(0x9000);
-                    }
-                    case 0x21: {
-                        if (p1 == 0x01) return withSw(encryptedInfo, 0x9000);
-                        if (!pinValidated || adminLocked) return swOnly(0x6982);
-                        Cipher cipher = Cipher.getInstance("AES/CBC/NoPadding");
-                        cipher.init(Cipher.DECRYPT_MODE, deriveAesKeyFromPin(currentPin), new IvParameterSpec(new byte[16]));
-                        byte[] dec = cipher.doFinal(encryptedInfo);
-                        return withSw(Arrays.copyOf(dec, plainInfoLen), 0x9000);
-                    }
-                    case 0x22: {
-                        if (adminLocked || (!pinValidated && !adminSessionValidated)) return swOnly(0x6982);
-                        int offset = (p1 << 8) | p2;
-                        if (offset + cdata.length <= avatarBuffer.length) {
-                            System.arraycopy(cdata, 0, avatarBuffer, offset, cdata.length);
-                            if (offset == 0 || offset + cdata.length > avatarLength) {
-                                avatarLength = offset + cdata.length;
-                            }
-                            if (activeCardId != null) {
-                                perCardAvatars.put(activeCardId.toUpperCase(java.util.Locale.US),
-                                        Arrays.copyOf(avatarBuffer, avatarLength));
-                            }
-                        }
-                        return swOnly(0x9000);
-                    }
-                    case 0x23: {
-                        int offset = (p1 << 8) | p2;
-                        if (offset >= avatarLength) return withSw(new byte[0], 0x9000);
-                        int len = Math.min(240, avatarLength - offset);
-                        return withSw(Arrays.copyOfRange(avatarBuffer, offset, offset + len), 0x9000);
-                    }
-                    case 0x30: {
-                        if (!pinValidated || adminLocked) return swOnly(0x6982);
-                        ByteArrayOutputStream bos = new ByteArrayOutputStream();
-                        bos.write((trainingScore >> 8) & 0xFF);
-                        bos.write(trainingScore & 0xFF);
-                        bos.write((attendanceCount >> 8) & 0xFF);
-                        bos.write(attendanceCount & 0xFF);
-                        bos.write(labAccess);
-                        bos.write(borrowedCount);
-                        for (int i = 0; i < borrowedCount; i++) {
-                            bos.write((borrowedBooks[i] >> 8) & 0xFF);
-                            bos.write(borrowedBooks[i] & 0xFF);
-                        }
-                        return withSw(bos.toByteArray(), 0x9000);
-                    }
-                    case 0x31:
-                    case 0x32: {
-                        if (!pinValidated || adminLocked) return swOnly(0x6982);
-                        if (ins == 0x31 && p1 == 0x01) {
-                            attendanceCount++;
-                            if (trainingScore < 100) trainingScore++;
-                            addLog((byte) 1, cdata);
-                        } else if (ins == 0x31 && p1 == 0x02 && borrowedCount < 5 && cdata.length >= 2) {
-                            short bookCode = (short) (((cdata[0] & 0xFF) << 8) | (cdata[1] & 0xFF));
-                            borrowedBooks[borrowedCount++] = bookCode;
-                            addLog((byte) 2, cdata);
-                        } else if (ins == 0x32 && p1 == 0x01 && borrowedCount > 0) {
-                            borrowedCount--;
-                            addLog((byte) 3, cdata);
-                        } else {
-                            addLog((byte) 4, cdata);
-                        }
-                        Signature sig = Signature.getInstance("SHA1withRSA");
-                        sig.initSign(rsaKeyPair.getPrivate());
-                        sig.update(cdata);
-                        return withSw(sig.sign(), 0x9000);
-                    }
-                    case 0x33: {
-                        if (!pinValidated || adminLocked) return swOnly(0x6982);
-                        ByteArrayOutputStream bos = new ByteArrayOutputStream();
-                        bos.write(logCount);
-                        for (int i = 0; i < logCount; i++) {
-                            int idx = (logHead - 1 - i + 10) % 10;
-                            bos.write(activityLogs, idx * 7, 7);
-                        }
-                        return withSw(bos.toByteArray(), 0x9000);
-                    }
-                    default:
-                        return swOnly(0x6D00);
-                }
-            } catch (Exception e) {
-                return swOnly(0x6F00);
-            }
-        }
-
-        private byte[] processWalletAppletApdu(int ins, int p1, byte[] cdata) throws Exception {
-            switch (ins) {
-                case 0x10: {
-                    if (walletAdminLocked || walletPinTries == 0) return swOnly(0x6983);
-                    if (cdata.length != CardPin.LENGTH) return swOnly(0x6700);
-                    String inputPin = new String(cdata, StandardCharsets.UTF_8);
-                    if (walletPin.equals(inputPin)) {
-                        walletPinTries = 3;
-                        walletPinValidated = true;
-                        saveCurrentCardRuntimeState();
-                        return swOnly(0x9000);
-                    } else {
-                        walletPinTries--;
-                        walletPinValidated = false;
-                        if (walletPinTries == 0) walletAdminLocked = true;
-                        saveCurrentCardRuntimeState();
-                        return swOnly(walletPinTries == 0 ? 0x6983 : (0x63C0 | walletPinTries));
-                    }
-                }
-                case 0x11: {
-                    if (!walletPinValidated || walletAdminLocked) return swOnly(0x6982);
-                    if (cdata.length < 2) return swOnly(0x6700);
-                    int oldLen = cdata[0] & 0xFF;
-                    if (1 + oldLen >= cdata.length) return swOnly(0x6700);
-                    int newLen = cdata[1 + oldLen] & 0xFF;
-                    if (2 + oldLen + newLen != cdata.length || newLen != CardPin.LENGTH) return swOnly(0x6700);
-                    String oldPin = new String(cdata, 1, oldLen, StandardCharsets.UTF_8);
-                    if (!walletPin.equals(oldPin)) {
-                        walletPinValidated = false;
-                        walletPinTries = Math.max(0, walletPinTries - 1);
-                        if (walletPinTries == 0) walletAdminLocked = true;
-                        saveCurrentCardRuntimeState();
-                        return swOnly(walletPinTries == 0 ? 0x6983 : (0x63C0 | walletPinTries));
-                    }
-                    walletPin = new String(cdata, 2 + oldLen, newLen, StandardCharsets.UTF_8);
-                    saveCurrentCardRuntimeState();
-                    return swOnly(0x9000);
-                }
-                case 0x12: {
-                    if (p1 != 0x00 && p1 != 0x01) {
-                        return swOnly(0x6A86);
-                    }
-                    if (walletPukTries <= 0) {
-                        walletAdminSessionValidated = false;
-                        return swOnly(0x6984);
-                    }
-                    String puk = new String(cdata, StandardCharsets.UTF_8);
-                    if (puk.length() != 8 || !adminPuk.equals(puk)) {
-                        walletAdminSessionValidated = false;
-                        walletPukTries = Math.max(0, walletPukTries - 1);
-                        saveCurrentCardRuntimeState();
-                        return swOnly(walletPukTries == 0 ? 0x6984 : (0x63C0 | walletPukTries));
-                    }
-                    walletPukTries = 5;
-                    walletAdminSessionValidated = false;
-                    if (p1 == 0x01) {
-                        walletAdminLocked = true;
-                        walletPinTries = 0;
-                        walletPinValidated = false;
-                    } else {
-                        walletAdminLocked = false;
-                        walletPinTries = 3;
-                        walletPin = "123456";
-                        walletPinValidated = false;
-                    }
-                    saveCurrentCardRuntimeState();
-                    return swOnly(0x9000);
-                }
-                case 0x13: {
-                    if (p1 == 0x00) {
-                        if (!walletPinValidated || walletAdminLocked) return swOnly(0x6982);
-                        KeyPairGenerator kpg = KeyPairGenerator.getInstance("RSA");
-                        kpg.initialize(1024);
-                        walletRsaKeyPair = kpg.generateKeyPair();
-                    }
-                    RSAPublicKey pub = (RSAPublicKey) walletRsaKeyPair.getPublic();
-                    if (p1 == 0x02) {
-                        return withSw(pub.getPublicExponent().toByteArray(), 0x9000);
-                    }
-                    byte[] mod = pub.getModulus().toByteArray();
-                    if (mod.length == 129 && mod[0] == 0) {
-                        mod = Arrays.copyOfRange(mod, 1, 129);
-                    }
-                    return withSw(mod, 0x9000);
-                }
-                case 0x33: {
-                    if (!walletPinValidated || walletAdminLocked) return swOnly(0x6982);
-                    ByteArrayOutputStream bos = new ByteArrayOutputStream();
-                    bos.write(walletLogCount);
-                    for (int i = 0; i < walletLogCount; i++) {
-                        int idx = (walletLogHead - 1 - i + 10) % 10;
-                        bos.write(walletLogs, idx * 7, 7);
-                    }
-                    return withSw(bos.toByteArray(), 0x9000);
-                }
-                case 0x40:
-                case 0x41:
-                    // Money moves only on a real card: a payment made here would never reach it.
-                    return swOnly(ApduCommands.SW_FUNCTION_NOT_SUPPORTED);
-                case 0x42: {
-                    if (!walletPinValidated || walletAdminLocked) return swOnly(0x6982);
-                    return withSw(new byte[]{
-                            (byte) ((walletBalance >> 24) & 0xFF),
-                            (byte) ((walletBalance >> 16) & 0xFF),
-                            (byte) ((walletBalance >> 8) & 0xFF),
-                            (byte) (walletBalance & 0xFF)
-                    }, 0x9000);
-                }
-                default:
-                    return swOnly(0x6D00);
-            }
-        }
-
-        private void addLog(byte type, byte[] cdata) {
-            int pos = logHead * 7;
-            activityLogs[pos] = type;
-            int copyLen = Math.min(6, cdata.length);
-            System.arraycopy(cdata, 0, activityLogs, pos + 1, copyLen);
-            logHead = (byte) ((logHead + 1) % 10);
-            if (logCount < 10) logCount++;
-        }
-
-        private byte[] swOnly(int sw) {
-            return new byte[]{(byte) ((sw >> 8) & 0xFF), (byte) (sw & 0xFF)};
-        }
-
-        private byte[] withSw(byte[] data, int sw) {
-            byte[] res = Arrays.copyOf(data, data.length + 2);
-            res[data.length] = (byte) ((sw >> 8) & 0xFF);
-            res[data.length + 1] = (byte) (sw & 0xFF);
-            return res;
-        }
     }
 }
