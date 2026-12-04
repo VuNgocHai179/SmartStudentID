@@ -87,6 +87,9 @@ public class BridgeServer {
     private static final SecureRandom SECURE_RANDOM = new SecureRandom();
     private static final int CARD_PIN_LENGTH = 6;
     private static final String CARD_PIN_PATTERN = "[0-9]{" + CARD_PIN_LENGTH + "}";
+    /** Largest profile INS 0x20 stores: 256 bytes of ciphertext less one AES padding block. */
+    private static final int MAX_PROFILE_BYTES = 240;
+    private static final String SELECT_CAMPUS_HEX = "00A404000AA00000006203010C060100";
     private static final int MAX_APDU_TRACE = 200;
     private static final ArrayDeque<ApduTraceEntry> apduTraceLog = new ArrayDeque<>();
     private static final AtomicLong apduTraceSeq = new AtomicLong(0L);
@@ -1217,6 +1220,24 @@ public class BridgeServer {
             sendJson(exchange, 200, json);
         });
 
+        server.createContext("/api/reader/card", exchange -> {
+            if (handleCorsAndPreflight(exchange)) return;
+            AdminSession staff = requireRoles(exchange, "SUPER_ADMIN", "CARD_ADMIN");
+            if (staff == null) return;
+            if (!"POST".equalsIgnoreCase(exchange.getRequestMethod())) {
+                sendJson(exchange, 405, "{\"error\":\"Method Not Allowed\"}");
+                return;
+            }
+            String body = readBody(exchange);
+            sendJson(exchange, 200, operateReaderCard(
+                    extractJsonString(body, "action").trim().toUpperCase(Locale.ROOT),
+                    extractJsonString(body, "pin"), extractJsonString(body, "newPin"), extractJsonString(body, "puk"),
+                    new String[]{extractJsonString(body, "studentId").trim(), extractJsonString(body, "fullName").trim(),
+                            extractJsonString(body, "dob").trim(), extractJsonString(body, "className").trim(),
+                            extractJsonString(body, "department").trim()},
+                    staff.username, staff.role));
+        });
+
         server.createContext("/api/library/kiosk-transact", exchange -> {
             if (handleCorsAndPreflight(exchange)) return;
             AdminSession staff = requireRoles(exchange, "SUPER_ADMIN", "CARD_ADMIN", "LIBRARIAN");
@@ -2205,6 +2226,243 @@ public class BridgeServer {
         }
     }
 
+    /**
+     * One action of the PC station on the campus applet of the card in the reader: STATUS, READ, WRITE, CHANGE_PIN
+     * or UNBLOCK. The last SELECT ends the PIN session and gives the tries left shown on the page.
+     */
+    private static synchronized String operateReaderCard(String action, String pin, String newPin, String puk,
+                                                         String[] profile, String actor, String role) {
+        String inputError = readerInputError(action, pin, newPin, puk, profile);
+        if (inputError != null) return readerCardJson(false, inputError, 0, null, "", null, false);
+
+        boolean physical = pcscChannel != null;
+        byte[] select = transmitAndTraceInspect(hexToBytes(SELECT_CAMPUS_HEX));
+        if (physical && pcscChannel == null) {
+            return readerCardJson(false, "Mất kết nối với thẻ trên đầu đọc.", 0, null, "", null, false);
+        }
+        if (extractSw(select) != 0x9000 || select.length < 4) {
+            return readerCardJson(false, "Không chọn được SmartCampusApplet trên thẻ.", extractSw(select), null, "", null, false);
+        }
+        boolean hasProfile = select[1] != 0;
+        String virtualId = !physical && virtualCard.activeCardId != null ? virtualCard.activeCardId.trim() : "";
+
+        int sw = 0x9000;
+        boolean ok = false;
+        boolean dbUpdated = false;
+        String message = "";
+        String sid = virtualId;
+        String[] shown = null;
+        work:
+        try {
+            if ("STATUS".equals(action)) {
+                ok = true;
+                message = "Đã đọc trạng thái thẻ.";
+                break work;
+            }
+            if ("UNBLOCK".equals(action)) {
+                sw = extractSw(cardCommand(0x12, 0x00, puk.getBytes(StandardCharsets.UTF_8)));
+                if (sw != 0x9000) {
+                    message = (sw & 0xFFF0) == 0x63C0 ? "Mã PUK không đúng, còn " + (sw & 0x0F) + " lần thử."
+                            : sw == 0x6984 ? "Mã PUK đã bị khóa vì nhập sai quá số lần cho phép."
+                            : sw == 0x6985 ? "Thẻ đã bị thu hồi, không thể mở khóa." : readerSwMessage(sw);
+                    break work;
+                }
+                ok = true;
+                message = "Đã mở khóa thẻ. PIN trở về mặc định 123456, hãy đổi PIN mới.";
+                // The default PIN is valid again, so the card can tell whose it is.
+                pin = "123456";
+            }
+
+            int pinSw = extractSw(cardCommand(0x10, 0x00, pin.getBytes(StandardCharsets.UTF_8)));
+            if (pinSw != 0x9000) {
+                sw = pinSw;
+                ok = false;
+                message = (sw & 0xFFF0) == 0x63C0 ? "Sai mã PIN, còn " + (sw & 0x0F) + " lần thử."
+                        : sw == 0x6983 ? "Thẻ đang bị khóa PIN. Hãy mở khóa bằng PUK." : readerSwMessage(sw);
+                break work;
+            }
+            if (hasProfile) {
+                byte[] resp = cardCommand(0x21, 0x00, new byte[0]);
+                if (extractSw(resp) != 0x9000) {
+                    sw = extractSw(resp);
+                    ok = false;
+                    message = "Không đọc được hồ sơ trên thẻ. " + readerSwMessage(sw);
+                    break work;
+                }
+                String info = new String(resp, 0, resp.length - 2, StandardCharsets.UTF_8);
+                if (info.contains("|")) {
+                    shown = Arrays.copyOf(info.split("\\|", -1), 5);
+                    if (physical) sid = shown[0].trim();
+                }
+            }
+            if ("READ".equals(action)) {
+                ok = true;
+                message = shown != null ? "PIN đúng. Đã đọc hồ sơ trên thẻ."
+                        : hasProfile ? "PIN đúng. Dữ liệu trên thẻ không phải hồ sơ sinh viên."
+                        : "PIN đúng. Thẻ chưa có hồ sơ.";
+                break work;
+            }
+
+            boolean writing = "WRITE".equals(action);
+            if (writing) {
+                if (!sid.isEmpty() && !sid.equalsIgnoreCase(profile[0])) {
+                    message = "Thẻ trên đầu đọc là của " + sid + ". Không thể đổi sang mã sinh viên khác, hãy đọc lại thẻ.";
+                    break work;
+                }
+                if (sid.isEmpty()) sid = profile[0];
+            }
+            // A chip is trusted to change a student's DB row only when it holds the key registered for that student.
+            boolean registered = !physical
+                    || (!sid.isEmpty() && isSameKey(readChipPublicKey(), DatabaseManager.getCardPublicKey(sid)));
+            String status = registered && !sid.isEmpty() ? DatabaseManager.getCardStatus(sid) : null;
+            if (!"UNBLOCK".equals(action) && ("REVOKED".equals(status) || "EXPIRED".equals(status))) {
+                message = blockedCardMessage(status);
+                break work;
+            }
+
+            if ("UNBLOCK".equals(action)) {
+                // The virtual card has already stored its own unblock.
+                dbUpdated = registered && status != null && (!physical || DatabaseManager.unblockCardByPuk(sid));
+                if (dbUpdated) {
+                    DatabaseManager.insertAdminAuditLog(actor, role, "UNBLOCK_BY_PUK", sid, "Mở khóa thẻ bằng PUK: " + sid);
+                }
+            } else if (writing) {
+                byte[] data = String.join("|", profile).getBytes(StandardCharsets.UTF_8);
+                sw = extractSw(cardCommand(0x20, 0x00, data));
+                if (sw != 0x9000) {
+                    message = "Chưa ghi được hồ sơ lên thẻ. " + readerSwMessage(sw);
+                    break work;
+                }
+                byte[] readBack = cardCommand(0x21, 0x00, new byte[0]);
+                if (extractSw(readBack) != 0x9000
+                        || !Arrays.equals(data, Arrays.copyOf(readBack, readBack.length - 2))) {
+                    sw = extractSw(readBack);
+                    message = "Đã ghi nhưng đọc lại không khớp. Hãy đọc lại thẻ để kiểm tra.";
+                    break work;
+                }
+                ok = true;
+                shown = profile;
+                message = "Đã ghi hồ sơ lên thẻ và đọc lại đúng.";
+                dbUpdated = registered && status != null
+                        && (!physical || syncChipProfileToDb(sid, profile));
+                if (dbUpdated) {
+                    DatabaseManager.insertAdminAuditLog(actor, role, "UPDATE_CARD", sid,
+                            "Ghi hồ sơ lên thẻ tại trạm PC: " + sid);
+                }
+            } else {
+                sw = extractSw(cardCommand(0x11, 0x00, changePinData(pin, newPin)));
+                if (sw != 0x9000) {
+                    message = "Chưa đổi được PIN. " + readerSwMessage(sw);
+                    break work;
+                }
+                ok = true;
+                message = "Đã đổi PIN của thẻ.";
+                // Changing the PIN re-encrypts the profile, so the stored ciphertext changes too.
+                dbUpdated = registered && status != null && DatabaseManager.markPinChanged(sid)
+                        && (!physical || syncChipProfileToDb(sid, new String[]{sid, "", "", "", ""}));
+            }
+            if (!dbUpdated) {
+                message += registered && "REVOKED".equals(status)
+                        ? " Thẻ này đã bị thu hồi, hệ thống vẫn giữ trạng thái thu hồi."
+                        : registered && status != null ? " Cơ sở dữ liệu chưa cập nhật được, hãy đọc lại thẻ."
+                        : " Cơ sở dữ liệu chưa cập nhật vì thẻ này chưa được đăng ký"
+                                + (sid.isEmpty() ? "." : " cho " + sid + ".");
+            }
+        } catch (Exception e) {
+            if (physical) dropPcscReader();
+            ok = false;
+            message = "Mất kết nối với thẻ. Hãy đọc lại thẻ để kiểm tra kết quả.";
+        }
+        byte[] end = null;
+        if (!physical || pcscChannel != null) {
+            end = transmitAndTraceInspect(hexToBytes(SELECT_CAMPUS_HEX));
+            if ((physical && pcscChannel == null) || extractSw(end) != 0x9000 || end.length < 4) end = null;
+        }
+        return readerCardJson(ok, message, sw, end, sid, shown, dbUpdated);
+    }
+
+    /** Why the request must not reach the card, or null. A badly typed PIN or PUK never uses up a try. */
+    private static String readerInputError(String action, String pin, String newPin, String puk, String[] profile) {
+        if ("STATUS".equals(action)) return null;
+        if ("UNBLOCK".equals(action)) {
+            return puk.matches("[0-9]{8}") ? null : "Mã PUK phải gồm đúng 8 chữ số.";
+        }
+        if (!"READ".equals(action) && !"WRITE".equals(action) && !"CHANGE_PIN".equals(action)) {
+            return "Thao tác không hợp lệ.";
+        }
+        if (!pin.matches(CARD_PIN_PATTERN)) return "Mã PIN hiện tại phải gồm đúng 6 chữ số.";
+        if ("CHANGE_PIN".equals(action)) {
+            if (!newPin.matches(CARD_PIN_PATTERN)) return "Mã PIN mới phải gồm đúng 6 chữ số.";
+            return newPin.equals(pin) ? "Mã PIN mới phải khác mã PIN hiện tại." : null;
+        }
+        if ("WRITE".equals(action)) {
+            if (!profile[0].matches("[a-zA-Z0-9_-]{4,20}")) return "Mã sinh viên gồm 4 đến 20 chữ cái, chữ số, dấu _ hoặc -.";
+            for (String value : profile) {
+                if (value.isEmpty()) return "Hãy nhập đủ 5 thông tin của hồ sơ.";
+                if (value.matches("(?s).*[|\\p{Cntrl}].*")) return "Thông tin hồ sơ không được chứa ký tự |.";
+            }
+            try {
+                java.time.LocalDate.parse(profile[2], java.time.format.DateTimeFormatter.ofPattern("dd/MM/uuuu")
+                        .withResolverStyle(java.time.format.ResolverStyle.STRICT));
+            } catch (java.time.format.DateTimeParseException e) {
+                return "Ngày sinh phải đúng dạng ngày/tháng/năm, ví dụ 15/08/2003.";
+            }
+            int size = String.join("|", profile).getBytes(StandardCharsets.UTF_8).length;
+            if (size > MAX_PROFILE_BYTES) {
+                return "Hồ sơ dài " + size + " byte, vượt giới hạn " + MAX_PROFILE_BYTES + " byte của thẻ.";
+            }
+        }
+        return null;
+    }
+
+    private static byte[] cardCommand(int ins, int p1, byte[] data) {
+        return transmitAndTraceInspect(data.length == 0
+                ? new byte[]{(byte) 0x80, (byte) ins, (byte) p1, 0x00, 0x00}
+                : new CommandAPDU(0x80, ins, p1, 0x00, data).getBytes());
+    }
+
+    private static byte[] changePinData(String oldPin, String newPin) {
+        byte[] oldBytes = oldPin.getBytes(StandardCharsets.UTF_8);
+        byte[] newBytes = newPin.getBytes(StandardCharsets.UTF_8);
+        return ByteBuffer.allocate(2 + oldBytes.length + newBytes.length)
+                .put((byte) oldBytes.length).put(oldBytes).put((byte) newBytes.length).put(newBytes).array();
+    }
+
+    /** Stores the profile and ciphertext of the chip on PC/SC. Empty fields keep the value in the DB. */
+    private static boolean syncChipProfileToDb(String sid, String[] profile) {
+        byte[] raw = cardCommand(0x21, 0x01, new byte[0]);
+        if (pcscChannel == null) return false;
+        String cipherHex = extractSw(raw) == 0x9000 ? bytesToHex(Arrays.copyOf(raw, raw.length - 2)) : "";
+        return DatabaseManager.syncMountedCard(sid, profile[1], profile[2], profile[3], profile[4],
+                false, 0, 0, cipherHex);
+    }
+
+    private static String readerSwMessage(int sw) {
+        return sw == 0x6F00 ? "Mất kết nối với thẻ hoặc thẻ báo lỗi, hãy đọc lại thẻ để kiểm tra."
+                : sw == 0x6700 ? "Thẻ báo sai độ dài dữ liệu."
+                : sw == 0x6982 ? "Thẻ yêu cầu xác thực PIN." : "Thẻ từ chối lệnh.";
+    }
+
+    /** select is the answer to the last SELECT, or null when the state of the card is unknown (triesLeft -1). */
+    private static String readerCardJson(boolean ok, String message, int sw, byte[] select, String sid,
+                                         String[] profile, boolean dbUpdated) {
+        StringBuilder json = new StringBuilder("{\"success\":").append(ok)
+                .append(",\"message\":\"").append(escapeJson(message))
+                .append("\",\"swHex\":\"").append(sw == 0 ? "" : String.format("%04X", sw))
+                .append("\",\"reader\":\"").append(escapeJson(activeReaderName))
+                .append("\",\"studentId\":\"").append(escapeJson(sid))
+                .append("\",\"triesLeft\":").append(select != null ? select[0] & 0xFF : -1)
+                .append(",\"hasProfile\":").append(select != null && select[1] != 0)
+                .append(",\"dbUpdated\":").append(dbUpdated).append(",\"profile\":");
+        if (profile == null) return json.append("null}").toString();
+        String[] keys = {"studentId", "fullName", "dob", "className", "department"};
+        for (int i = 0; i < keys.length; i++) {
+            json.append(i == 0 ? "{" : ",").append("\"").append(keys[i]).append("\":\"")
+                    .append(escapeJson(profile[i])).append("\"");
+        }
+        return json.append("}}").toString();
+    }
+
     private static String blockedCardMessage(String status) {
         return "REVOKED".equals(status) ? "Thẻ đã bị thu hồi."
                 : "EXPIRED".equals(status) ? "Thẻ đã hết hạn sử dụng."
@@ -2478,6 +2736,7 @@ public class BridgeServer {
                 + "  <div class='brand'><div class='brand-ico'><svg class='ico' aria-hidden='true'><use href='#i-card'/></svg></div><div><div class='brand-title'>Smart Student ID</div><div class='brand-sub'>Trạm đầu đọc PC</div></div></div>"
                 + "  <nav class='tab-bar' aria-label='Chức năng'>"
                 + "    <button id='tab-btn-cards' class='tab-btn active' onclick=\"switchTab('cards')\"><svg class='ico' aria-hidden='true'><use href='#i-card'/></svg><span>Đầu đọc thẻ</span></button>"
+                + "    <button id='tab-btn-chip' class='tab-btn' onclick=\"switchTab('chip')\"><svg class='ico' aria-hidden='true'><use href='#i-lock'/></svg><span>PIN và hồ sơ</span></button>"
                 + "    <button id='tab-btn-kiosk' class='tab-btn' onclick=\"switchTab('kiosk')\"><svg class='ico' aria-hidden='true'><use href='#i-book'/></svg><span>Quầy thư viện</span><span id='tabBadgeKiosk' class='tab-badge'>0/5</span></button>"
                 + "    <button id='tab-btn-attendance' class='tab-btn' onclick=\"switchTab('attendance')\"><svg class='ico' aria-hidden='true'><use href='#i-qr'/></svg><span>Điểm danh QR</span><span id='tabBadgeAtt' class='tab-badge' style='display:none;'>Đang mở</span></button>"
                 + "    <button id='tab-btn-database' class='tab-btn' onclick=\"switchTab('database')\"><svg class='ico' aria-hidden='true'><use href='#i-db'/></svg><span>Cơ sở dữ liệu</span><span id='tabBadgeDb' class='tab-badge'>0</span></button>"
@@ -2502,6 +2761,48 @@ public class BridgeServer {
                 + "      <div class='upload-row'><label class='btn-soft'>Chọn file .scr<input type='file' id='scrFile' class='vh' accept='.scr,.txt' onchange='uploadCustomScr(this)'/></label><span id='scrFileName'>Chưa chọn file</span></div>"
                 + "      <div class='lbl'>Nhật ký nạp thẻ</div>"
                 + "      <pre id='logBox'>Sẵn sàng nạp thẻ...</pre>"
+                + "    </div>"
+                + "  </div>"
+                + "</section>"
+                // TAB: PIN VÀ HỒ SƠ TRÊN THẺ
+                + "<section id='tab-chip' class='tab-panel'>"
+                + "  <div class='panel-card'>"
+                + "    <div class='panel-head'>"
+                + "      <div><h2 class='panel-title'>Thẻ trên đầu đọc</h2><div id='chipStatus' class='panel-sub'>Nhấn Kiểm tra thẻ để xem trạng thái</div></div>"
+                + "      <button class='btn-soft chip-btn' onclick=\"chipAction('STATUS')\">Kiểm tra thẻ</button>"
+                + "    </div>"
+                + "    <div id='chipBanner' class='kiosk-banner' role='status'></div>"
+                + "    <div class='toolbar' style='margin-bottom:0;'>"
+                + "      <label class='field grow'>PIN hiện tại (6 số)<input id='chipPin' class='ctl' type='password' inputmode='numeric' maxlength='6' autocomplete='off' onkeydown=\"if(event.key==='Enter')chipAction('READ')\"/></label>"
+                + "      <button class='btn-primary chip-btn' onclick=\"chipAction('READ')\">Kiểm tra PIN và đọc hồ sơ</button>"
+                + "    </div>"
+                + "  </div>"
+                + "  <div class='split' style='margin-top:18px;'>"
+                + "    <div class='panel-card'>"
+                + "      <div class='panel-head'><div><h2 class='panel-title'>Hồ sơ lưu trên thẻ</h2><div class='panel-sub'>Cần nhập PIN hiện tại. Mã sinh viên chỉ nhập được khi thẻ chưa có hồ sơ</div></div></div>"
+                + "      <div class='toolbar'>"
+                + "        <label class='field grow'>Mã sinh viên<input id='chipSid' class='ctl' maxlength='20' autocomplete='off'/></label>"
+                + "        <label class='field grow'>Họ và tên<input id='chipName' class='ctl' autocomplete='off'/></label>"
+                + "        <label class='field grow'>Ngày sinh<input id='chipDob' class='ctl' maxlength='10' placeholder='15/08/2003' autocomplete='off'/></label>"
+                + "        <label class='field grow'>Lớp<input id='chipClass' class='ctl' autocomplete='off'/></label>"
+                + "        <label class='field grow'>Khoa<input id='chipDept' class='ctl' autocomplete='off'/></label>"
+                + "      </div>"
+                + "      <button class='btn-primary chip-btn' onclick=\"chipAction('WRITE')\">Ghi hồ sơ lên thẻ</button>"
+                + "    </div>"
+                + "    <div>"
+                + "      <div class='panel-card'>"
+                + "        <div class='panel-head'><div><h2 class='panel-title'>Đổi PIN</h2><div class='panel-sub'>Thẻ mới có PIN mặc định 123456</div></div></div>"
+                + "        <div class='toolbar'>"
+                + "          <label class='field grow'>PIN mới (6 số)<input id='chipNewPin' class='ctl' type='password' inputmode='numeric' maxlength='6' autocomplete='new-password'/></label>"
+                + "          <label class='field grow'>Nhập lại PIN mới<input id='chipNewPin2' class='ctl' type='password' inputmode='numeric' maxlength='6' autocomplete='new-password'/></label>"
+                + "        </div>"
+                + "        <button class='btn-primary chip-btn' onclick=\"chipAction('CHANGE_PIN')\">Đổi PIN</button>"
+                + "      </div>"
+                + "      <div class='panel-card'>"
+                + "        <div class='panel-head'><div><h2 class='panel-title'>Mở khóa bằng PUK</h2><div class='panel-sub'>Nhập sai PIN 3 lần thì thẻ bị khóa. Mở khóa đưa PIN về 123456</div></div></div>"
+                + "        <div class='toolbar'><label class='field grow'>Mã PUK (8 số)<input id='chipPuk' class='ctl' type='password' inputmode='numeric' maxlength='8' autocomplete='off'/></label></div>"
+                + "        <button class='btn-soft chip-btn' onclick=\"chipAction('UNBLOCK')\">Mở khóa thẻ</button>"
+                + "      </div>"
                 + "    </div>"
                 + "  </div>"
                 + "</section>"
@@ -2688,16 +2989,47 @@ public class BridgeServer {
                 + "  const b=document.getElementById('topActiveCardBadge'); if(b){b.className='top-pill none';b.textContent='Chưa đăng nhập';}"
                 + "  const l1=document.getElementById('logBox'); if(l1)l1.textContent='Sẵn sàng nạp thẻ...';"
                 + "  const l2=document.getElementById('kioskApduLog'); if(l2)l2.textContent='Sẵn sàng quẹt thẻ tại Quầy Thư viện.';"
+                + "  clearChipPins(); fillChipProfile(null); document.getElementById('chipBanner').className='kiosk-banner'; document.getElementById('chipStatus').textContent='Nhấn Kiểm tra thẻ để xem trạng thái';"
                 + "  apduEntries=[]; lastApduSeq=0; lastAesCipherHex='';"
                 + "  const ab=document.getElementById('apduStreamBox'); if(ab)ab.innerHTML='<div style=\"color:#64748b;\">Đang chờ lệnh APDU từ điện thoại...</div>';"
                 + "  const ir=document.getElementById('inspectResultBox'); if(ir){ir.style.display='none';ir.textContent='';}"
                 + "  const tb=document.getElementById('tabBadgeApdu'); if(tb)tb.textContent='0';"
                 + "}"
                 + "function roleLabel(r){return ({SUPER_ADMIN:'Quản trị hệ thống',CARD_ADMIN:'Quản trị thẻ',LECTURER:'Giảng viên',LIBRARIAN:'Thủ thư'})[r]||r||'';}"
+                + "const CHIP_FIELDS={chipSid:'studentId',chipName:'fullName',chipDob:'dob',chipClass:'className',chipDept:'department'};"
+                + "function clearChipPins(){['chipPin','chipNewPin','chipNewPin2','chipPuk'].forEach(id=>{document.getElementById(id).value='';});}"
+                + "function fillChipProfile(p){"
+                + "  Object.keys(CHIP_FIELDS).forEach(id=>{document.getElementById(id).value=p?(p[CHIP_FIELDS[id]]||''):'';});"
+                + "  document.getElementById('chipSid').readOnly=!!(p&&p.studentId);"
+                + "}"
+                + "async function chipAction(action){"
+                + "  const val=id=>document.getElementById(id).value;"
+                + "  const banner=document.getElementById('chipBanner');"
+                + "  const show=(ok,msg)=>{banner.className='kiosk-banner '+(ok?'ok':'err');banner.textContent=(ok?'✓ ':'✗ ')+msg;};"
+                + "  if(action==='CHANGE_PIN'&&val('chipNewPin')!==val('chipNewPin2')){show(false,'Hai lần nhập PIN mới không giống nhau.');return;}"
+                + "  const body={action,pin:val('chipPin'),newPin:val('chipNewPin'),puk:val('chipPuk')};"
+                + "  Object.keys(CHIP_FIELDS).forEach(id=>{body[CHIP_FIELDS[id]]=val(id);});"
+                + "  const btns=document.querySelectorAll('.chip-btn'); btns.forEach(b=>{b.disabled=true;});"
+                + "  try{"
+                + "    const r=await authFetch('/api/reader/card',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});"
+                + "    const d=await r.json();"
+                + "    show(d.success,(d.message||'Không thực hiện được.')+(d.swHex?' (SW='+d.swHex+')':''));"
+                + "    if(d.triesLeft>=0){"
+                + "      const tries=d.triesLeft===0?'<span class=\"pill-warn\">Đang khóa PIN</span>':'<span class=\"pill-ok\">Còn '+d.triesLeft+' lần thử PIN</span>';"
+                + "      document.getElementById('chipStatus').innerHTML=tries+' &nbsp;'+escHtml((d.studentId?'Thẻ '+d.studentId+' · ':'')+(d.hasProfile?'Đã có hồ sơ':'Chưa có hồ sơ')+' · Đầu đọc: '+d.reader);"
+                + "    }else if(d.swHex){document.getElementById('chipStatus').textContent='Chưa rõ trạng thái thẻ, hãy nhấn Kiểm tra thẻ';}"
+                + "    if(d.success){"
+                + "      if(action==='READ'||action==='WRITE') fillChipProfile(d.profile);"
+                + "      if(action==='CHANGE_PIN'||action==='UNBLOCK') clearChipPins();"
+                + "      if(action!=='STATUS') refreshDb();"
+                + "    }else if(/^(63C|6983|6984)/.test(d.swHex||'')){clearChipPins();}"
+                + "  }catch(e){show(false,'Không kết nối được máy chủ. Hãy kiểm tra lại thẻ trước khi thử lại.');}"
+                + "  finally{btns.forEach(b=>{b.disabled=false;});}"
+                + "}"
                 + "function getAllowedTabs(role){"
                 + "  if(role==='LECTURER') return ['cards','attendance','monitor'];"
                 + "  if(role==='LIBRARIAN') return ['cards','kiosk','monitor'];"
-                + "  if(role==='SUPER_ADMIN'||role==='CARD_ADMIN') return ['cards','kiosk','attendance','database','monitor'];"
+                + "  if(role==='SUPER_ADMIN'||role==='CARD_ADMIN') return ['cards','chip','kiosk','attendance','database','monitor'];"
                 + "  return ['cards','monitor'];"
                 + "}"
                 + "function applyStaffUi(){"
@@ -2713,7 +3045,7 @@ public class BridgeServer {
                 + "  pill.style.display='block'; pill.innerHTML=`${escHtml(staffProfile.fullName)}<small>${escHtml(roleLabel(staffProfile.role))}</small>`;"
                 + "  btnOut.style.display='inline-block';"
                 + "  const allowed=getAllowedTabs(staffProfile.role);"
-                + "  ['cards','kiosk','attendance','database','monitor'].forEach(t=>{"
+                + "  ['cards','chip','kiosk','attendance','database','monitor'].forEach(t=>{"
                 + "    const b=document.getElementById('tab-btn-'+t);"
                 + "    if(b) b.style.display=allowed.includes(t)?'flex':'none';"
                 + "  });"
@@ -2762,7 +3094,7 @@ public class BridgeServer {
                 + "  applyStaffUi();"
                 + "}"
                 + "function switchTab(name){"
-                + "  const valid=['cards','kiosk','attendance','database','monitor'];"
+                + "  const valid=['cards','chip','kiosk','attendance','database','monitor'];"
                 + "  const allowed=staffProfile?getAllowedTabs(staffProfile.role):['cards'];"
                 + "  const target=(valid.includes(name)&&allowed.includes(name))?name:allowed[0];"
                 + "  valid.forEach(t=>{"
@@ -5273,6 +5605,7 @@ public class BridgeServer {
                     }
                     case 0x20: {
                         if (adminLocked || (!pinValidated && !adminSessionValidated)) return swOnly(0x6982);
+                        if (cdata.length == 0 || cdata.length > MAX_PROFILE_BYTES) return swOnly(0x6700);
                         String mountedId = activeCardId;
                         encryptAndStoreInfo(cdata);
                         if (activeCardId.equalsIgnoreCase(mountedId)) {
