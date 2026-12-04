@@ -6,20 +6,26 @@ import java.io.File;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
+import java.io.StringReader;
+import java.io.StringWriter;
 import java.math.BigInteger;
 import java.net.InetSocketAddress;
 import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
+import java.nio.file.StandardCopyOption;
 import java.security.KeyFactory;
 import java.security.KeyPair;
 import java.security.KeyPairGenerator;
 import java.security.MessageDigest;
+import java.security.PrivateKey;
 import java.security.PublicKey;
 import java.security.SecureRandom;
 import java.security.Signature;
 import java.security.interfaces.RSAPublicKey;
+import java.security.spec.PKCS8EncodedKeySpec;
 import java.security.spec.RSAPublicKeySpec;
+import java.security.spec.X509EncodedKeySpec;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -28,6 +34,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Properties;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicLong;
 import javax.crypto.Cipher;
@@ -63,7 +70,7 @@ public class BridgeServer {
     private static final int PORT = 8080;
     private static final File SCRIPTS_DIR = new File("javacard-applet/scripts");
 
-    private static final VirtualSmartCardEmulator virtualCard = new VirtualSmartCardEmulator();
+    private static final VirtualSmartCardEmulator virtualCard = new VirtualSmartCardEmulator(true);
     private static CardChannel pcscChannel = null;
     private static String activeReaderName = "Virtual-JCIDE-Fallback-Engine";
 
@@ -401,9 +408,8 @@ public class BridgeServer {
                 if (staff == null) return;
                 String sid = getQueryParam(exchange.getRequestURI().getQuery(), "studentId");
                 boolean revoked = DatabaseManager.revokeCard(sid, "Thu hồi thẻ qua quản trị", staff.username, staff.role);
-                if (revoked && sid.equalsIgnoreCase(virtualCard.activeCardId)) {
-                    virtualCard.applyLockState(true);
-                    virtualCard.walletAdminLocked = true;
+                if (revoked) {
+                    virtualCard.syncCardLockStateFromServer(sid, true, true);
                 }
                 sendJson(exchange, 200, "{\"deleted\":" + revoked + ",\"revoked\":" + revoked + ",\"studentId\":\"" + escapeJson(sid) + "\"}");
             } else {
@@ -1264,7 +1270,7 @@ public class BridgeServer {
             String pinToUse = pinInput;
             if (pinToUse.isEmpty()) {
                 String dbPin = DatabaseManager.getCardDefaultPin(activeStudentId);
-                pinToUse = (dbPin != null && !dbPin.isEmpty()) ? dbPin : virtualCard.currentPin;
+                pinToUse = (dbPin != null && !dbPin.isEmpty()) ? dbPin : "123456";
             }
 
             List<String> apduTrace = new ArrayList<>();
@@ -1488,6 +1494,77 @@ public class BridgeServer {
                     + "\",\"activeStudentInfo\":\"" + escapeJson(virtualCard.activeInfoUtf8) + "\","
                     + dbJson.substring(1);
             sendJson(exchange, 200, augmentedJson);
+        });
+
+        // 8b. SQLite Explorer: list all tables with row/column counts & DDL (SUPER_ADMIN only)
+        server.createContext("/api/db/tables", exchange -> {
+            if (handleCorsAndPreflight(exchange)) return;
+            if (!"GET".equalsIgnoreCase(exchange.getRequestMethod())) {
+                sendJson(exchange, 405, "{\"error\":\"Method Not Allowed\"}");
+                return;
+            }
+            AdminSession staff = requireRoles(exchange, "SUPER_ADMIN");
+            if (staff == null) return;
+            sendJson(exchange, 200, DatabaseManager.getExplorerTablesJson());
+        });
+
+        // 8c. SQLite Explorer: inspect schema & paginated rows of a specific table (SUPER_ADMIN only)
+        server.createContext("/api/db/table", exchange -> {
+            if (handleCorsAndPreflight(exchange)) return;
+            if (!"GET".equalsIgnoreCase(exchange.getRequestMethod())) {
+                sendJson(exchange, 405, "{\"error\":\"Method Not Allowed\"}");
+                return;
+            }
+            AdminSession staff = requireRoles(exchange, "SUPER_ADMIN");
+            if (staff == null) return;
+            String query = exchange.getRequestURI().getRawQuery();
+            String name = getQueryParam(query, "name");
+            int limit = parseIntSafe(getQueryParam(query, "limit"), 50);
+            int offset = parseIntSafe(getQueryParam(query, "offset"), 0);
+            String search = getQueryParam(query, "q");
+            String json = DatabaseManager.getExplorerTableDataJson(name, limit, offset, search);
+            int status = json.startsWith("{\"error\":") ? 404 : 200;
+            sendJson(exchange, status, json);
+        });
+
+        // 8d. SQLite Explorer: execute strictly read-only SQL query (SUPER_ADMIN only)
+        server.createContext("/api/db/query", exchange -> {
+            if (handleCorsAndPreflight(exchange)) return;
+            if (!"POST".equalsIgnoreCase(exchange.getRequestMethod())) {
+                sendJson(exchange, 405, "{\"error\":\"Method Not Allowed\"}");
+                return;
+            }
+            AdminSession staff = requireRoles(exchange, "SUPER_ADMIN");
+            if (staff == null) return;
+            String body = readBody(exchange);
+            String sql = extractJsonString(body, "sql");
+            int maxRows = extractJsonInt(body, "maxRows", 100);
+            String json = DatabaseManager.executeReadOnlySqlJson(sql, maxRows);
+            int status = json.startsWith("{\"ok\":true") ? 200 : 400;
+            sendJson(exchange, status, json);
+        });
+
+        // 8e. SQLite Explorer: download a consistent WAL-consolidated smartcard.db snapshot (SUPER_ADMIN only)
+        server.createContext("/api/db/download", exchange -> {
+            if (handleCorsAndPreflight(exchange)) return;
+            if (!"GET".equalsIgnoreCase(exchange.getRequestMethod())) {
+                sendJson(exchange, 405, "{\"error\":\"Method Not Allowed\"}");
+                return;
+            }
+            AdminSession staff = requireRoles(exchange, "SUPER_ADMIN");
+            if (staff == null) return;
+            try {
+                byte[] bytes = DatabaseManager.createConsistentDbSnapshotBytes();
+                exchange.getResponseHeaders().set("Content-Type", "application/x-sqlite3");
+                exchange.getResponseHeaders().set("Content-Disposition", "attachment; filename=\"smartcard.db\"");
+                exchange.getResponseHeaders().set("Cache-Control", "no-store");
+                exchange.sendResponseHeaders(200, bytes.length);
+                try (java.io.OutputStream os = exchange.getResponseBody()) {
+                    os.write(bytes);
+                }
+            } catch (Exception e) {
+                sendJson(exchange, 500, "{\"error\":\"Không thể tạo bản sao lưu smartcard.db: " + escapeJson(e.getMessage()) + "\"}");
+            }
         });
 
         // 9. Endpoint for switching the active virtual card in the reader (SC-07)
@@ -2152,7 +2229,7 @@ public class BridgeServer {
     }
 
     private static String buildPcLoaderHtml() {
-        return "<!DOCTYPE html><html lang='vi'><head><meta charset='UTF-8'>"
+        String headAndBody = "<!DOCTYPE html><html lang='vi'><head><meta charset='UTF-8'>"
                 + "<meta name='viewport' content='width=device-width,initial-scale=1'>"
                 + "<title>Smart Student ID — Trạm Đầu Đọc PC</title>"
                 + "<style>"
@@ -2253,6 +2330,29 @@ public class BridgeServer {
                 + ".apdu-sw-warn{background:#92400e;color:#fde68a;}"
                 + ".apdu-sw-err{background:#881337;color:#fecdd3;}"
                 + ".apdu-hex{color:#cbd5e1;word-break:break-all;font-size:12px;}"
+                + ".db-explorer-grid{display:grid;grid-template-columns:235px minmax(0,1fr);gap:16px;align-items:start;}"
+                + "@media(max-width:900px){.db-explorer-grid{grid-template-columns:1fr;}}"
+                + ".db-table-list{display:flex;flex-direction:column;gap:6px;background:#f8fafc;border:1px solid #e2e8f0;border-radius:14px;padding:10px;max-height:580px;overflow-y:auto;}"
+                + ".db-table-item{display:flex;align-items:center;justify-content:space-between;gap:8px;width:100%;padding:9px 11px;border-radius:10px;border:1px solid transparent;background:transparent;color:#334155;font-size:12.5px;font-weight:700;cursor:pointer;text-align:left;font-family:Consolas,monospace;transition:0.15s;}"
+                + ".db-table-item:hover{background:#eff6ff;color:#1d4ed8;border-color:#dbeafe;}"
+                + ".db-table-item.active{background:#2563eb;color:#fff;border-color:#2563eb;}"
+                + ".db-table-cnt{font-family:inherit;font-size:11px;font-weight:700;padding:2px 7px;border-radius:999px;background:#e2e8f0;color:#475569;flex-shrink:0;}"
+                + ".db-table-item.active .db-table-cnt{background:rgba(255,255,255,0.22);color:#fff;}"
+                + ".db-subtabs{display:flex;gap:6px;flex-wrap:wrap;margin-bottom:12px;border-bottom:1px solid #e2e8f0;padding-bottom:10px;align-items:center;justify-content:space-between;}"
+                + ".db-subtab-group{display:flex;gap:6px;flex-wrap:wrap;}"
+                + ".db-subtab{border:1px solid #cbd5e1;background:#f8fafc;color:#475569;padding:7px 12px;border-radius:9px;font-size:12.5px;font-weight:700;cursor:pointer;font-family:inherit;}"
+                + ".db-subtab.active{background:#0f172a;color:#fff;border-color:#0f172a;}"
+                + ".db-toolbar{display:flex;gap:8px;flex-wrap:wrap;align-items:center;justify-content:space-between;margin-bottom:10px;}"
+                + ".db-search{flex:1;min-width:200px;padding:8px 11px;border-radius:9px;border:1px solid #cbd5e1;font-size:13px;font-family:inherit;}"
+                + ".db-null{color:#94a3b8;font-style:italic;font-family:Consolas,monospace;font-size:11.5px;}"
+                + ".db-cell-btn{background:#f8fafc;border:1px solid #e2e8f0;border-radius:6px;padding:3px 7px;font-family:Consolas,monospace;font-size:11.5px;color:#1e293b;cursor:pointer;text-align:left;max-width:260px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;display:inline-block;vertical-align:middle;}"
+                + ".db-cell-btn:hover{background:#eff6ff;border-color:#93c5fd;color:#1d4ed8;}"
+                + ".db-sql-box{width:100%;min-height:92px;padding:11px 13px;border-radius:12px;border:1px solid #cbd5e1;background:#0f172a;color:#e2e8f0;font-family:Consolas,monospace;font-size:13px;line-height:1.5;resize:vertical;}"
+                + ".db-chip-row{display:flex;flex-wrap:wrap;gap:6px;margin-bottom:10px;}"
+                + ".db-chip{background:#f1f5f9;border:1px solid #cbd5e1;color:#334155;border-radius:999px;padding:4px 10px;font-size:11.5px;font-weight:700;cursor:pointer;font-family:Consolas,monospace;}"
+                + ".db-chip:hover{background:#eff6ff;border-color:#93c5fd;color:#1d4ed8;}"
+                + ".cell-modal-overlay{position:fixed;inset:0;z-index:10060;background:rgba(15,23,42,0.68);backdrop-filter:blur(3px);display:none;align-items:center;justify-content:center;padding:20px;}"
+                + ".cell-modal-card{width:100%;max-width:740px;max-height:86vh;background:#fff;border-radius:18px;padding:22px;border:1px solid #e2e8f0;box-shadow:0 24px 60px rgba(15,23,42,0.32);display:flex;flex-direction:column;gap:12px;}"
                 + "</style></head><body>"
                 + "<header class='topbar'><div class='topbar-inner'>"
                 + "  <div class='brand'>"
@@ -2267,19 +2367,31 @@ public class BridgeServer {
                 + "</div></header>"
                 + "<div id='staffLoginModal' class='auth-overlay'>"
                 + "  <div class='auth-card'>"
-                + "    <div style='font-size:20px;font-weight:800;color:#0f172a;'>Đăng nhập Cổng Cán Bộ PC</div>"
-                + "    <div style='font-size:13px;color:#64748b;margin-top:4px;'>Phân quyền theo vai trò: Quản trị, Đào tạo, Giảng viên, Thủ thư</div>"
+                + "    <div style='font-size:20px;font-weight:800;color:#0f172a;'>Đăng nhập Cổng Quản Trị PC</div>"
+                + "    <div style='font-size:13px;color:#64748b;margin-top:4px;'>Đăng nhập bằng tài khoản Quản trị viên (Admin)</div>"
                 + "    <div id='webLoginErr' class='auth-err'></div>"
                 + "    <div style='margin-top:16px;'><label style='font-size:12.5px;font-weight:700;color:#334155;'>Tên đăng nhập</label>"
-                + "      <input id='webLoginUser' class='auth-field' type='text' placeholder='admin / daotao / giangvien / thuthu' autocomplete='username'/></div>"
+                + "      <input id='webLoginUser' class='auth-field' type='text' placeholder='admin' autocomplete='username'/></div>"
                 + "    <div style='margin-top:12px;'><label style='font-size:12.5px;font-weight:700;color:#334155;'>Mật khẩu</label>"
                 + "      <input id='webLoginPass' class='auth-field' type='password' placeholder='Nhập mật khẩu' autocomplete='current-password' onkeydown=\"if(event.key==='Enter')doStaffLogin()\"/></div>"
                 + "    <button class='btn-primary' style='width:100%;margin-top:18px;padding:12px;font-size:14px;border-radius:12px;' onclick='doStaffLogin()'>Đăng nhập hệ thống</button>"
-                + "    <div class='auth-hint'><b>Tài khoản phân quyền mẫu:</b><br>"
-                + "      • Quản trị tối cao: <code>admin / admin123</code><br>"
-                + "      • Phòng Đào tạo: <code>daotao / daotao123</code><br>"
-                + "      • Giảng viên: <code>giangvien / gv123456</code><br>"
-                + "      • Thủ thư: <code>thuthu / thuthu123</code></div>"
+                + "    <div class='auth-hint'><b>Tài khoản quản trị:</b> <code>admin / admin123</code></div>"
+                + "  </div>"
+                + "</div>"
+                + "<div id='cellInspectorModal' class='cell-modal-overlay' onclick=\"if(event.target===this)closeCellModal()\">"
+                + "  <div class='cell-modal-card'>"
+                + "    <div style='display:flex;justify-content:space-between;align-items:center;gap:10px;'>"
+                + "      <div><div id='cellModalTitle' style='font-size:16px;font-weight:800;color:#0f172a;'>Chi tiết giá trị ô</div>"
+                + "      <div id='cellModalMeta' style='font-size:12px;color:#64748b;margin-top:2px;'></div></div>"
+                + "      <div style='display:flex;gap:8px;'>"
+                + "        <button class='btn-soft' onclick='copyCellModalText()'>📋 Sao chép</button>"
+                + "        <button class='btn-primary' onclick='closeCellModal()'>Đóng</button>"
+                + "      </div>"
+                + "    </div>"
+                + "    <div id='cellModalPreviewWrap' style='display:none;text-align:center;background:#f8fafc;border:1px solid #e2e8f0;border-radius:12px;padding:12px;'>"
+                + "      <img id='cellModalImg' alt='Avatar preview' style='max-width:160px;max-height:160px;border-radius:12px;border:1px solid #cbd5e1;'/>"
+                + "    </div>"
+                + "    <pre id='cellModalContent' style='max-height:52vh;min-height:100px;overflow-y:auto;'></pre>"
                 + "  </div>"
                 + "</div>"
                 + "<div class='nav-wrap'><nav class='tab-bar'>"
@@ -2300,7 +2412,7 @@ public class BridgeServer {
                 + "      </div>"
                 + "      <div class='kiosk-toolbar'>"
                 + "        <select id='kioskCardQuickSelect' class='kiosk-select' onchange='onQuickCardSwitch()'></select>"
-                + "        <input id='kioskPinInput' class='kiosk-input' type='password' inputmode='numeric' maxlength='6' placeholder='PIN thẻ 6 số (trống = tự động)'/>"
+                + "        <input id='kioskPinInput' class='kiosk-input' type='password' inputmode='numeric' maxlength='6' placeholder='PIN thẻ 6 số (trống = PIN mặc định)'/>"
                 + "      </div>"
                 + "      <div class='table-wrap'><table><thead><tr><th>Mã</th><th>Tên sách &amp; Tác giả</th><th>Trạng thái</th><th>Chữ ký RSA</th><th>Đầu đọc</th></tr></thead>"
                 + "      <tbody id='kioskBooksBody'></tbody></table></div>"
@@ -2379,6 +2491,58 @@ public class BridgeServer {
                 + "    <div class='table-wrap'><table><thead><tr><th>MSSV (PK)</th><th>Số Serial</th><th>Họ và Tên</th><th>Ngày sinh</th><th>Lớp</th><th>Khoa</th><th>Số dư Ví</th><th>Điểm RL</th><th>Điểm danh</th><th>Trạng thái</th><th>Thao tác</th></tr></thead>"
                 + "    <tbody id='cardsTableBody'></tbody></table></div>"
                 + "  </div>"
+                + "  <div class='panel-card' style='margin-top:18px;'>"
+                + "    <div class='panel-head'>"
+                + "      <div><h2 class='panel-title'>Trình Duyệt Toàn Bộ SQLite (smartcard.db)</h2><div id='dbExplorerMeta' class='panel-sub'>Đang tải danh sách toàn bộ bảng từ smartcard.db...</div></div>"
+                + "      <div style='display:flex;gap:8px;flex-wrap:wrap;'>"
+                + "        <button class='btn-soft' onclick='refreshDbExplorer(true)'>Làm mới bảng</button>"
+                + "        <button class='btn-primary' onclick='downloadSqliteDb()'>⬇ Tải file smartcard.db</button>"
+                + "      </div>"
+                + "    </div>"
+                + "    <div class='db-explorer-grid'>"
+                + "      <div>"
+                + "        <div style='font-size:12px;font-weight:800;color:#475569;text-transform:uppercase;margin-bottom:8px;'>Danh sách bảng</div>"
+                + "        <div id='dbTableList' class='db-table-list'>Đang tải...</div>"
+                + "      </div>"
+                + "      <div style='min-width:0;'>"
+                + "        <div class='db-subtabs'>"
+                + "          <div class='db-subtab-group'>"
+                + "            <button id='dbSubBtnData' class='db-subtab active' onclick=\"switchDbSubTab('data')\">📋 Dữ liệu bảng</button>"
+                + "            <button id='dbSubBtnSchema' class='db-subtab' onclick=\"switchDbSubTab('schema')\">🧱 Cấu trúc &amp; DDL</button>"
+                + "            <button id='dbSubBtnSql' class='db-subtab' onclick=\"switchDbSubTab('sql')\">⚡ Truy vấn SQL (SELECT)</button>"
+                + "          </div>"
+                + "          <span id='dbActiveTableBadge' class='code-pill'>cards</span>"
+                + "        </div>"
+                + "        <div id='dbViewData'>"
+                + "          <div class='db-toolbar'>"
+                + "            <input id='dbSearchInput' class='db-search' type='text' placeholder='Lọc nhanh theo bất kỳ cột nào trong bảng đang chọn...' onkeydown=\"if(event.key==='Enter')applyDbSearch()\"/>"
+                + "            <div style='display:flex;gap:6px;align-items:center;flex-wrap:wrap;'>"
+                + "              <button class='btn-primary' onclick='applyDbSearch()'>Tìm</button>"
+                + "              <button class='btn-soft' onclick='clearDbSearch()'>Xóa lọc</button>"
+                + "              <span id='dbPageInfo' style='font-size:12px;color:#475569;font-weight:700;margin-left:6px;'>0 dòng</span>"
+                + "              <button id='dbPrevBtn' class='btn-soft' onclick='pageDbTable(-1)'>◀ Trước</button>"
+                + "              <button id='dbNextBtn' class='btn-soft' onclick='pageDbTable(1)'>Sau ▶</button>"
+                + "            </div>"
+                + "          </div>"
+                + "          <div class='table-wrap' style='max-height:460px;overflow:auto;'><table><thead id='dbRawHead'></thead><tbody id='dbRawBody'></tbody></table></div>"
+                + "        </div>"
+                + "        <div id='dbViewSchema' style='display:none;'>"
+                + "          <div class='table-wrap' style='margin-bottom:12px;'><table><thead><tr><th>#</th><th>Tên cột</th><th>Kiểu dữ liệu</th><th>PK</th><th>NOT NULL</th><th>Mặc định</th><th>Khóa ngoại</th></tr></thead><tbody id='dbSchemaBody'></tbody></table></div>"
+                + "          <div style='font-size:12px;font-weight:800;color:#475569;margin-bottom:6px;'>LỆNH TẠO BẢNG (CREATE TABLE DDL)</div>"
+                + "          <pre id='dbDdlBox' style='min-height:90px;'></pre>"
+                + "        </div>"
+                + "        <div id='dbViewSql' style='display:none;'>"
+                + "          <div class='db-chip-row' id='dbSqlPresetChips'></div>"
+                + "          <textarea id='dbSqlInput' class='db-sql-box' placeholder='SELECT * FROM cards LIMIT 50;' onkeydown=\"if((event.ctrlKey||event.metaKey)&&event.key==='Enter')runReadOnlySql()\">SELECT * FROM cards ORDER BY created_at DESC LIMIT 50;</textarea>"
+                + "          <div style='display:flex;justify-content:space-between;align-items:center;gap:10px;margin:10px 0;flex-wrap:wrap;'>"
+                + "            <div id='dbSqlMeta' style='font-size:12.5px;color:#475569;font-weight:600;'>Chỉ cho phép câu lệnh chỉ đọc: SELECT, WITH, PRAGMA, EXPLAIN (Ctrl+Enter để chạy)</div>"
+                + "            <button class='btn-primary' onclick='runReadOnlySql()'>▶ Chạy SELECT</button>"
+                + "          </div>"
+                + "          <div class='table-wrap' style='max-height:420px;overflow:auto;'><table><thead id='dbSqlHead'></thead><tbody id='dbSqlBody'></tbody></table></div>"
+                + "        </div>"
+                + "      </div>"
+                + "    </div>"
+                + "  </div>"
                 + "</section>"
                 // TAB 5: LIVE APDU MONITOR
                 + "<section id='tab-monitor' class='tab-panel'>"
@@ -2424,16 +2588,21 @@ public class BridgeServer {
                 + "  <div class='otp-box' style='min-width:280px;margin-top:14px;'><div style='font-size:13px;color:#475569;font-weight:700;'>MÃ DỰ PHÒNG 6 SỐ</div><div id='fsOtpCode' class='otp-val' style='font-size:38px;'>------</div></div>"
                 + "  <div id='fsCountText' style='font-size:20px;font-weight:800;color:#047857;margin-top:14px;'></div>"
                 + "  <button class='btn-soft' style='margin-top:18px;padding:10px 24px;border-radius:10px;font-size:14px;' onclick='closeFullscreenProjector()'>Thu nhỏ</button>"
-                + "</div>"
-                + "<script>"
+                + "</div>";
+        String scriptPart = "<script>"
                 + "let activeSession=null; let lastRenderedSlot=-1; let lastRenderedSid=-1; let serverClockOffsetSec=0; let cachedCards=[];"
                 + "let staffToken=''; let staffProfile=null;"
                 + "let apduEntries=[]; let lastApduSeq=0; let apduPaused=false; let lastAesCipherHex='';"
+                + "let dbExplorerTables=[]; let dbActiveTable=''; let dbTableOffset=0; const dbTableLimit=50; let dbTableTotalRows=0; let dbSubTab='data';"
+                + "let dbRenderedCols=[]; let dbRenderedRows=[]; let dbSqlRenderedCols=[]; let dbSqlRenderedRows=[]; let cellModalRawText='';"
                 + "try{staffToken=sessionStorage.getItem('smartid_staff_token')||'';}catch(e){}"
                 + "function escHtml(s){return String(s??'').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/\"/g,'&quot;').replace(/'/g,'&#39;');}"
                 + "function clearStaffUiState(){"
-                + "  closeFullscreenProjector(); activeSession=null; lastRenderedSlot=-1; lastRenderedSid=-1; cachedCards=[];"
-                + "  ['cardsListContainer','cardsTableBody','kioskBooksBody','projRosterBody'].forEach(id=>{const el=document.getElementById(id);if(el)el.innerHTML='';});"
+                + "  closeFullscreenProjector(); closeCellModal(); activeSession=null; lastRenderedSlot=-1; lastRenderedSid=-1; cachedCards=[];"
+                + "  dbExplorerTables=[]; dbActiveTable=''; dbTableOffset=0; dbTableTotalRows=0; dbRenderedCols=[]; dbRenderedRows=[]; dbSqlRenderedCols=[]; dbSqlRenderedRows=[];"
+                + "  ['cardsListContainer','cardsTableBody','kioskBooksBody','projRosterBody','dbTableList','dbRawHead','dbRawBody','dbSchemaBody','dbSqlHead','dbSqlBody'].forEach(id=>{const el=document.getElementById(id);if(el)el.innerHTML='';});"
+                + "  const ddl=document.getElementById('dbDdlBox'); if(ddl)ddl.textContent='';"
+                + "  const dbm=document.getElementById('dbExplorerMeta'); if(dbm)dbm.textContent='';"
                 + "  const pQr=document.getElementById('projectorQrImg'); if(pQr)pQr.removeAttribute('src');"
                 + "  const fQr=document.getElementById('fsQrImg'); if(fQr)fQr.removeAttribute('src');"
                 + "  const b=document.getElementById('topActiveCardBadge'); if(b){b.className='top-pill';b.textContent='Chưa đăng nhập';}"
@@ -2521,6 +2690,7 @@ public class BridgeServer {
                 + "    if(b) b.classList.toggle('active',t===target);"
                 + "  });"
                 + "  try{localStorage.setItem('smartid_pc_tab_v2',target);}catch(e){}"
+                + "  if(target==='database'&&staffToken) refreshDbExplorer(true);"
                 + "}"
                 + "async function loadCourses(){"
                 + "  try{"
@@ -2677,6 +2847,7 @@ public class BridgeServer {
                 + "  document.getElementById('stBooks').textContent=d.borrowedBooks+' cuốn';"
                 + "  document.getElementById('stAudit').textContent=d.totalAuditLogs+' bản ghi';"
                 + "  document.getElementById('tabBadgeDb').textContent=d.totalCards;"
+                + "  refreshDbExplorer(false);"
                 + "  const activeCard=cachedCards.find(c=>c.studentId===d.activeStudentId);"
                 + "  updateTopPill(d.activeStudentId, activeCard?activeCard.fullName:'', activeCard?!!activeCard.cardLocked:false);"
                 + "  const qSel=document.getElementById('kioskCardQuickSelect');"
@@ -2888,6 +3059,185 @@ public class BridgeServer {
                 + "    pollApduMonitor();"
                 + "  }catch(err){box.textContent='Lỗi kết nối BridgeServer: '+err;}"
                 + "}"
+                + "function formatBytes(b){if(!b||b<1024)return (b||0)+' B';if(b<1048576)return (b/1024).toFixed(1)+' KB';return (b/1048576).toFixed(2)+' MB';}"
+                + "function switchDbSubTab(tab){"
+                + "  dbSubTab=tab;"
+                + "  document.getElementById('dbViewData').style.display=(tab==='data')?'block':'none';"
+                + "  document.getElementById('dbViewSchema').style.display=(tab==='schema')?'block':'none';"
+                + "  document.getElementById('dbViewSql').style.display=(tab==='sql')?'block':'none';"
+                + "  document.getElementById('dbSubBtnData').classList.toggle('active',tab==='data');"
+                + "  document.getElementById('dbSubBtnSchema').classList.toggle('active',tab==='schema');"
+                + "  document.getElementById('dbSubBtnSql').classList.toggle('active',tab==='sql');"
+                + "}"
+                + "function renderDbTableList(){"
+                + "  const box=document.getElementById('dbTableList'); if(!box)return;"
+                + "  box.innerHTML='';"
+                + "  const chips=document.getElementById('dbSqlPresetChips');"
+                + "  if(chips) chips.innerHTML='';"
+                + "  dbExplorerTables.forEach(t=>{"
+                + "    const b=document.createElement('button');"
+                + "    b.className='db-table-item'+(t.name===dbActiveTable?' active':'');"
+                + "    b.onclick=()=>selectDbTable(t.name);"
+                + "    b.innerHTML=`<span style='overflow:hidden;text-overflow:ellipsis;white-space:nowrap;'>${escHtml(t.name)}</span><span class='db-table-cnt'>${t.rowCount}</span>`;"
+                + "    box.appendChild(b);"
+                + "    if(chips){"
+                + "      const c=document.createElement('button'); c.className='db-chip'; c.textContent=t.name;"
+                + "      c.onclick=()=>{document.getElementById('dbSqlInput').value='SELECT * FROM \"'+t.name+'\" LIMIT 50;';runReadOnlySql();};"
+                + "      chips.appendChild(c);"
+                + "    }"
+                + "  });"
+                + "}"
+                + "async function refreshDbExplorer(reloadActive){"
+                + "  if(!staffToken||!staffProfile||staffProfile.role!=='SUPER_ADMIN')return;"
+                + "  try{"
+                + "    const r=await authFetch('/api/db/tables');"
+                + "    if(!r.ok)return;"
+                + "    const d=await r.json();"
+                + "    dbExplorerTables=d.tables||[];"
+                + "    const meta=document.getElementById('dbExplorerMeta');"
+                + "    if(meta) meta.textContent=`Tệp: ${d.dbPath||'smartcard.db'} • Dung lượng: ${formatBytes(d.fileSizeBytes)} • ${dbExplorerTables.length} bảng`;"
+                + "    const names=dbExplorerTables.map(t=>t.name);"
+                + "    let needLoad=!!reloadActive;"
+                + "    if(!dbActiveTable||!names.includes(dbActiveTable)){"
+                + "      dbActiveTable=names.includes('cards')?'cards':(names[0]||'');"
+                + "      dbTableOffset=0; needLoad=true;"
+                + "    }"
+                + "    renderDbTableList();"
+                + "    if(needLoad&&dbActiveTable) loadDbTableData();"
+                + "  }catch(e){}"
+                + "}"
+                + "function selectDbTable(name){"
+                + "  dbActiveTable=name; dbTableOffset=0;"
+                + "  const inp=document.getElementById('dbSearchInput'); if(inp)inp.value='';"
+                + "  renderDbTableList();"
+                + "  loadDbTableData();"
+                + "}"
+                + "function applyDbSearch(){dbTableOffset=0; loadDbTableData();}"
+                + "function clearDbSearch(){const inp=document.getElementById('dbSearchInput');if(inp)inp.value='';dbTableOffset=0;loadDbTableData();}"
+                + "function pageDbTable(dir){"
+                + "  const next=dbTableOffset+(dir*dbTableLimit);"
+                + "  if(next<0||next>=dbTableTotalRows)return;"
+                + "  dbTableOffset=next; loadDbTableData();"
+                + "}"
+                + "function renderExplorerGrid(headId,bodyId,cols,rows,sourceKey){"
+                + "  const hd=document.getElementById(headId); const bd=document.getElementById(bodyId);"
+                + "  if(!hd||!bd)return;"
+                + "  hd.innerHTML=''; bd.innerHTML='';"
+                + "  if(!cols||!cols.length){bd.innerHTML='<tr><td style=\"color:#64748b;\">Không có cột nào.</td></tr>';return;}"
+                + "  const htr=document.createElement('tr');"
+                + "  cols.forEach(c=>{const th=document.createElement('th');th.textContent=c;htr.appendChild(th);});"
+                + "  hd.appendChild(htr);"
+                + "  if(!rows||!rows.length){"
+                + "    bd.innerHTML=`<tr><td colspan='${cols.length}' style='text-align:center;color:#64748b;padding:20px;'>Không có dữ liệu phù hợp.</td></tr>`;"
+                + "    return;"
+                + "  }"
+                + "  rows.forEach((row,rIdx)=>{"
+                + "    const tr=document.createElement('tr');"
+                + "    cols.forEach((colName,cIdx)=>{"
+                + "      const td=document.createElement('td');"
+                + "      const val=row[cIdx];"
+                + "      if(val===null||val===undefined){"
+                + "        td.innerHTML='<span class=\"db-null\">NULL</span>';"
+                + "      }else{"
+                + "        const s=String(val);"
+                + "        const isLong=s.length>36||colName.indexOf('avatar')>=0||colName.indexOf('key')>=0||colName.indexOf('signature')>=0||colName.indexOf('ciphertext')>=0;"
+                + "        if(isLong){"
+                + "          const preview=s.length>42?s.slice(0,42)+'…':s;"
+                + "          td.innerHTML=`<button class='db-cell-btn' title='Bấm để xem đầy đủ (${s.length} ký tự)' onclick=\"openCellModal('${sourceKey}',${rIdx},${cIdx})\">${escHtml(preview)}</button>`;"
+                + "        }else{"
+                + "          td.textContent=s;"
+                + "        }"
+                + "      }"
+                + "      tr.appendChild(td);"
+                + "    });"
+                + "    bd.appendChild(tr);"
+                + "  });"
+                + "}"
+                + "async function loadDbTableData(){"
+                + "  if(!staffToken||!dbActiveTable)return;"
+                + "  const badge=document.getElementById('dbActiveTableBadge'); if(badge)badge.textContent=dbActiveTable;"
+                + "  const q=document.getElementById('dbSearchInput')?document.getElementById('dbSearchInput').value.trim():'';"
+                + "  try{"
+                + "    const url=`/api/db/table?name=${encodeURIComponent(dbActiveTable)}&limit=${dbTableLimit}&offset=${dbTableOffset}&q=${encodeURIComponent(q)}`;"
+                + "    const r=await authFetch(url);"
+                + "    const d=await r.json();"
+                + "    if(!r.ok||d.error){"
+                + "      document.getElementById('dbRawBody').innerHTML=`<tr><td style='color:#b91c1c;padding:16px;'>${escHtml(d.error||'Lỗi tải bảng')}</td></tr>`;"
+                + "      return;"
+                + "    }"
+                + "    dbTableTotalRows=d.totalRows||0;"
+                + "    dbRenderedCols=d.columns||[]; dbRenderedRows=d.rows||[];"
+                + "    renderExplorerGrid('dbRawHead','dbRawBody',dbRenderedCols,dbRenderedRows,'table');"
+                + "    const from=dbTableTotalRows===0?0:(dbTableOffset+1);"
+                + "    const to=Math.min(dbTableTotalRows,dbTableOffset+dbRenderedRows.length);"
+                + "    document.getElementById('dbPageInfo').textContent=`${from}-${to} / ${dbTableTotalRows} dòng`;"
+                + "    document.getElementById('dbPrevBtn').disabled=(dbTableOffset<=0);"
+                + "    document.getElementById('dbNextBtn').disabled=(dbTableOffset+dbTableLimit>=dbTableTotalRows);"
+                + "    const sb=document.getElementById('dbSchemaBody'); if(sb){sb.innerHTML='';(d.schema||[]).forEach(col=>{"
+                + "      const tr=document.createElement('tr');"
+                + "      tr.innerHTML=`<td>${col.cid}</td><td><b>${escHtml(col.name)}</b></td><td><span class='code-pill'>${escHtml(col.type||'TEXT')}</span></td><td>${col.pk?'<span class=\"pill-ok\">PK</span>':'-'}</td><td>${col.notNull?'Có':'Không'}</td><td>${col.defaultValue===null?'<span class=\"db-null\">NULL</span>':escHtml(col.defaultValue)}</td><td>${col.fk?escHtml(col.fk):'-'}</td>`;"
+                + "      sb.appendChild(tr);"
+                + "    });}"
+                + "    const ddl=document.getElementById('dbDdlBox'); if(ddl)ddl.textContent=d.ddl||'(Không có DDL)';"
+                + "  }catch(e){}"
+                + "}"
+                + "async function runReadOnlySql(){"
+                + "  if(!staffToken)return;"
+                + "  const sql=document.getElementById('dbSqlInput').value;"
+                + "  const meta=document.getElementById('dbSqlMeta');"
+                + "  meta.style.color='#475569'; meta.textContent='Đang thực thi truy vấn...';"
+                + "  try{"
+                + "    const r=await authFetch('/api/db/query',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({sql,maxRows:100})});"
+                + "    const d=await r.json();"
+                + "    if(!r.ok||!d.ok){"
+                + "      meta.style.color='#b91c1c'; meta.textContent='✗ '+(d.error||'Lỗi SQL');"
+                + "      document.getElementById('dbSqlHead').innerHTML=''; document.getElementById('dbSqlBody').innerHTML='';"
+                + "      return;"
+                + "    }"
+                + "    dbSqlRenderedCols=d.columns||[]; dbSqlRenderedRows=d.rows||[];"
+                + "    renderExplorerGrid('dbSqlHead','dbSqlBody',dbSqlRenderedCols,dbSqlRenderedRows,'sql');"
+                + "    meta.style.color='#047857';"
+                + "    meta.textContent=`✓ Trả về ${d.rowCount} dòng trong ${d.elapsedMs} ms${d.truncated?' (giới hạn hiển thị 100 dòng)':''}`;"
+                + "  }catch(e){meta.style.color='#b91c1c';meta.textContent='✗ Lỗi kết nối BridgeServer';}"
+                + "}"
+                + "function openCellModal(sourceKey,rIdx,cIdx){"
+                + "  const cols=sourceKey==='sql'?dbSqlRenderedCols:dbRenderedCols;"
+                + "  const rows=sourceKey==='sql'?dbSqlRenderedRows:dbRenderedRows;"
+                + "  if(!rows[rIdx])return;"
+                + "  const colName=cols[cIdx]||('Cột '+cIdx);"
+                + "  const raw=rows[rIdx][cIdx];"
+                + "  const txt=raw===null||raw===undefined?'NULL':String(raw);"
+                + "  cellModalRawText=txt;"
+                + "  document.getElementById('cellModalTitle').textContent='Cột: '+colName;"
+                + "  document.getElementById('cellModalMeta').textContent=`Bảng: ${sourceKey==='sql'?'SQL Query':dbActiveTable} • Độ dài: ${txt.length} ký tự`;"
+                + "  document.getElementById('cellModalContent').textContent=txt;"
+                + "  const wrap=document.getElementById('cellModalPreviewWrap');"
+                + "  const img=document.getElementById('cellModalImg');"
+                + "  const clean=txt.replace(/\\s+/g,'');"
+                + "  const looksImg=clean.length>20&&(clean.startsWith('UklGR')||clean.startsWith('iVBOR')||clean.startsWith('/9j/')||clean.startsWith('data:image/'));"
+                + "  if(looksImg){"
+                + "    img.src=clean.startsWith('data:image/')?clean:('data:image/webp;base64,'+clean);"
+                + "    wrap.style.display='block';"
+                + "  }else{"
+                + "    img.removeAttribute('src'); wrap.style.display='none';"
+                + "  }"
+                + "  document.getElementById('cellInspectorModal').style.display='flex';"
+                + "}"
+                + "function closeCellModal(){const m=document.getElementById('cellInspectorModal');if(m)m.style.display='none';}"
+                + "async function copyCellModalText(){try{await navigator.clipboard.writeText(cellModalRawText);}catch(e){}}"
+                + "async function downloadSqliteDb(){"
+                + "  if(!staffToken)return;"
+                + "  try{"
+                + "    const r=await authFetch('/api/db/download');"
+                + "    if(!r.ok){alert('Không thể tải smartcard.db');return;}"
+                + "    const blob=await r.blob();"
+                + "    const url=URL.createObjectURL(blob);"
+                + "    const a=document.createElement('a'); a.href=url; a.download='smartcard.db';"
+                + "    document.body.appendChild(a); a.click(); a.remove();"
+                + "    setTimeout(()=>URL.revokeObjectURL(url),1500);"
+                + "  }catch(e){alert('Lỗi tải file SQLite: '+e);}"
+                + "}"
+                + "document.addEventListener('keydown',e=>{if(e.key==='Escape')closeCellModal();});"
                 + "async function initWebConsole(){"
                 + "  if(staffToken){"
                 + "    try{"
@@ -2906,6 +3256,7 @@ public class BridgeServer {
                 + "setInterval(refreshLibraryKiosk, 3000);"
                 + "setInterval(pollApduMonitor, 700);"
                 + "</script></body></html>";
+        return headAndBody + scriptPart;
     }
 
     private static boolean handleCorsAndPreflight(HttpExchange exchange) throws IOException {
@@ -3821,13 +4172,14 @@ public class BridgeServer {
     static class VirtualSmartCardEmulator {
         static final String CAMPUS_AID_HEX = "A00000006203010C0601";
         static final String WALLET_AID_HEX = "A00000006203010C0701";
+        private static final File EEPROM_DIR = new File("bridge-server/data/virtual-eeprom");
+        private final boolean persistEeprom;
 
         boolean walletAppletSelected = false;
 
-        // Applet 1: SmartCampusApplet state
+        // Applet 1: SmartCampusApplet state (PINs stored solely as salted hashes, never plaintext)
         String activeCardId = "CT070318";
         String activeInfoUtf8 = "CT070318|Vũ Ngọc Hải|15/08/2003|CT7C|Công nghệ thông tin";
-        String currentPin = "123456";
         final String adminPuk = "88888888";
         int pinTriesRemaining = 3;
         int pukTriesRemaining = 5;
@@ -3856,18 +4208,23 @@ public class BridgeServer {
         final Map<String, KeyPair> perCardRsaKeyPairs = new java.util.concurrent.ConcurrentHashMap<>();
         final Map<String, KeyPair> perCardWalletRsaKeyPairs = new java.util.concurrent.ConcurrentHashMap<>();
         final Map<String, byte[]> perCardPinSalts = new java.util.concurrent.ConcurrentHashMap<>();
+        final Map<String, byte[]> perCardPinHashes = new java.util.concurrent.ConcurrentHashMap<>();
+        final Map<String, byte[]> perCardAesKeys = new java.util.concurrent.ConcurrentHashMap<>();
         byte[] activePinSalt = new byte[16];
-        final Map<String, String> perCardPins = new java.util.concurrent.ConcurrentHashMap<>();
+        byte[] activePinHash = new byte[32];
+        byte[] activeAesKey = new byte[16];
         final Map<String, Integer> perCardPinTries = new java.util.concurrent.ConcurrentHashMap<>();
         final Map<String, Boolean> perCardAdminLocked = new java.util.concurrent.ConcurrentHashMap<>();
         final Map<String, Integer> perCardPukTries = new java.util.concurrent.ConcurrentHashMap<>();
-        final Map<String, String> perCardWalletPins = new java.util.concurrent.ConcurrentHashMap<>();
+        final Map<String, byte[]> perCardWalletPinSalts = new java.util.concurrent.ConcurrentHashMap<>();
+        final Map<String, byte[]> perCardWalletPinHashes = new java.util.concurrent.ConcurrentHashMap<>();
         final Map<String, Integer> perCardWalletPinTries = new java.util.concurrent.ConcurrentHashMap<>();
         final Map<String, Boolean> perCardWalletAdminLocked = new java.util.concurrent.ConcurrentHashMap<>();
         final Map<String, Integer> perCardWalletPukTries = new java.util.concurrent.ConcurrentHashMap<>();
 
         // Applet 2: BankWalletApplet state (isolated by Applet Firewall)
-        String walletPin = "123456";
+        byte[] activeWalletPinSalt = new byte[16];
+        byte[] activeWalletPinHash = new byte[32];
         int walletPinTries = 3;
         int walletPukTries = 5;
         boolean walletPinValidated = false;
@@ -3880,28 +4237,221 @@ public class BridgeServer {
         KeyPair walletRsaKeyPair;
 
         VirtualSmartCardEmulator() {
+            this(false);
+        }
+
+        VirtualSmartCardEmulator(boolean persistEeprom) {
+            this.persistEeprom = persistEeprom;
             try {
                 KeyPairGenerator kpg = KeyPairGenerator.getInstance("RSA");
                 kpg.initialize(1024);
                 rsaKeyPair = kpg.generateKeyPair();
                 walletRsaKeyPair = kpg.generateKeyPair();
-                loadSnapshot("CT070318", "CT070318|Vũ Ngọc Hải|15/08/2003|CT7C|Công nghệ thông tin", "123456");
+                loadSnapshot("CT070318", "CT070318|Vũ Ngọc Hải|15/08/2003|CT7C|Công nghệ thông tin", "");
             } catch (Exception ignored) {
             }
         }
 
-        private SecretKeySpec deriveAesKeyFromPin(String pin) throws Exception {
-            MessageDigest sha = MessageDigest.getInstance("SHA-1");
-            sha.update(activePinSalt);
-            byte[] sha1 = sha.digest(pin.getBytes(StandardCharsets.UTF_8));
-            return new SecretKeySpec(Arrays.copyOf(sha1, 16), "AES");
+        private static byte[] hashScopedPin(byte[] salt, String scope, String pin) {
+            try {
+                MessageDigest sha = MessageDigest.getInstance("SHA-256");
+                if (salt != null) sha.update(salt);
+                sha.update(scope.getBytes(StandardCharsets.UTF_8));
+                sha.update((pin != null ? pin : "").getBytes(StandardCharsets.UTF_8));
+                return sha.digest();
+            } catch (Exception e) {
+                throw new IllegalStateException(e);
+            }
+        }
+
+        private static byte[] deriveAesKeyBytes(byte[] salt, String pin) {
+            try {
+                MessageDigest sha = MessageDigest.getInstance("SHA-1");
+                if (salt != null) sha.update(salt);
+                byte[] sha1 = sha.digest((pin != null ? pin : "").getBytes(StandardCharsets.UTF_8));
+                return Arrays.copyOf(sha1, 16);
+            } catch (Exception e) {
+                throw new IllegalStateException(e);
+            }
+        }
+
+        private boolean verifyCampusPin(String pin) {
+            if (pin == null || activePinHash == null || activePinHash.length == 0) return false;
+            return MessageDigest.isEqual(activePinHash, hashScopedPin(activePinSalt, "CAMPUS_PIN:", pin));
+        }
+
+        private boolean verifyWalletPin(String pin) {
+            if (pin == null || activeWalletPinHash == null || activeWalletPinHash.length == 0) return false;
+            return MessageDigest.isEqual(activeWalletPinHash, hashScopedPin(activeWalletPinSalt, "WALLET_PIN:", pin));
+        }
+
+        private void setActiveCampusPin(String pin) {
+            String safePin = (pin != null && !pin.isEmpty()) ? pin : "123456";
+            if (this.activePinSalt == null || this.activePinSalt.length != 16) {
+                this.activePinSalt = new byte[16];
+                SECURE_RANDOM.nextBytes(this.activePinSalt);
+            }
+            this.activePinHash = hashScopedPin(this.activePinSalt, "CAMPUS_PIN:", safePin);
+            this.activeAesKey = deriveAesKeyBytes(this.activePinSalt, safePin);
+        }
+
+        private void setActiveWalletPin(String pin) {
+            String safePin = (pin != null && !pin.isEmpty()) ? pin : "123456";
+            if (this.activeWalletPinSalt == null || this.activeWalletPinSalt.length != 16) {
+                this.activeWalletPinSalt = new byte[16];
+                SECURE_RANDOM.nextBytes(this.activeWalletPinSalt);
+            }
+            this.activeWalletPinHash = hashScopedPin(this.activeWalletPinSalt, "WALLET_PIN:", safePin);
+        }
+
+        private SecretKeySpec activeAesKeySpec() {
+            return new SecretKeySpec(activeAesKey, "AES");
+        }
+
+        private static File eepromFileFor(String cardKey) {
+            String safe = cardKey.replaceAll("[^A-Za-z0-9_-]", "_");
+            return new File(EEPROM_DIR, safe + ".eeprom.properties");
+        }
+
+        void clearPersistedEeprom(String studentId) {
+            if (!persistEeprom || studentId == null || studentId.trim().isEmpty()) return;
+            File f = eepromFileFor(studentId.trim().toUpperCase(Locale.ROOT));
+            if (f.exists()) {
+                //noinspection ResultOfMethodCallIgnored
+                f.delete();
+            }
+        }
+
+        private static void encodeKeyPair(Properties props, String prefix, KeyPair kp) {
+            if (kp == null) return;
+            if (kp.getPrivate() != null) {
+                props.setProperty(prefix + ".rsaPriv", Base64.getEncoder().encodeToString(kp.getPrivate().getEncoded()));
+            }
+            if (kp.getPublic() != null) {
+                props.setProperty(prefix + ".rsaPub", Base64.getEncoder().encodeToString(kp.getPublic().getEncoded()));
+            }
+        }
+
+        private static KeyPair decodeKeyPair(Properties props, String prefix) {
+            String privB64 = props.getProperty(prefix + ".rsaPriv");
+            String pubB64 = props.getProperty(prefix + ".rsaPub");
+            if (privB64 == null || pubB64 == null || privB64.isEmpty() || pubB64.isEmpty()) return null;
+            try {
+                KeyFactory kf = KeyFactory.getInstance("RSA");
+                PrivateKey priv = kf.generatePrivate(new PKCS8EncodedKeySpec(Base64.getDecoder().decode(privB64)));
+                PublicKey pub = kf.generatePublic(new X509EncodedKeySpec(Base64.getDecoder().decode(pubB64)));
+                return new KeyPair(pub, priv);
+            } catch (Exception e) {
+                return null;
+            }
+        }
+
+        private synchronized void loadCardEepromFromDiskIfPresent(String key) {
+            if (!persistEeprom || key == null || key.isEmpty() || perCardPinHashes.containsKey(key)) {
+                return;
+            }
+            File f = eepromFileFor(key);
+            if (!f.isFile()) return;
+            try {
+                String content = new String(Files.readAllBytes(f.toPath()), StandardCharsets.UTF_8);
+                Properties props = new Properties();
+                props.load(new StringReader(content));
+
+                byte[] cSalt = decodeB64Fixed(props.getProperty("campus.pinSalt"), 16);
+                byte[] cHash = decodeB64Fixed(props.getProperty("campus.pinHash"), 32);
+                byte[] cAes = decodeB64Fixed(props.getProperty("campus.aesKey"), 16);
+                if (cSalt != null && cHash != null && cAes != null) {
+                    perCardPinSalts.put(key, cSalt);
+                    perCardPinHashes.put(key, cHash);
+                    perCardAesKeys.put(key, cAes);
+                }
+                if (props.containsKey("campus.pinTries")) {
+                    perCardPinTries.put(key, parseIntSafe(props.getProperty("campus.pinTries"), 3));
+                }
+                if (props.containsKey("campus.pukTries")) {
+                    perCardPukTries.put(key, parseIntSafe(props.getProperty("campus.pukTries"), 5));
+                }
+                if (props.containsKey("campus.adminLocked")) {
+                    perCardAdminLocked.put(key, Boolean.parseBoolean(props.getProperty("campus.adminLocked")));
+                }
+                KeyPair cKp = decodeKeyPair(props, "campus");
+                if (cKp != null) perCardRsaKeyPairs.put(key, cKp);
+
+                byte[] wSalt = decodeB64Fixed(props.getProperty("wallet.pinSalt"), 16);
+                byte[] wHash = decodeB64Fixed(props.getProperty("wallet.pinHash"), 32);
+                if (wSalt != null && wHash != null) {
+                    perCardWalletPinSalts.put(key, wSalt);
+                    perCardWalletPinHashes.put(key, wHash);
+                }
+                if (props.containsKey("wallet.pinTries")) {
+                    perCardWalletPinTries.put(key, parseIntSafe(props.getProperty("wallet.pinTries"), 3));
+                }
+                if (props.containsKey("wallet.pukTries")) {
+                    perCardWalletPukTries.put(key, parseIntSafe(props.getProperty("wallet.pukTries"), 5));
+                }
+                if (props.containsKey("wallet.adminLocked")) {
+                    perCardWalletAdminLocked.put(key, Boolean.parseBoolean(props.getProperty("wallet.adminLocked")));
+                }
+                KeyPair wKp = decodeKeyPair(props, "wallet");
+                if (wKp != null) perCardWalletRsaKeyPairs.put(key, wKp);
+            } catch (Exception ignored) {
+            }
+        }
+
+        private static byte[] decodeB64Fixed(String b64, int expectedLen) {
+            if (b64 == null || b64.isEmpty()) return null;
+            try {
+                byte[] decoded = Base64.getDecoder().decode(b64);
+                return decoded.length == expectedLen ? decoded : null;
+            } catch (Exception e) {
+                return null;
+            }
+        }
+
+        private synchronized void persistCardEepromToDisk(String rawKey) {
+            if (!persistEeprom || rawKey == null || rawKey.trim().isEmpty()) return;
+            String key = rawKey.trim().toUpperCase(Locale.ROOT);
+            try {
+                if (!EEPROM_DIR.exists() && !EEPROM_DIR.mkdirs()) return;
+                Properties props = new Properties();
+                byte[] cSalt = perCardPinSalts.get(key);
+                byte[] cHash = perCardPinHashes.get(key);
+                byte[] cAes = perCardAesKeys.get(key);
+                if (cSalt != null) props.setProperty("campus.pinSalt", Base64.getEncoder().encodeToString(cSalt));
+                if (cHash != null) props.setProperty("campus.pinHash", Base64.getEncoder().encodeToString(cHash));
+                if (cAes != null) props.setProperty("campus.aesKey", Base64.getEncoder().encodeToString(cAes));
+                props.setProperty("campus.pinTries", String.valueOf(perCardPinTries.getOrDefault(key, 3)));
+                props.setProperty("campus.pukTries", String.valueOf(perCardPukTries.getOrDefault(key, 5)));
+                props.setProperty("campus.adminLocked", String.valueOf(perCardAdminLocked.getOrDefault(key, false)));
+                encodeKeyPair(props, "campus", perCardRsaKeyPairs.get(key));
+
+                byte[] wSalt = perCardWalletPinSalts.get(key);
+                byte[] wHash = perCardWalletPinHashes.get(key);
+                if (wSalt != null) props.setProperty("wallet.pinSalt", Base64.getEncoder().encodeToString(wSalt));
+                if (wHash != null) props.setProperty("wallet.pinHash", Base64.getEncoder().encodeToString(wHash));
+                props.setProperty("wallet.pinTries", String.valueOf(perCardWalletPinTries.getOrDefault(key, 3)));
+                props.setProperty("wallet.pukTries", String.valueOf(perCardWalletPukTries.getOrDefault(key, 5)));
+                props.setProperty("wallet.adminLocked", String.valueOf(perCardWalletAdminLocked.getOrDefault(key, false)));
+                encodeKeyPair(props, "wallet", perCardWalletRsaKeyPairs.get(key));
+
+                if (key.equalsIgnoreCase(activeCardId) && encryptedInfo != null && encryptedInfo.length > 0) {
+                    props.setProperty("campus.encryptedInfo", Base64.getEncoder().encodeToString(encryptedInfo));
+                    props.setProperty("campus.plainInfoLen", String.valueOf(plainInfoLen));
+                }
+
+                StringWriter sw = new StringWriter();
+                props.store(sw, "Virtual Smart Card EEPROM (salted hashes only, no plaintext PINs)");
+                File target = eepromFileFor(key);
+                File tmp = new File(EEPROM_DIR, target.getName() + ".tmp");
+                Files.write(tmp.toPath(), sw.toString().getBytes(StandardCharsets.UTF_8));
+                Files.move(tmp.toPath(), target.toPath(), StandardCopyOption.REPLACE_EXISTING);
+            } catch (Exception ignored) {
+            }
         }
 
         void resetCardRuntimeStateForReissue(String studentId) {
             if (studentId == null || studentId.trim().isEmpty()) return;
             String key = studentId.trim().toUpperCase(Locale.ROOT);
-            perCardPins.put(key, "123456");
-            perCardWalletPins.put(key, "123456");
             perCardPinTries.put(key, 3);
             perCardWalletPinTries.put(key, 3);
             perCardAdminLocked.put(key, false);
@@ -3916,8 +4466,8 @@ public class BridgeServer {
                 this.walletPinValidated = false;
                 this.adminSessionValidated = false;
                 this.walletAdminSessionValidated = false;
-                this.currentPin = "123456";
-                this.walletPin = "123456";
+                setActiveCampusPin("123456");
+                setActiveWalletPin("123456");
                 this.pinTriesRemaining = 3;
                 this.walletPinTries = 3;
                 this.pukTriesRemaining = 5;
@@ -3928,45 +4478,66 @@ public class BridgeServer {
                 perCardRsaKeyPairs.remove(key);
                 perCardWalletRsaKeyPairs.remove(key);
                 perCardPinSalts.remove(key);
+                perCardPinHashes.remove(key);
+                perCardAesKeys.remove(key);
+                perCardWalletPinSalts.remove(key);
+                perCardWalletPinHashes.remove(key);
+                clearPersistedEeprom(studentId);
             }
         }
 
         void saveActiveKeyPairsToCache() {
             if (activeCardId == null || activeCardId.trim().isEmpty()) return;
-            String key = activeCardId.trim().toUpperCase(Locale.ROOT);
-            if (rsaKeyPair != null) {
-                perCardRsaKeyPairs.put(key, rsaKeyPair);
-            }
-            if (walletRsaKeyPair != null) {
-                perCardWalletRsaKeyPairs.put(key, walletRsaKeyPair);
-            }
-            if (activePinSalt != null && activePinSalt.length == 16) {
-                perCardPinSalts.put(key, activePinSalt);
-            }
+            saveCurrentCardRuntimeState();
         }
 
         void syncCardLockStateFromServer(String studentId, boolean locked, boolean includeWallet) {
             if (studentId == null || studentId.trim().isEmpty()) return;
             String key = studentId.trim().toUpperCase(Locale.ROOT);
+            loadCardEepromFromDiskIfPresent(key);
             perCardAdminLocked.put(key, locked);
             perCardPinTries.put(key, locked ? 0 : 3);
             if (!locked) {
-                perCardPins.put(key, "123456");
+                byte[] cSalt = perCardPinSalts.computeIfAbsent(key, k -> {
+                    byte[] s = new byte[16];
+                    SECURE_RANDOM.nextBytes(s);
+                    return s;
+                });
+                perCardPinHashes.put(key, hashScopedPin(cSalt, "CAMPUS_PIN:", "123456"));
+                perCardAesKeys.put(key, deriveAesKeyBytes(cSalt, "123456"));
             }
             if (includeWallet) {
                 perCardWalletAdminLocked.put(key, locked);
                 perCardWalletPinTries.put(key, locked ? 0 : 3);
                 if (!locked) {
-                    perCardWalletPins.put(key, "123456");
+                    byte[] wSalt = perCardWalletPinSalts.computeIfAbsent(key, k -> {
+                        byte[] s = new byte[16];
+                        SECURE_RANDOM.nextBytes(s);
+                        return s;
+                    });
+                    perCardWalletPinHashes.put(key, hashScopedPin(wSalt, "WALLET_PIN:", "123456"));
                 }
             }
             if (studentId.equalsIgnoreCase(activeCardId)) {
+                byte[] plainSnapshot = null;
+                if (!locked && encryptedInfo != null && encryptedInfo.length > 0 && plainInfoLen > 0) {
+                    try {
+                        Cipher decCipher = Cipher.getInstance("AES/CBC/NoPadding");
+                        decCipher.init(Cipher.DECRYPT_MODE, activeAesKeySpec(),
+                                new javax.crypto.spec.IvParameterSpec(new byte[16]));
+                        plainSnapshot = Arrays.copyOf(decCipher.doFinal(encryptedInfo), plainInfoLen);
+                    } catch (Exception ignored) {
+                    }
+                }
                 this.adminLocked = locked;
                 this.pinValidated = false;
                 this.adminSessionValidated = false;
                 this.pinTriesRemaining = locked ? 0 : 3;
                 if (!locked) {
-                    this.currentPin = "123456";
+                    setActiveCampusPin("123456");
+                    if (plainSnapshot != null) {
+                        encryptAndStoreInfo(plainSnapshot);
+                    }
                 }
                 if (includeWallet) {
                     this.walletAdminLocked = locked;
@@ -3974,10 +4545,12 @@ public class BridgeServer {
                     this.walletAdminSessionValidated = false;
                     this.walletPinTries = locked ? 0 : 3;
                     if (!locked) {
-                        this.walletPin = "123456";
+                        setActiveWalletPin("123456");
                     }
                 }
                 saveCurrentCardRuntimeState();
+            } else {
+                persistCardEepromToDisk(key);
             }
         }
 
@@ -3986,20 +4559,31 @@ public class BridgeServer {
                 return;
             }
             String key = activeCardId.trim().toUpperCase(Locale.ROOT);
-            perCardPins.put(key, currentPin != null ? currentPin : "123456");
+            if (rsaKeyPair != null) perCardRsaKeyPairs.put(key, rsaKeyPair);
+            if (walletRsaKeyPair != null) perCardWalletRsaKeyPairs.put(key, walletRsaKeyPair);
+            if (activePinSalt != null && activePinSalt.length == 16) perCardPinSalts.put(key, activePinSalt);
+            if (activePinHash != null && activePinHash.length == 32) perCardPinHashes.put(key, activePinHash);
+            if (activeAesKey != null && activeAesKey.length == 16) perCardAesKeys.put(key, activeAesKey);
             perCardPinTries.put(key, pinTriesRemaining);
             perCardAdminLocked.put(key, adminLocked);
             perCardPukTries.put(key, pukTriesRemaining);
-            perCardWalletPins.put(key, walletPin != null ? walletPin : "123456");
+            if (activeWalletPinSalt != null && activeWalletPinSalt.length == 16) {
+                perCardWalletPinSalts.put(key, activeWalletPinSalt);
+            }
+            if (activeWalletPinHash != null && activeWalletPinHash.length == 32) {
+                perCardWalletPinHashes.put(key, activeWalletPinHash);
+            }
             perCardWalletPinTries.put(key, walletPinTries);
             perCardWalletAdminLocked.put(key, walletAdminLocked);
             perCardWalletPukTries.put(key, walletPukTries);
+            persistCardEepromToDisk(key);
         }
 
-        /** Switches to the RSA key pairs and per-card PIN salt of the mounted card, creating them on first use. */
+        /** Switches to the RSA key pairs and per-card PIN salts of the mounted card, loading EEPROM from disk if present. */
         void useKeyPairOfActiveCard() {
             if (activeCardId == null || activeCardId.trim().isEmpty()) return;
             String key = activeCardId.trim().toUpperCase(Locale.ROOT);
+            loadCardEepromFromDiskIfPresent(key);
             KeyPair cachedKp = perCardRsaKeyPairs.computeIfAbsent(key, k -> {
                 try {
                     KeyPairGenerator kpg = KeyPairGenerator.getInstance("RSA");
@@ -4027,6 +4611,11 @@ public class BridgeServer {
                 SECURE_RANDOM.nextBytes(salt);
                 return salt;
             });
+            this.activeWalletPinSalt = perCardWalletPinSalts.computeIfAbsent(key, k -> {
+                byte[] salt = new byte[16];
+                SECURE_RANDOM.nextBytes(salt);
+                return salt;
+            });
         }
 
         void loadSnapshot(String cardId, String infoUtf8, String pin) {
@@ -4048,21 +4637,37 @@ public class BridgeServer {
             boolean explicitPin = pin != null && !pin.trim().isEmpty();
             boolean lockedInDb = (dbInitialized && DatabaseManager.isCardLocked(cardId))
                     || (dbInitialized && "EXPIRED".equalsIgnoreCase(DatabaseManager.getCardStatus(cardId)));
-            if (sameCard && !wasEphemeral && !explicitPin) {
+            if (sameCard && !wasEphemeral && !explicitPin && perCardPinHashes.containsKey(key)) {
+                this.activePinHash = perCardPinHashes.get(key);
+                this.activeAesKey = perCardAesKeys.get(key);
+                if (perCardWalletPinHashes.containsKey(key)) {
+                    this.activeWalletPinHash = perCardWalletPinHashes.get(key);
+                }
                 if (lockedInDb) {
                     this.adminLocked = true;
                     this.pinTriesRemaining = 0;
                 }
             } else {
-                String resolvedPin = explicitPin ? pin.trim()
-                        : (perCardPins.containsKey(key) ? perCardPins.get(key)
-                                : (dbInitialized ? DatabaseManager.getCardDefaultPin(cardId) : "123456"));
-                this.currentPin = resolvedPin;
+                String fallbackPin = explicitPin ? pin.trim()
+                        : (dbInitialized ? DatabaseManager.getCardDefaultPin(cardId) : "123456");
+                if (explicitPin) {
+                    setActiveCampusPin(fallbackPin);
+                    setActiveWalletPin(fallbackPin);
+                } else if (perCardPinHashes.containsKey(key) && perCardAesKeys.containsKey(key)) {
+                    this.activePinHash = perCardPinHashes.get(key);
+                    this.activeAesKey = perCardAesKeys.get(key);
+                    if (perCardWalletPinHashes.containsKey(key)) {
+                        this.activeWalletPinHash = perCardWalletPinHashes.get(key);
+                    } else {
+                        setActiveWalletPin(fallbackPin);
+                    }
+                } else {
+                    setActiveCampusPin(fallbackPin);
+                    setActiveWalletPin(fallbackPin);
+                }
                 this.pukTriesRemaining = perCardPukTries.getOrDefault(key, 5);
                 this.adminLocked = dbInitialized ? lockedInDb : perCardAdminLocked.getOrDefault(key, false);
                 this.pinTriesRemaining = this.adminLocked ? 0 : perCardPinTries.getOrDefault(key, 3);
-                this.walletPin = explicitPin ? pin.trim()
-                        : perCardWalletPins.getOrDefault(key, resolvedPin);
                 this.walletPukTries = perCardWalletPukTries.getOrDefault(key, 5);
                 this.walletAdminLocked = lockedInDb || perCardWalletAdminLocked.getOrDefault(key, false);
                 this.walletPinTries = this.walletAdminLocked ? 0 : perCardWalletPinTries.getOrDefault(key, 3);
@@ -4101,8 +4706,13 @@ public class BridgeServer {
             this.walletAppletSelected = false;
             this.activeCardId = cardId;
             this.activeInfoUtf8 = infoUtf8;
-            this.currentPin = (pin != null && !pin.isEmpty()) ? pin : "123456";
-            this.walletPin = this.currentPin;
+            String initPin = (pin != null && !pin.isEmpty()) ? pin : "123456";
+            this.activePinSalt = new byte[16];
+            SECURE_RANDOM.nextBytes(this.activePinSalt);
+            this.activeWalletPinSalt = new byte[16];
+            SECURE_RANDOM.nextBytes(this.activeWalletPinSalt);
+            setActiveCampusPin(initPin);
+            setActiveWalletPin(initPin);
             this.adminLocked = false;
             this.walletAdminLocked = false;
             this.pinTriesRemaining = 3;
@@ -4114,8 +4724,6 @@ public class BridgeServer {
             this.walletPinValidated = false;
             this.walletAdminSessionValidated = false;
             this.avatarDirty = false;
-            this.activePinSalt = new byte[16];
-            SECURE_RANDOM.nextBytes(this.activePinSalt);
             encryptAndStoreInfo(infoUtf8.getBytes(StandardCharsets.UTF_8));
             if (preserveExistingAssets) {
                 if (!sameCard || this.avatarLength == 0) {
@@ -4223,7 +4831,7 @@ public class BridgeServer {
                 Arrays.fill(padded, plain.length, paddedLen, padVal);
 
                 Cipher cipher = Cipher.getInstance("AES/CBC/NoPadding");
-                cipher.init(Cipher.ENCRYPT_MODE, deriveAesKeyFromPin(currentPin),
+                cipher.init(Cipher.ENCRYPT_MODE, activeAesKeySpec(),
                         new javax.crypto.spec.IvParameterSpec(new byte[16]));
                 encryptedInfo = cipher.doFinal(padded);
             } catch (Exception ignored) {
@@ -4282,7 +4890,7 @@ public class BridgeServer {
                 case 0x10: {
                     if (walletAdminLocked || walletPinTries == 0) return swOnly(0x6983);
                     String inputPin = new String(cdata, StandardCharsets.UTF_8);
-                    if (walletPin.equals(inputPin)) {
+                    if (verifyWalletPin(inputPin)) {
                         walletPinTries = 3;
                         walletPinValidated = true;
                         saveCurrentCardRuntimeState();
@@ -4303,9 +4911,9 @@ public class BridgeServer {
                     int oldLen = cdata[0] & 0xFF;
                     if (1 + oldLen >= cdata.length) return swOnly(0x6700);
                     int newLen = cdata[1 + oldLen] & 0xFF;
-                    if (2 + oldLen + newLen > cdata.length || newLen < 4 || newLen > 8) return swOnly(0x6700);
+                    if (2 + oldLen + newLen != cdata.length || newLen < 4 || newLen > 8) return swOnly(0x6700);
                     String oldPin = new String(cdata, 1, oldLen, StandardCharsets.UTF_8);
-                    if (!walletPin.equals(oldPin)) {
+                    if (!verifyWalletPin(oldPin)) {
                         walletPinValidated = false;
                         walletPinTries = Math.max(0, walletPinTries - 1);
                         if (walletPinTries == 0) {
@@ -4314,7 +4922,7 @@ public class BridgeServer {
                         saveCurrentCardRuntimeState();
                         return swOnly(walletPinTries == 0 ? 0x6983 : (0x63C0 | walletPinTries));
                     }
-                    walletPin = new String(cdata, 2 + oldLen, newLen, StandardCharsets.UTF_8);
+                    setActiveWalletPin(new String(cdata, 2 + oldLen, newLen, StandardCharsets.UTF_8));
                     saveCurrentCardRuntimeState();
                     return swOnly(0x9000);
                 }
@@ -4346,7 +4954,7 @@ public class BridgeServer {
                         }
                         walletAdminLocked = false;
                         walletPinTries = 3;
-                        walletPin = "123456";
+                        setActiveWalletPin("123456");
                         walletPinValidated = false;
                     }
                     saveCurrentCardRuntimeState();
@@ -4359,7 +4967,7 @@ public class BridgeServer {
                         kpg.initialize(1024);
                         walletRsaKeyPair = kpg.generateKeyPair();
                         if (!ephemeralIssuance && activeCardId != null && !activeCardId.trim().isEmpty()) {
-                            perCardWalletRsaKeyPairs.put(activeCardId.trim().toUpperCase(Locale.ROOT), walletRsaKeyPair);
+                            saveCurrentCardRuntimeState();
                         }
                         syncVirtualWalletPublicKeyToDb(true);
                     } else {
@@ -4404,7 +5012,7 @@ public class BridgeServer {
                     case 0x10: {
                         if (adminLocked || pinTriesRemaining == 0) return swOnly(0x6983);
                         String inputPin = new String(cdata, StandardCharsets.UTF_8);
-                        if (currentPin.equals(inputPin)) {
+                        if (verifyCampusPin(inputPin)) {
                             pinTriesRemaining = 3;
                             pinValidated = true;
                             saveCurrentCardRuntimeState();
@@ -4429,7 +5037,7 @@ public class BridgeServer {
                         if (2 + oldLen + (newLen & 0xFF) != cdata.length
                                 || newLen < 4 || newLen > 8) return swOnly(0x6700);
                         String oldPin = new String(cdata, 1, oldLen, StandardCharsets.UTF_8);
-                        if (!currentPin.equals(oldPin)) {
+                        if (!verifyCampusPin(oldPin)) {
                             pinValidated = false;
                             pinTriesRemaining = Math.max(0, pinTriesRemaining - 1);
                             if (pinTriesRemaining == 0) {
@@ -4442,16 +5050,16 @@ public class BridgeServer {
                         byte[] plainSnapshot = null;
                         if (encryptedInfo != null && encryptedInfo.length > 0 && plainInfoLen > 0) {
                             Cipher decCipher = Cipher.getInstance("AES/CBC/NoPadding");
-                            decCipher.init(Cipher.DECRYPT_MODE, deriveAesKeyFromPin(currentPin),
+                            decCipher.init(Cipher.DECRYPT_MODE, activeAesKeySpec(),
                                     new javax.crypto.spec.IvParameterSpec(new byte[16]));
                             plainSnapshot = Arrays.copyOf(decCipher.doFinal(encryptedInfo), plainInfoLen);
                         }
-                        currentPin = new String(cdata, 2 + oldLen, newLen, StandardCharsets.UTF_8);
-                        saveCurrentCardRuntimeState();
+                        setActiveCampusPin(new String(cdata, 2 + oldLen, newLen, StandardCharsets.UTF_8));
                         if (plainSnapshot != null) {
                             encryptAndStoreInfo(plainSnapshot);
                             syncActiveCardInfoToDatabase();
                         }
+                        saveCurrentCardRuntimeState();
                         return swOnly(0x9000);
                     }
                     case 0x12: {
@@ -4493,13 +5101,13 @@ public class BridgeServer {
                             byte[] plainSnapshot = null;
                             if (encryptedInfo != null && encryptedInfo.length > 0 && plainInfoLen > 0) {
                                 Cipher decCipher = Cipher.getInstance("AES/CBC/NoPadding");
-                                decCipher.init(Cipher.DECRYPT_MODE, deriveAesKeyFromPin(currentPin),
+                                decCipher.init(Cipher.DECRYPT_MODE, activeAesKeySpec(),
                                         new javax.crypto.spec.IvParameterSpec(new byte[16]));
                                 plainSnapshot = Arrays.copyOf(decCipher.doFinal(encryptedInfo), plainInfoLen);
                             }
                             adminLocked = false;
                             pinTriesRemaining = 3;
-                            currentPin = "123456";
+                            setActiveCampusPin("123456");
                             pinValidated = false;
                             if (plainSnapshot != null) {
                                 encryptAndStoreInfo(plainSnapshot);
@@ -4516,7 +5124,7 @@ public class BridgeServer {
                             kpg.initialize(1024);
                             rsaKeyPair = kpg.generateKeyPair();
                             if (!ephemeralIssuance && activeCardId != null && !activeCardId.trim().isEmpty()) {
-                                perCardRsaKeyPairs.put(activeCardId.trim().toUpperCase(Locale.ROOT), rsaKeyPair);
+                                saveCurrentCardRuntimeState();
                             }
                             syncVirtualCardPublicKeyToDb(true);
                         } else {
@@ -4561,7 +5169,7 @@ public class BridgeServer {
                         }
                         if (!pinValidated || adminLocked) return swOnly(0x6982);
                         Cipher cipher = Cipher.getInstance("AES/CBC/NoPadding");
-                        cipher.init(Cipher.DECRYPT_MODE, deriveAesKeyFromPin(currentPin),
+                        cipher.init(Cipher.DECRYPT_MODE, activeAesKeySpec(),
                                 new javax.crypto.spec.IvParameterSpec(new byte[16]));
                         byte[] dec = cipher.doFinal(encryptedInfo);
                         return withSw(Arrays.copyOf(dec, plainInfoLen), 0x9000);

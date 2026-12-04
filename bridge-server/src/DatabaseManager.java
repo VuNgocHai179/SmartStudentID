@@ -474,13 +474,14 @@ public class DatabaseManager {
     }
 
     private static void ensureStaffAccountsSeeded(Connection conn) throws SQLException {
+        // Temporarily keep only the primary admin account; remove previously-seeded role demo accounts.
+        try (Statement st = conn.createStatement()) {
+            st.executeUpdate("DELETE FROM admin_accounts WHERE LOWER(username) IN ('daotao', 'giangvien', 'thuthu')");
+        }
         String sql = "INSERT OR IGNORE INTO admin_accounts (username, password_hash, salt, full_name, role) "
                 + "VALUES (?, ?, ?, ?, ?)";
         String[][] accounts = new String[][]{
-                {"admin", "admin123", "Quản trị viên Hệ thống", "SUPER_ADMIN"},
-                {"daotao", "daotao123", "Phòng Đào tạo & Khảo thí", "CARD_ADMIN"},
-                {"giangvien", "gv123456", "TS. Nguyễn Văn An", "LECTURER"},
-                {"thuthu", "thuthu123", "Thủ thư Trung tâm Thông tin", "LIBRARIAN"}
+                {"admin", "admin123", "Quản trị viên Hệ thống", "SUPER_ADMIN"}
         };
         try (PreparedStatement ps = conn.prepareStatement(sql)) {
             for (String[] acc : accounts) {
@@ -590,7 +591,7 @@ public class DatabaseManager {
         if (adminCount == 0) {
             String insertAdminSql = "INSERT INTO admin_accounts (username, password_hash, salt, full_name, role) VALUES (?, ?, ?, ?, ?)";
             try (PreparedStatement ps = conn.prepareStatement(insertAdminSql)) {
-                // 1. Super Admin: admin / admin123
+                // Super Admin: admin / admin123
                 String saltAdmin = generateSalt();
                 ps.setString(1, "admin");
                 ps.setString(2, hashPassword("admin123", saltAdmin));
@@ -599,16 +600,7 @@ public class DatabaseManager {
                 ps.setString(5, "SUPER_ADMIN");
                 ps.executeUpdate();
 
-                // 2. Card Admin: daotao / daotao123
-                String saltDaoTao = generateSalt();
-                ps.setString(1, "daotao");
-                ps.setString(2, hashPassword("daotao123", saltDaoTao));
-                ps.setString(3, saltDaoTao);
-                ps.setString(4, "Phòng Đào tạo & Khảo thí");
-                ps.setString(5, "CARD_ADMIN");
-                ps.executeUpdate();
-
-                System.out.println("[SQLite DB] Seeded 2 relational admin accounts (admin/admin123, daotao/daotao123) with salted SHA-256");
+                System.out.println("[SQLite DB] Seeded default admin account (admin/admin123) with salted SHA-256");
             }
         }
 
@@ -3247,6 +3239,453 @@ public class DatabaseManager {
         } catch (Exception e) {
             System.err.println("[SQLite DB] Error inserting verified session attendance: " + e.getMessage());
             return new CheckInCommitResult(false, false, 0, 0, "Lỗi kết nối cơ sở dữ liệu.");
+        }
+    }
+
+    private static String escJsonFull(String s) {
+        if (s == null) return "";
+        StringBuilder sb = new StringBuilder(s.length() + 16);
+        for (int i = 0; i < s.length(); i++) {
+            char c = s.charAt(i);
+            switch (c) {
+                case '\\': sb.append("\\\\"); break;
+                case '"': sb.append("\\\""); break;
+                case '\b': sb.append("\\b"); break;
+                case '\f': sb.append("\\f"); break;
+                case '\n': sb.append("\\n"); break;
+                case '\r': sb.append("\\r"); break;
+                case '\t': sb.append("\\t"); break;
+                default:
+                    if (c < 0x20) {
+                        sb.append(String.format(java.util.Locale.US, "\\u%04x", (int) c));
+                    } else {
+                        sb.append(c);
+                    }
+            }
+        }
+        return sb.toString();
+    }
+
+    private static void appendCellJson(StringBuilder sb, ResultSet rs, int colIdx) throws SQLException {
+        Object val = rs.getObject(colIdx);
+        if (val == null) {
+            sb.append("null");
+        } else if (val instanceof byte[]) {
+            byte[] bytes = (byte[]) val;
+            int previewLen = Math.min(bytes.length, 32);
+            StringBuilder hex = new StringBuilder(previewLen * 2);
+            for (int i = 0; i < previewLen; i++) {
+                hex.append(String.format(java.util.Locale.US, "%02X", bytes[i] & 0xFF));
+            }
+            String text = "[BLOB " + bytes.length + " bytes] " + hex + (bytes.length > previewLen ? "..." : "");
+            sb.append("\"").append(escJsonFull(text)).append("\"");
+        } else if (val instanceof Number) {
+            if (val instanceof Double && !Double.isFinite((Double) val)) {
+                sb.append("\"").append(escJsonFull(String.valueOf(val))).append("\"");
+            } else if (val instanceof Float && !Float.isFinite((Float) val)) {
+                sb.append("\"").append(escJsonFull(String.valueOf(val))).append("\"");
+            } else {
+                sb.append(val.toString());
+            }
+        } else if (val instanceof Boolean) {
+            sb.append((Boolean) val ? "true" : "false");
+        } else {
+            sb.append("\"").append(escJsonFull(String.valueOf(val))).append("\"");
+        }
+    }
+
+    private static List<String> listUserTableNames(Connection conn) throws SQLException {
+        List<String> names = new ArrayList<>();
+        try (Statement st = conn.createStatement();
+             ResultSet rs = st.executeQuery(
+                     "SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' ORDER BY name ASC")) {
+            while (rs.next()) {
+                names.add(rs.getString(1));
+            }
+        }
+        return names;
+    }
+
+    private static String stripLeadingSqlComments(String sql) {
+        int i = 0;
+        int n = sql.length();
+        while (i < n) {
+            char c = sql.charAt(i);
+            if (Character.isWhitespace(c)) {
+                i++;
+            } else if (c == '-' && i + 1 < n && sql.charAt(i + 1) == '-') {
+                int nl = sql.indexOf('\n', i + 2);
+                if (nl < 0) return "";
+                i = nl + 1;
+            } else if (c == '/' && i + 1 < n && sql.charAt(i + 1) == '*') {
+                int end = sql.indexOf("*/", i + 2);
+                if (end < 0) return "";
+                i = end + 2;
+            } else {
+                break;
+            }
+        }
+        return sql.substring(i);
+    }
+
+    private static boolean containsSemicolonOutsideQuotes(String sql) {
+        boolean inSingle = false;
+        boolean inDouble = false;
+        boolean inLineComment = false;
+        boolean inBlockComment = false;
+        int n = sql.length();
+        for (int i = 0; i < n; i++) {
+            char c = sql.charAt(i);
+            char next = (i + 1 < n) ? sql.charAt(i + 1) : '\0';
+            if (inLineComment) {
+                if (c == '\n') inLineComment = false;
+            } else if (inBlockComment) {
+                if (c == '*' && next == '/') {
+                    inBlockComment = false;
+                    i++;
+                }
+            } else if (inSingle) {
+                if (c == '\'' && next == '\'') {
+                    i++;
+                } else if (c == '\'') {
+                    inSingle = false;
+                }
+            } else if (inDouble) {
+                if (c == '"' && next == '"') {
+                    i++;
+                } else if (c == '"') {
+                    inDouble = false;
+                }
+            } else {
+                if (c == '-' && next == '-') {
+                    inLineComment = true;
+                    i++;
+                } else if (c == '/' && next == '*') {
+                    inBlockComment = true;
+                    i++;
+                } else if (c == '\'') {
+                    inSingle = true;
+                } else if (c == '"') {
+                    inDouble = true;
+                } else if (c == ';') {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    public static synchronized String getExplorerTablesJson() {
+        StringBuilder tablesJson = new StringBuilder("[");
+        try (Connection conn = getConnection();
+             Statement st = conn.createStatement();
+             ResultSet rs = st.executeQuery(
+                     "SELECT name, sql FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' ORDER BY name ASC")) {
+            boolean first = true;
+            while (rs.next()) {
+                String name = rs.getString("name");
+                String ddl = rs.getString("sql");
+                String quoted = "\"" + name.replace("\"", "\"\"") + "\"";
+                int rowCount = 0;
+                int colCount = 0;
+                try (Statement cSt = conn.createStatement();
+                     ResultSet cRs = cSt.executeQuery("SELECT COUNT(*) FROM " + quoted)) {
+                    if (cRs.next()) rowCount = cRs.getInt(1);
+                } catch (SQLException ignored) {
+                }
+                try (Statement pSt = conn.createStatement();
+                     ResultSet pRs = pSt.executeQuery("PRAGMA table_info(" + quoted + ")")) {
+                    while (pRs.next()) colCount++;
+                } catch (SQLException ignored) {
+                }
+                if (!first) tablesJson.append(",");
+                first = false;
+                tablesJson.append("{")
+                        .append("\"name\":\"").append(escJsonFull(name)).append("\",")
+                        .append("\"rowCount\":").append(rowCount).append(",")
+                        .append("\"columnCount\":").append(colCount).append(",")
+                        .append("\"ddl\":\"").append(escJsonFull(ddl != null ? ddl : "")).append("\"")
+                        .append("}");
+            }
+        } catch (Exception e) {
+            return "{\"error\":\"" + escJsonFull(e.getMessage() != null ? e.getMessage() : "Không đọc được danh sách bảng") + "\"}";
+        }
+        tablesJson.append("]");
+        long sizeBytes = DB_FILE.exists() ? DB_FILE.length() : 0L;
+        return "{\"dbPath\":\"" + escJsonFull(DB_FILE.getPath()) + "\",\"fileSizeBytes\":" + sizeBytes
+                + ",\"tables\":" + tablesJson + "}";
+    }
+
+    public static synchronized String getExplorerTableDataJson(String tableName, int limit, int offset, String search) {
+        String target = tableName != null ? tableName.trim() : "";
+        int safeLimit = Math.max(1, Math.min(200, limit <= 0 ? 50 : limit));
+        int safeOffset = Math.max(0, offset);
+        String q = search != null ? search.trim() : "";
+
+        try (Connection conn = getConnection()) {
+            List<String> validTables = listUserTableNames(conn);
+            String matchedTable = null;
+            for (String t : validTables) {
+                if (t.equals(target)) {
+                    matchedTable = t;
+                    break;
+                }
+            }
+            if (matchedTable == null) {
+                return "{\"error\":\"Bảng không tồn tại: " + escJsonFull(target) + "\"}";
+            }
+
+            String quoted = "\"" + matchedTable.replace("\"", "\"\"") + "\"";
+            String ddl = "";
+            try (PreparedStatement ps = conn.prepareStatement(
+                    "SELECT sql FROM sqlite_master WHERE type='table' AND name = ?")) {
+                ps.setString(1, matchedTable);
+                try (ResultSet rs = ps.executeQuery()) {
+                    if (rs.next() && rs.getString(1) != null) ddl = rs.getString(1);
+                }
+            }
+
+            java.util.Map<String, String> fkMap = new java.util.HashMap<>();
+            try (Statement fkSt = conn.createStatement();
+                 ResultSet fkRs = fkSt.executeQuery("PRAGMA foreign_key_list(" + quoted + ")")) {
+                while (fkRs.next()) {
+                    String fromCol = fkRs.getString("from");
+                    String refTable = fkRs.getString("table");
+                    String toCol = fkRs.getString("to");
+                    if (fromCol != null) {
+                        fkMap.put(fromCol, refTable + "(" + (toCol != null ? toCol : "") + ")");
+                    }
+                }
+            }
+
+            List<String> colNames = new ArrayList<>();
+            StringBuilder schemaJson = new StringBuilder("[");
+            try (Statement pSt = conn.createStatement();
+                 ResultSet pRs = pSt.executeQuery("PRAGMA table_info(" + quoted + ")")) {
+                boolean firstCol = true;
+                while (pRs.next()) {
+                    int cid = pRs.getInt("cid");
+                    String colName = pRs.getString("name");
+                    String colType = pRs.getString("type");
+                    boolean notNull = pRs.getInt("notnull") != 0;
+                    String dflt = pRs.getString("dflt_value");
+                    boolean pk = pRs.getInt("pk") != 0;
+                    String fk = fkMap.getOrDefault(colName, "");
+                    colNames.add(colName);
+                    if (!firstCol) schemaJson.append(",");
+                    firstCol = false;
+                    schemaJson.append("{")
+                            .append("\"cid\":").append(cid).append(",")
+                            .append("\"name\":\"").append(escJsonFull(colName)).append("\",")
+                            .append("\"type\":\"").append(escJsonFull(colType != null ? colType : "")).append("\",")
+                            .append("\"notNull\":").append(notNull).append(",")
+                            .append("\"defaultValue\":").append(dflt == null ? "null" : ("\"" + escJsonFull(dflt) + "\"")).append(",")
+                            .append("\"pk\":").append(pk).append(",")
+                            .append("\"fk\":\"").append(escJsonFull(fk)).append("\"")
+                            .append("}");
+                }
+            }
+            schemaJson.append("]");
+
+            StringBuilder colsJson = new StringBuilder("[");
+            for (int i = 0; i < colNames.size(); i++) {
+                if (i > 0) colsJson.append(",");
+                colsJson.append("\"").append(escJsonFull(colNames.get(i))).append("\"");
+            }
+            colsJson.append("]");
+
+            String whereClause = "";
+            if (!q.isEmpty() && !colNames.isEmpty()) {
+                StringBuilder w = new StringBuilder(" WHERE (");
+                for (int i = 0; i < colNames.size(); i++) {
+                    if (i > 0) w.append(" OR ");
+                    w.append("CAST(\"").append(colNames.get(i).replace("\"", "\"\"")).append("\" AS TEXT) LIKE ?");
+                }
+                w.append(")");
+                whereClause = w.toString();
+            }
+
+            int totalRows = 0;
+            String countSql = "SELECT COUNT(*) FROM " + quoted + whereClause;
+            try (PreparedStatement ps = conn.prepareStatement(countSql)) {
+                if (!whereClause.isEmpty()) {
+                    String pattern = "%" + q + "%";
+                    for (int i = 1; i <= colNames.size(); i++) {
+                        ps.setString(i, pattern);
+                    }
+                }
+                try (ResultSet rs = ps.executeQuery()) {
+                    if (rs.next()) totalRows = rs.getInt(1);
+                }
+            }
+
+            StringBuilder rowsJson = new StringBuilder("[");
+            String dataSql = "SELECT * FROM " + quoted + whereClause + " ORDER BY rowid DESC LIMIT ? OFFSET ?";
+            try {
+                appendTableRows(conn, dataSql, colNames, q, !whereClause.isEmpty(), safeLimit, safeOffset, rowsJson);
+            } catch (SQLException sqle) {
+                String msg = sqle.getMessage() != null ? sqle.getMessage().toLowerCase(java.util.Locale.ROOT) : "";
+                if (msg.contains("rowid")) {
+                    rowsJson.setLength(1);
+                    String fallbackSql = "SELECT * FROM " + quoted + whereClause + " LIMIT ? OFFSET ?";
+                    appendTableRows(conn, fallbackSql, colNames, q, !whereClause.isEmpty(), safeLimit, safeOffset, rowsJson);
+                } else {
+                    throw sqle;
+                }
+            }
+            rowsJson.append("]");
+
+            return "{"
+                    + "\"table\":\"" + escJsonFull(matchedTable) + "\","
+                    + "\"ddl\":\"" + escJsonFull(ddl) + "\","
+                    + "\"totalRows\":" + totalRows + ","
+                    + "\"limit\":" + safeLimit + ","
+                    + "\"offset\":" + safeOffset + ","
+                    + "\"schema\":" + schemaJson + ","
+                    + "\"columns\":" + colsJson + ","
+                    + "\"rows\":" + rowsJson
+                    + "}";
+        } catch (Exception e) {
+            return "{\"error\":\"" + escJsonFull(e.getMessage() != null ? e.getMessage() : "Lỗi truy vấn bảng") + "\"}";
+        }
+    }
+
+    private static void appendTableRows(Connection conn, String sql, List<String> colNames, String q,
+            boolean hasSearch, int limit, int offset, StringBuilder rowsJson) throws SQLException {
+        try (PreparedStatement ps = conn.prepareStatement(sql)) {
+            int idx = 1;
+            if (hasSearch) {
+                String pattern = "%" + q + "%";
+                for (int i = 0; i < colNames.size(); i++) {
+                    ps.setString(idx++, pattern);
+                }
+            }
+            ps.setInt(idx++, limit);
+            ps.setInt(idx, offset);
+            try (ResultSet rs = ps.executeQuery()) {
+                int numCols = rs.getMetaData().getColumnCount();
+                boolean firstRow = true;
+                while (rs.next()) {
+                    if (!firstRow) rowsJson.append(",");
+                    firstRow = false;
+                    rowsJson.append("[");
+                    for (int c = 1; c <= numCols; c++) {
+                        if (c > 1) rowsJson.append(",");
+                        appendCellJson(rowsJson, rs, c);
+                    }
+                    rowsJson.append("]");
+                }
+            }
+        }
+    }
+
+    public static synchronized String executeReadOnlySqlJson(String rawSql, int maxRows) {
+        String sql = rawSql != null ? rawSql.trim() : "";
+        while (sql.endsWith(";")) {
+            sql = sql.substring(0, sql.length() - 1).trim();
+        }
+        if (sql.isEmpty()) {
+            return "{\"ok\":false,\"error\":\"Vui lòng nhập câu lệnh SQL.\"}";
+        }
+        if (containsSemicolonOutsideQuotes(sql)) {
+            return "{\"ok\":false,\"error\":\"Chỉ cho phép chạy 1 câu lệnh truy vấn mỗi lần.\"}";
+        }
+
+        String body = stripLeadingSqlComments(sql).trim();
+        String upper = body.toUpperCase(java.util.Locale.ROOT);
+        boolean allowedStart = false;
+        String matchedKw = "";
+        for (String kw : new String[]{"SELECT", "WITH", "PRAGMA", "EXPLAIN"}) {
+            if (upper.equals(kw) || (upper.startsWith(kw)
+                    && (Character.isWhitespace(upper.charAt(kw.length())) || upper.charAt(kw.length()) == '('))) {
+                allowedStart = true;
+                matchedKw = kw;
+                break;
+            }
+        }
+        if (!allowedStart) {
+            return "{\"ok\":false,\"error\":\"Chỉ cho phép câu lệnh chỉ đọc (SELECT, WITH, PRAGMA, EXPLAIN).\"}";
+        }
+        if ("PRAGMA".equals(matchedKw) && body.indexOf('=') >= 0) {
+            return "{\"ok\":false,\"error\":\"Chỉ cho phép PRAGMA đọc thông tin, không cho phép ghi cấu hình.\"}";
+        }
+
+        int safeMax = Math.max(1, Math.min(200, maxRows <= 0 ? 100 : maxRows));
+        long startNs = System.nanoTime();
+        try (Connection conn = getConnection()) {
+            try (Statement ro = conn.createStatement()) {
+                ro.execute("PRAGMA query_only = ON;");
+            }
+            try (Statement st = conn.createStatement()) {
+                st.setQueryTimeout(5);
+                st.setMaxRows(safeMax + 1);
+                try (ResultSet rs = st.executeQuery(sql)) {
+                    java.sql.ResultSetMetaData md = rs.getMetaData();
+                    int colCount = md.getColumnCount();
+                    StringBuilder colsJson = new StringBuilder("[");
+                    for (int c = 1; c <= colCount; c++) {
+                        if (c > 1) colsJson.append(",");
+                        String lbl = md.getColumnLabel(c);
+                        if (lbl == null || lbl.isEmpty()) lbl = md.getColumnName(c);
+                        colsJson.append("\"").append(escJsonFull(lbl != null ? lbl : ("col_" + c))).append("\"");
+                    }
+                    colsJson.append("]");
+
+                    StringBuilder rowsJson = new StringBuilder("[");
+                    int count = 0;
+                    boolean truncated = false;
+                    while (rs.next()) {
+                        if (count >= safeMax) {
+                            truncated = true;
+                            break;
+                        }
+                        if (count > 0) rowsJson.append(",");
+                        rowsJson.append("[");
+                        for (int c = 1; c <= colCount; c++) {
+                            if (c > 1) rowsJson.append(",");
+                            appendCellJson(rowsJson, rs, c);
+                        }
+                        rowsJson.append("]");
+                        count++;
+                    }
+                    rowsJson.append("]");
+                    long elapsedMs = Math.max(0L, (System.nanoTime() - startNs) / 1_000_000L);
+                    return "{"
+                            + "\"ok\":true,"
+                            + "\"columns\":" + colsJson + ","
+                            + "\"rows\":" + rowsJson + ","
+                            + "\"rowCount\":" + count + ","
+                            + "\"truncated\":" + truncated + ","
+                            + "\"elapsedMs\":" + elapsedMs
+                            + "}";
+                }
+            }
+        } catch (Exception e) {
+            return "{\"ok\":false,\"error\":\"" + escJsonFull(e.getMessage() != null ? e.getMessage() : "Lỗi thực thi SQL") + "\"}";
+        }
+    }
+
+    public static synchronized byte[] createConsistentDbSnapshotBytes() throws Exception {
+        File tmp = File.createTempFile("smartcard-snapshot-", ".db");
+        if (tmp.exists() && !tmp.delete()) {
+            throw new java.io.IOException("Không thể chuẩn bị tệp tạm snapshot.");
+        }
+        try (Connection conn = getConnection()) {
+            try (PreparedStatement ps = conn.prepareStatement("VACUUM INTO ?")) {
+                ps.setString(1, tmp.getAbsolutePath());
+                ps.execute();
+                return java.nio.file.Files.readAllBytes(tmp.toPath());
+            } catch (SQLException sqle) {
+                try (Statement st = conn.createStatement()) {
+                    st.execute("PRAGMA wal_checkpoint(TRUNCATE);");
+                }
+                return java.nio.file.Files.readAllBytes(DB_FILE.toPath());
+            }
+        } finally {
+            if (tmp.exists()) {
+                //noinspection ResultOfMethodCallIgnored
+                tmp.delete();
+            }
         }
     }
 

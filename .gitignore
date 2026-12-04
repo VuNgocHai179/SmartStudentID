@@ -18,3 +18,4 @@ local.properties
 /bridge-server/data/smartcard.db-wal
 /bridge-server/data/smartcard.db-shm
 /bridge-server/data/smartcard.db-journal
+/bridge-server/data/virtual-eeprom/

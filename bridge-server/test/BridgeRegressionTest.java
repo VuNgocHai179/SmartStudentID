@@ -418,6 +418,94 @@ public class BridgeRegressionTest {
             String logs = DatabaseManager.getAuditLogsJson(SID, 50);
             assertEquals("4", String.valueOf(logs.split("\"actionType\"", -1).length - 1));
         });
+        check("SQLite explorer lists all tables and browses schema and rows", () -> {
+            walletCard(500000);
+            String tablesJson = DatabaseManager.getExplorerTablesJson();
+            for (String tbl : new String[]{"\"cards\"", "\"wallet_transactions\"", "\"attendance_logs\"", "\"book_loans\"", "\"admin_accounts\""}) {
+                assertTrue("missing table " + tbl, tablesJson.contains(tbl));
+            }
+            String tableData = DatabaseManager.getExplorerTableDataJson("cards", 50, 0, SID);
+            assertTrue("has schema", tableData.contains("\"schema\":["));
+            assertTrue("has matching student", tableData.contains("\"" + SID + "\""));
+            String missing = DatabaseManager.getExplorerTableDataJson("no_such_table", 50, 0, "");
+            assertTrue("rejects unknown table", missing.contains("\"error\""));
+        });
+        check("SQLite explorer read-only SQL allows SELECT and blocks writes", () -> {
+            walletCard(500000);
+            String okRes = DatabaseManager.executeReadOnlySqlJson("SELECT student_id FROM cards WHERE student_id = '" + SID + "'", 50);
+            assertTrue("select succeeds: " + okRes, okRes.contains("\"ok\":true") && okRes.contains(SID));
+            for (String blocked : new String[]{
+                    "DELETE FROM cards",
+                    "UPDATE cards SET wallet_balance = 0",
+                    "DROP TABLE cards",
+                    "PRAGMA journal_mode = DELETE",
+                    "SELECT 1; DROP TABLE cards"
+            }) {
+                String res = DatabaseManager.executeReadOnlySqlJson(blocked, 50);
+                assertTrue("blocked write " + blocked + ": " + res, res.contains("\"ok\":false"));
+            }
+        });
+        check("SQLite snapshot export creates valid SQLite header", () -> {
+            byte[] snap = DatabaseManager.createConsistentDbSnapshotBytes();
+            assertTrue("snapshot size > 4096", snap.length > 4096);
+            String hdr = new String(snap, 0, 16, StandardCharsets.US_ASCII);
+            assertEquals("SQLite format 3\0", hdr);
+        });
+        check("virtual EEPROM persists changed Campus PIN, Wallet PIN, and RSA keys across restart", () -> {
+            newCard("123456", true, false);
+            mount(SID, INFO);
+
+            assertSw("9000", apdu(SELECT_CAMPUS));
+            assertSw("9000", apdu("8010000006313233343536"));
+            assertSw("9000", apdu("801100000E0631323334353606383839393030"));
+            String campusCipher = apdu("8021010000");
+            String campusMod = apdu("8013010000");
+
+            assertSw("9000", apdu(SELECT_WALLET));
+            assertSw("9000", apdu("8010000006313233343536"));
+            assertSw("9000", apdu("801100000E0631323334353606323436383130"));
+            String walletMod = apdu("8013010000");
+
+            File eepromFile = new File("bridge-server/data/virtual-eeprom/" + SID + ".eeprom.properties");
+            assertTrue("eeprom file exists", eepromFile.isFile());
+            String eepromText = new String(java.nio.file.Files.readAllBytes(eepromFile.toPath()), StandardCharsets.UTF_8);
+            assertTrue("no plaintext campus PIN in eeprom", !eepromText.contains("889900"));
+            assertTrue("no plaintext wallet PIN in eeprom", !eepromText.contains("246810"));
+            assertEquals("123456", DatabaseManager.getCardDefaultPin(SID));
+
+            BridgeServer.VirtualSmartCardEmulator restarted = new BridgeServer.VirtualSmartCardEmulator(true);
+            restarted.loadSnapshot(SID, INFO, "");
+            assertSw("9000", hex(restarted.processApdu(bytes(SELECT_CAMPUS))));
+            assertSw("63C2", hex(restarted.processApdu(bytes("8010000006313233343536"))));
+            assertSw("9000", hex(restarted.processApdu(bytes("8010000006383839393030"))));
+            String decryptedHex = hex(restarted.processApdu(bytes("8021000000")));
+            assertSw("9000", decryptedHex);
+            assertEquals(INFO, new String(bytes(decryptedHex.substring(0, decryptedHex.length() - 4)), StandardCharsets.UTF_8));
+            assertEquals(campusCipher, hex(restarted.processApdu(bytes("8021010000"))));
+            assertEquals(campusMod, hex(restarted.processApdu(bytes("8013010000"))));
+
+            assertSw("9000", hex(restarted.processApdu(bytes(SELECT_WALLET))));
+            assertSw("63C2", hex(restarted.processApdu(bytes("8010000006313233343536"))));
+            assertSw("9000", hex(restarted.processApdu(bytes("8010000006323436383130"))));
+            assertEquals(walletMod, hex(restarted.processApdu(bytes("8013010000"))));
+        });
+        check("PUK unblock resets persisted virtual EEPROM PIN back to 123456 across restart", () -> {
+            newCard("123456", true, false);
+            mount(SID, INFO);
+            assertSw("9000", apdu(SELECT_CAMPUS));
+            assertSw("9000", apdu("8010000006313233343536"));
+            assertSw("9000", apdu("801100000E0631323334353606383839393030"));
+            assertSw("9000", apdu("80120000083838383838383838"));
+
+            BridgeServer.VirtualSmartCardEmulator restarted = new BridgeServer.VirtualSmartCardEmulator(true);
+            restarted.loadSnapshot(SID, INFO, "");
+            assertSw("9000", hex(restarted.processApdu(bytes(SELECT_CAMPUS))));
+            assertSw("63C2", hex(restarted.processApdu(bytes("8010000006383839393030"))));
+            assertSw("9000", hex(restarted.processApdu(bytes("8010000006313233343536"))));
+            String decryptedHex = hex(restarted.processApdu(bytes("8021000000")));
+            assertSw("9000", decryptedHex);
+            assertEquals(INFO, new String(bytes(decryptedHex.substring(0, decryptedHex.length() - 4)), StandardCharsets.UTF_8));
+        });
 
         System.out.println("total=" + (passed + failed) + " passed=" + passed + " failed=" + failed);
         System.exit(failed == 0 ? 0 : 1);
@@ -439,6 +527,8 @@ public class BridgeRegressionTest {
     /** Puts a fresh SID row in the DB and clears what the emulator remembers about it. */
     private static void newCard(String pin, boolean lab, boolean locked) throws Exception {
         card.loadSnapshot("CT070318", "CT070318|A|15/08/2003|CT7C|CNTT", "123456");
+        card.clearPersistedEeprom(SID);
+        card.clearPersistedEeprom("VICTIM");
         exec("DELETE FROM enrollments WHERE student_id IN ('" + SID + "', 'VICTIM')");
         exec("DELETE FROM cards WHERE student_id IN ('" + SID + "', 'VICTIM')");
         for (Field f : card.getClass().getDeclaredFields()) {
