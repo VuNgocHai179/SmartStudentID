@@ -1,4 +1,4 @@
 // Optional. Run after 04 only with an armed pre-commit tear or abort-capable test setup.
 
-// Attempt 0123 -> 00001234. Force interruption before commit; capture runtime evidence.
-80 11 00 00 0E 04 30 31 32 33 08 30 30 30 30 31 32 33 34;
+// Attempt 012345 -> 654321. Force interruption before commit; capture runtime evidence.
+80 11 00 00 0E 06 30 31 32 33 34 35 06 36 35 34 33 32 31;

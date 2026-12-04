@@ -78,6 +78,37 @@ public class ApduClientTransportTest {
         assertEquals("fallback was used", false, "fallback".equals(res.extractMessage("fallback")));
     }
 
+    /** Runs on the offline card itself: a SELECT through the client could reach a real bridge on this PC. */
+    @Test
+    public void offlineCardAcceptsOnlySixDigitPins() {
+        for (byte[] aid : new byte[][]{ApduCommands.APPLET_AID, ApduCommands.WALLET_APPLET_AID}) {
+            ApduClient.LocalFallbackCardEngine card = new ApduClient.LocalFallbackCardEngine();
+            assertTrue(offline(card, 0x00, 0xA4, 0x04, aid).endsWith("9000"));
+            assertEquals("6700", offlinePin(card, 0x10, "1234"));
+            assertEquals("6700", offlinePin(card, 0x10, "12345678"));
+            assertEquals("63C2", offlinePin(card, 0x10, "000000"));
+            assertEquals("9000", offlinePin(card, 0x10, "123456"));
+            assertEquals("6700", offlinePin(card, 0x11, "\006123456\00512345"));
+            assertEquals("6700", offlinePin(card, 0x11, "\006123456\0071234567"));
+            assertEquals("9000", offlinePin(card, 0x11, "\006123456\006654321"));
+            assertEquals("9000", offlinePin(card, 0x10, "654321"));
+        }
+    }
+
+    private static String offlinePin(ApduClient.LocalFallbackCardEngine card, int ins, String data) {
+        return offline(card, 0x80, ins, 0x00, data.getBytes(StandardCharsets.UTF_8));
+    }
+
+    private static String offline(ApduClient.LocalFallbackCardEngine card, int cla, int ins, int p1, byte[] data) {
+        byte[] frame = new byte[5 + data.length];
+        frame[0] = (byte) cla;
+        frame[1] = (byte) ins;
+        frame[2] = (byte) p1;
+        frame[4] = (byte) data.length;
+        System.arraycopy(data, 0, frame, 5, data.length);
+        return ApduCommands.bytesToHexCompact(card.processApdu(frame));
+    }
+
     private long requestsContaining(String text) {
         return requests.stream().filter(r -> r.contains(text)).count();
     }

@@ -53,7 +53,7 @@ class PinCryptoManager {
         adminSessionValidated = JCSystem.makeTransientBooleanArray(
                 (short) 1, JCSystem.CLEAR_ON_DESELECT);
 
-        pin = new OwnerPIN(ApduConstants.PIN_TRY_LIMIT, ApduConstants.MAX_PIN_SIZE);
+        pin = new OwnerPIN(ApduConstants.PIN_TRY_LIMIT, ApduConstants.PIN_SIZE);
         pin.update(defaultPin, (short) 0, (byte) defaultPin.length);
 
         // Per-card random salt: equal PINs on different cards yield different AES keys
@@ -132,7 +132,7 @@ class PinCryptoManager {
             if (adminLocked || pin.getTriesRemaining() == (byte) 0) {
                 ISOException.throwIt(ApduConstants.SW_AUTH_BLOCKED);
             }
-            if (len < (short) ApduConstants.MIN_PIN_SIZE || len > (short) ApduConstants.MAX_PIN_SIZE) {
+            if (len != (short) ApduConstants.PIN_SIZE) {
                 ISOException.throwIt(ISO7816.SW_WRONG_LENGTH);
             }
 
@@ -168,8 +168,7 @@ class PinCryptoManager {
             offset += oldPinLen;
 
             byte newPinLen = buffer[offset++];
-            if (newPinLen < ApduConstants.MIN_PIN_SIZE
-                    || newPinLen > ApduConstants.MAX_PIN_SIZE
+            if (newPinLen != ApduConstants.PIN_SIZE
                     || (short) (offset + newPinLen) != endOffset) {
                 ISOException.throwIt(ISO7816.SW_WRONG_LENGTH);
             }

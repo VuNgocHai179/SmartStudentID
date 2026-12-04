@@ -7,6 +7,7 @@ import com.example.smartstudentid.model.BookLoanRecord;
 import com.example.smartstudentid.model.CourseAttendanceProgress;
 import com.example.smartstudentid.model.StudentCardRecord;
 import com.example.smartstudentid.model.WalletTransactionRecord;
+import com.example.smartstudentid.security.CardPin;
 import com.google.gson.Gson;
 import com.google.gson.JsonArray;
 import com.google.gson.JsonElement;
@@ -1163,7 +1164,7 @@ public class ApduClient {
         return false;
     }
 
-    private static class LocalFallbackCardEngine {
+    static class LocalFallbackCardEngine {
         boolean walletAppletSelected = false;
 
         String activeInfoUtf8 = "CT070318|Vũ Ngọc Hải|15/08/2003|CT7C|Công nghệ thông tin";
@@ -1352,6 +1353,7 @@ public class ApduClient {
                 switch (ins) {
                     case 0x10: {
                         if (adminLocked || pinTriesRemaining == 0) return swOnly(0x6983);
+                        if (cdata.length != CardPin.LENGTH) return swOnly(0x6700);
                         String inputPin = new String(cdata, StandardCharsets.UTF_8);
                         if (currentPin.equals(inputPin)) {
                             pinTriesRemaining = 3;
@@ -1372,7 +1374,7 @@ public class ApduClient {
                         int oldLen = cdata[0] & 0xFF;
                         if (1 + oldLen >= cdata.length) return swOnly(0x6700);
                         int newLen = cdata[1 + oldLen] & 0xFF;
-                        if (2 + oldLen + newLen > cdata.length || newLen < 4 || newLen > 8) return swOnly(0x6700);
+                        if (2 + oldLen + newLen != cdata.length || newLen != CardPin.LENGTH) return swOnly(0x6700);
                         String oldPin = new String(cdata, 1, oldLen, StandardCharsets.UTF_8);
                         if (!currentPin.equals(oldPin)) {
                             pinValidated = false;
@@ -1570,6 +1572,7 @@ public class ApduClient {
             switch (ins) {
                 case 0x10: {
                     if (walletAdminLocked || walletPinTries == 0) return swOnly(0x6983);
+                    if (cdata.length != CardPin.LENGTH) return swOnly(0x6700);
                     String inputPin = new String(cdata, StandardCharsets.UTF_8);
                     if (walletPin.equals(inputPin)) {
                         walletPinTries = 3;
@@ -1590,7 +1593,7 @@ public class ApduClient {
                     int oldLen = cdata[0] & 0xFF;
                     if (1 + oldLen >= cdata.length) return swOnly(0x6700);
                     int newLen = cdata[1 + oldLen] & 0xFF;
-                    if (2 + oldLen + newLen > cdata.length || newLen < 4 || newLen > 8) return swOnly(0x6700);
+                    if (2 + oldLen + newLen != cdata.length || newLen != CardPin.LENGTH) return swOnly(0x6700);
                     String oldPin = new String(cdata, 1, oldLen, StandardCharsets.UTF_8);
                     if (!walletPin.equals(oldPin)) {
                         walletPinValidated = false;

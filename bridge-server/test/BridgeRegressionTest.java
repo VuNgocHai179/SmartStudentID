@@ -222,19 +222,42 @@ public class BridgeRegressionTest {
             mount(SID, INFO);
             assertSw("9000", apdu(SELECT_CAMPUS));
             assertSw("9000", apdu("8010000006313233343536"));
-            // 06 31..36 04 30313233 + 00 trailing byte
-            assertSw("6700", apdu("801100000D06313233343536043031323300"));
+            // 06 31..36 06 32..37 + 00 trailing byte
+            assertSw("6700", apdu("801100000F0631323334353606323334353637" + "00"));
+            assertSw("9000", apdu("8010000006313233343536"));
+        });
+        check("both virtual applets accept only 6-digit PIN lengths, without using up a try", () -> {
+            for (String select : new String[]{SELECT_CAMPUS, SELECT_WALLET}) {
+                newCard("123456", true, false);
+                mount(SID, INFO);
+                assertSw("9000", apdu(select));
+                assertSw("6700", apdu("801000000431323334"));
+                assertSw("6700", apdu("80100000083132333435363738"));
+                // One try is used by this wrong PIN; the two commands above used none.
+                assertSw("63C2", apdu("8010000006303030303030"));
+                assertSw("9000", apdu("8010000006313233343536"));
+                assertSw("6700", apdu("801100000D06313233343536053132333435"));
+                assertSw("6700", apdu("801100000F063132333435360731323334353637"));
+                assertSw("9000", apdu("801100000E0631323334353606323334353637"));
+                assertSw("9000", apdu("8010000006323334353637"));
+                for (int i = 0; i < 3; i++) apdu("8010000006303030303030");
+                assertSw("6983", apdu("801000000431323334"));
+            }
         });
         check("two virtual cards with the same PIN and profile have different AES ciphertexts (salted)", () -> {
             newCard("123456", true, false);
             mount(SID, "SAME|Same Name|01/01/2003|CT7C|CNTT");
+            assertSw("9000", apdu(SELECT_CAMPUS));
             String cipherA = apdu("8021010000");
+            assertSw("9000", cipherA);
             String sid2 = "TEST02";
             exec("DELETE FROM cards WHERE student_id = '" + sid2 + "'");
             DatabaseManager.upsertCardAtomic(sid2, "Same Name", "01/01/2003", "CT7C", "CNTT",
                     "123456", false, 77, 3, true, "", "", "", true);
             mount(sid2, "SAME|Same Name|01/01/2003|CT7C|CNTT");
+            assertSw("9000", apdu(SELECT_CAMPUS));
             String cipherB = apdu("8021010000");
+            assertSw("9000", cipherB);
             assertTrue("distinct salted ciphertexts", !cipherA.equals(cipherB));
         });
         check("server verification rejects another chip on PC/SC without overwriting DB keys", () -> {

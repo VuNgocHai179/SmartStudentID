@@ -35,7 +35,7 @@ class WalletPinCrypto {
         adminLocked = false;
         pukTriesRemaining = WalletConstants.PUK_TRY_LIMIT;
 
-        pin = new OwnerPIN(WalletConstants.PIN_TRY_LIMIT, WalletConstants.MAX_PIN_SIZE);
+        pin = new OwnerPIN(WalletConstants.PIN_TRY_LIMIT, WalletConstants.PIN_SIZE);
         pin.update(defaultPin, (short) 0, (byte) defaultPin.length);
 
         rsaKeyPair = new KeyPair(KeyPair.ALG_RSA, KeyBuilder.LENGTH_RSA_1024);
@@ -70,7 +70,7 @@ class WalletPinCrypto {
         if (adminLocked || pin.getTriesRemaining() == (byte) 0) {
             ISOException.throwIt(WalletConstants.SW_AUTH_BLOCKED);
         }
-        if (len < (short) WalletConstants.MIN_PIN_SIZE || len > (short) WalletConstants.MAX_PIN_SIZE) {
+        if (len != (short) WalletConstants.PIN_SIZE) {
             ISOException.throwIt(ISO7816.SW_WRONG_LENGTH);
         }
 
@@ -102,9 +102,8 @@ class WalletPinCrypto {
         offset += oldPinLen;
 
         byte newPinLen = buffer[offset++];
-        if (newPinLen < WalletConstants.MIN_PIN_SIZE
-                || newPinLen > WalletConstants.MAX_PIN_SIZE
-                || (short) (offset + newPinLen) > endOffset) {
+        if (newPinLen != WalletConstants.PIN_SIZE
+                || (short) (offset + newPinLen) != endOffset) {
             ISOException.throwIt(ISO7816.SW_WRONG_LENGTH);
         }
         short newPinOffset = offset;
