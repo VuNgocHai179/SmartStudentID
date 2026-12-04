@@ -70,7 +70,6 @@ public class BridgeServer {
     private static final int PORT = 8080;
     private static final File SCRIPTS_DIR = new File("javacard-applet/scripts");
 
-    private static final VirtualSmartCardEmulator virtualCard = new VirtualSmartCardEmulator(true);
     private static CardChannel pcscChannel = null;
     private static String activeReaderName = "Virtual-JCIDE-Fallback-Engine";
 
@@ -91,6 +90,8 @@ public class BridgeServer {
     private static final int MAX_APDU_TRACE = 200;
     private static final ArrayDeque<ApduTraceEntry> apduTraceLog = new ArrayDeque<>();
     private static final AtomicLong apduTraceSeq = new AtomicLong(0L);
+    /** Keep this last: its constructor uses the fields above, SECURE_RANDOM among them. */
+    private static final VirtualSmartCardEmulator virtualCard = new VirtualSmartCardEmulator(true);
 
     static class ApduTraceEntry {
         final long seq;
@@ -4330,8 +4331,33 @@ public class BridgeServer {
                 kpg.initialize(1024);
                 rsaKeyPair = kpg.generateKeyPair();
                 walletRsaKeyPair = kpg.generateKeyPair();
-                loadSnapshot("CT070318", "CT070318|Vũ Ngọc Hải|15/08/2003|CT7C|Công nghệ thông tin", "");
-            } catch (Exception ignored) {
+            } catch (java.security.NoSuchAlgorithmException e) {
+                throw new IllegalStateException(e);
+            }
+            String cardId = activeCardId;
+            String storedInfo = readProfileFromEeprom(cardId);
+            activeCardId = ""; // nothing is mounted yet, so the stored PIN and PUK tries are loaded too
+            loadSnapshot(cardId, storedInfo != null ? storedInfo : activeInfoUtf8, "");
+        }
+        /** Profile saved in the EEPROM file of this card, or null when there is none that belongs to it. */
+        private String readProfileFromEeprom(String cardId) {
+            File f = eepromFileFor(cardId);
+            if (!persistEeprom || !f.isFile()) return null;
+            try {
+                Properties props = new Properties();
+                props.load(new StringReader(new String(Files.readAllBytes(f.toPath()), StandardCharsets.UTF_8)));
+                byte[] key = decodeB64Fixed(props.getProperty("campus.aesKey"), 16);
+                byte[] stored = Base64.getDecoder().decode(props.getProperty("campus.encryptedInfo", ""));
+                int length = parseIntSafe(props.getProperty("campus.plainInfoLen"), 0);
+                if (key == null || stored.length == 0 || length <= 0 || length > stored.length) return null;
+                Cipher cipher = Cipher.getInstance("AES/CBC/NoPadding");
+                cipher.init(Cipher.DECRYPT_MODE, new SecretKeySpec(key, "AES"),
+                        new javax.crypto.spec.IvParameterSpec(new byte[16]));
+                String info = new String(cipher.doFinal(stored), 0, length, StandardCharsets.UTF_8);
+                return info.startsWith(cardId + "|") ? info : null;
+            } catch (Exception e) {
+                System.err.println("[Virtual card] Cannot read the profile in " + f + ": " + e.getMessage());
+                return null;
             }
         }
 
@@ -4443,7 +4469,7 @@ public class BridgeServer {
                 byte[] cSalt = decodeB64Fixed(props.getProperty("campus.pinSalt"), 16);
                 byte[] cHash = decodeB64Fixed(props.getProperty("campus.pinHash"), 32);
                 byte[] cAes = decodeB64Fixed(props.getProperty("campus.aesKey"), 16);
-                if (cSalt != null && cHash != null && cAes != null) {
+                if (cSalt != null && cAes != null && isPinHash(cHash)) {
                     perCardPinSalts.put(key, cSalt);
                     perCardPinHashes.put(key, cHash);
                     perCardAesKeys.put(key, cAes);
@@ -4462,7 +4488,7 @@ public class BridgeServer {
 
                 byte[] wSalt = decodeB64Fixed(props.getProperty("wallet.pinSalt"), 16);
                 byte[] wHash = decodeB64Fixed(props.getProperty("wallet.pinHash"), 32);
-                if (wSalt != null && wHash != null) {
+                if (wSalt != null && isPinHash(wHash)) {
                     perCardWalletPinSalts.put(key, wSalt);
                     perCardWalletPinHashes.put(key, wHash);
                 }
@@ -4479,6 +4505,11 @@ public class BridgeServer {
                 if (wKp != null) perCardWalletRsaKeyPairs.put(key, wKp);
             } catch (Exception ignored) {
             }
+        }
+
+        /** Earlier versions could save an all-zero hash, which no PIN matches; such a card gets its issued PIN. */
+        private static boolean isPinHash(byte[] hash) {
+            return hash != null && !Arrays.equals(hash, new byte[hash.length]);
         }
 
         private static byte[] decodeB64Fixed(String b64, int expectedLen) {
@@ -4739,13 +4770,12 @@ public class BridgeServer {
                 } else if (perCardPinHashes.containsKey(key) && perCardAesKeys.containsKey(key)) {
                     this.activePinHash = perCardPinHashes.get(key);
                     this.activeAesKey = perCardAesKeys.get(key);
-                    if (perCardWalletPinHashes.containsKey(key)) {
-                        this.activeWalletPinHash = perCardWalletPinHashes.get(key);
-                    } else {
-                        setActiveWalletPin(fallbackPin);
-                    }
                 } else {
                     setActiveCampusPin(fallbackPin);
+                }
+                if (!explicitPin && perCardWalletPinHashes.containsKey(key)) {
+                    this.activeWalletPinHash = perCardWalletPinHashes.get(key);
+                } else if (!explicitPin) {
                     setActiveWalletPin(fallbackPin);
                 }
                 this.pukTriesRemaining = perCardPukTries.getOrDefault(key, 5);
@@ -4869,7 +4899,7 @@ public class BridgeServer {
         void reloadAvatarFromDatabase() {
             this.avatarLength = 0;
             this.avatarDirty = false;
-            if (activeCardId == null || activeCardId.trim().isEmpty()) {
+            if (!dbInitialized || activeCardId == null || activeCardId.trim().isEmpty()) {
                 return;
             }
             try {
@@ -5243,7 +5273,11 @@ public class BridgeServer {
                     }
                     case 0x20: {
                         if (adminLocked || (!pinValidated && !adminSessionValidated)) return swOnly(0x6982);
+                        String mountedId = activeCardId;
                         encryptAndStoreInfo(cdata);
+                        if (activeCardId.equalsIgnoreCase(mountedId)) {
+                            saveCurrentCardRuntimeState();
+                        }
                         syncActiveCardInfoToDatabase();
                         tapEventId = System.currentTimeMillis();
                         return swOnly(0x9000);
