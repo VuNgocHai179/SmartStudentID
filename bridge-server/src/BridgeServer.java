@@ -40,13 +40,9 @@ import java.util.concurrent.atomic.AtomicLong;
 import javax.crypto.Cipher;
 import javax.crypto.Mac;
 import javax.crypto.spec.SecretKeySpec;
-import javax.smartcardio.Card;
-import javax.smartcardio.CardChannel;
 import javax.smartcardio.CardException;
-import javax.smartcardio.CardTerminal;
 import javax.smartcardio.CommandAPDU;
 import javax.smartcardio.ResponseAPDU;
-import javax.smartcardio.TerminalFactory;
 
 import com.google.zxing.BarcodeFormat;
 import com.google.zxing.EncodeHintType;
@@ -70,8 +66,12 @@ public class BridgeServer {
     private static final int PORT = 8080;
     private static final File SCRIPTS_DIR = new File("javacard-applet/scripts");
 
-    private static CardChannel pcscChannel = null;
-    private static String activeReaderName = "Virtual-JCIDE-Fallback-Engine";
+    private static final CardReader cardReader = new CardReader();
+    /**
+     * True while the virtual card takes the place of a card on the reader. A PC/SC card replaces it, and it
+     * comes back only when staff mount a card, so it never answers for a card that was just taken out.
+     */
+    private static volatile boolean virtualCardInserted = true;
 
     // Increments whenever a card file (.scr) is loaded or tapped from PC / JCIDE
     private static volatile long tapEventId = 0L;
@@ -166,7 +166,7 @@ public class BridgeServer {
         syncVirtualCardPublicKeyToDb(false);
         syncVirtualWalletPublicKeyToDb(false);
 
-        tryConnectPcscReader();
+        checkReader();
         startJcideMonitorThread();
 
         HttpServer server = HttpServer.create(new InetSocketAddress("0.0.0.0", PORT), 0);
@@ -189,13 +189,14 @@ public class BridgeServer {
         server.createContext("/api/status", exchange -> {
             if (handleCorsAndPreflight(exchange)) return;
             String json = String.format(
-                    "{\"status\":\"ONLINE\",\"apiVersion\":5,\"applets\":[\"SmartCampusApplet\",\"BankWalletApplet\"],"
+                    "{\"status\":\"ONLINE\",\"apiVersion\":5,\"cardPresent\":%b,\"applets\":[\"SmartCampusApplet\",\"BankWalletApplet\"],"
                             + "\"dbEngine\":\"SQLite (smartcard.db)\",\"reader\":\"%s\","
                             + "\"activeStudentId\":\"%s\",\"activeStudentInfo\":\"%s\",\"pinTries\":%d,\"tapEventId\":%d,\"libraryEventId\":%d}",
-                    escapeJson(activeReaderName),
-                    escapeJson(virtualCard.activeCardId),
-                    escapeJson(virtualCard.activeInfoUtf8),
-                    virtualCard.pinTriesRemaining,
+                    isCardOnReader(),
+                    escapeJson(readerName()),
+                    escapeJson(readerStudentId()),
+                    escapeJson(readerStudentInfo()),
+                    isVirtualCardOnReader() ? virtualCard.pinTriesRemaining : -1,
                     tapEventId,
                     libraryEventId
             );
@@ -222,16 +223,7 @@ public class BridgeServer {
                 }
             }
 
-            List<String> logs = executeScrScript(scriptContent);
-            virtualCard.useKeyPairOfActiveCard();
-            virtualCard.ephemeralIssuance = false;
-            virtualCard.applyLockState(DatabaseManager.isCardLocked(virtualCard.activeCardId));
-            syncActiveCardInfoToDatabase();
-            virtualCard.reloadAvatarFromDatabase();
-            virtualCard.reloadWalletBalanceFromDatabase();
-            virtualCard.reloadBorrowedBooksFromDatabase();
-            virtualCard.reloadAcademicStatusFromDatabase();
-            tapEventId = System.currentTimeMillis();
+            List<String> logs = loadScrScript(scriptContent);
 
             StringBuilder logJson = new StringBuilder("[");
             for (int i = 0; i < logs.size(); i++) {
@@ -243,8 +235,8 @@ public class BridgeServer {
             String resp = String.format(
                     "{\"loaded\":true,\"tapEventId\":%d,\"activeStudentId\":\"%s\",\"activeStudentInfo\":\"%s\",\"logs\":%s}",
                     tapEventId,
-                    escapeJson(virtualCard.activeCardId),
-                    escapeJson(virtualCard.activeInfoUtf8),
+                    escapeJson(readerStudentId()),
+                    escapeJson(readerStudentInfo()),
                     logJson
             );
             sendJson(exchange, 200, resp);
@@ -266,8 +258,12 @@ public class BridgeServer {
             byte[] cmdBytes = hexToBytes(cmdHex);
 
             long startNs = System.nanoTime();
-            byte[] fullResp = transmitApdu(cmdBytes);
+            byte[] fullResp = transmitForPhone(cmdBytes);
             long elapsedMs = (System.nanoTime() - startNs) / 1_000_000;
+            if (fullResp == null) {
+                sendJson(exchange, 409, "{\"errorCode\":\"NO_CARD\",\"message\":\"Chưa có thẻ trên đầu đọc.\"}");
+                return;
+            }
 
             int sw = 0x9000;
             byte[] dataBytes = new byte[0];
@@ -279,7 +275,7 @@ public class BridgeServer {
             recordApduTrace("PHONE", cmdBytes, dataBytes, sw, elapsedMs);
             String respJson = String.format(
                     "{\"command\":\"%s\",\"data\":\"%s\",\"sw\":\"%04X\",\"timeMs\":%d,\"reader\":\"%s\"}",
-                    bytesToHex(cmdBytes), bytesToHex(dataBytes), sw, elapsedMs, escapeJson(activeReaderName)
+                    bytesToHex(cmdBytes), bytesToHex(dataBytes), sw, elapsedMs, escapeJson(readerName())
             );
             sendJson(exchange, 200, respJson);
         });
@@ -434,7 +430,7 @@ public class BridgeServer {
             String body = readBody(exchange);
             String studentId = extractJsonString(body, "studentId");
             if (studentId.isEmpty()) {
-                studentId = virtualCard.activeCardId;
+                studentId = readerStudentId();
             }
             String curStatus = DatabaseManager.getCardStatus(studentId);
             if ("REVOKED".equals(curStatus)) {
@@ -568,7 +564,7 @@ public class BridgeServer {
 
             DatabaseManager.TopUpResult r;
             synchronized (BridgeServer.class) {
-                if (pcscChannel != null) {
+                if (cardReader.isAttached()) {
                     r = topUpPhysicalCard(studentId, amount, note, walletPin, staff.username, staff.role);
                 } else {
                     r = DatabaseManager.topUpCardWallet(studentId, amount, note, staff.username, staff.role);
@@ -757,8 +753,7 @@ public class BridgeServer {
                 return;
             }
             boolean isAdmin = hasValidAdminSession(exchange);
-            boolean isActiveReaderCard = virtualCard != null && virtualCard.activeCardId != null
-                    && studentId.trim().equalsIgnoreCase(virtualCard.activeCardId);
+            boolean isActiveReaderCard = studentId.trim().equalsIgnoreCase(readerStudentId());
             if (!isAdmin && !isActiveReaderCard) {
                 sendJson(exchange, 403, "{\"error\":\"FORBIDDEN\",\"message\":\"Chỉ có thể kiểm tra trạng thái PIN cho thẻ đang gắn trên đầu đọc hoặc với phiên quản trị.\"}");
                 return;
@@ -985,7 +980,7 @@ public class BridgeServer {
             }
             String studentId = getQueryParam(exchange.getRequestURI().getQuery(), "studentId");
             if (studentId.isEmpty()) {
-                studentId = virtualCard.activeCardId;
+                studentId = readerStudentId();
             }
             long nowSec = System.currentTimeMillis() / 1000L;
             List<DatabaseManager.AttendanceSession> active = DatabaseManager.getActiveSessionsForStudent(studentId);
@@ -1040,7 +1035,7 @@ public class BridgeServer {
             String qrPayload = extractJsonString(body, "qrPayload");
             String otpCode = extractJsonString(body, "otpCode");
             if (studentId.isEmpty()) {
-                studentId = virtualCard.activeCardId;
+                studentId = readerStudentId();
             }
 
             long nowSec = System.currentTimeMillis() / 1000L;
@@ -1159,7 +1154,7 @@ public class BridgeServer {
                 long ts = extractJsonLong(body, "timestampSeconds", System.currentTimeMillis() / 1000L);
                 String sigHex = extractJsonString(body, "rsaSignatureHex");
 
-                String targetSid = studentId.isEmpty() ? virtualCard.activeCardId : studentId;
+                String targetSid = studentId.isEmpty() ? readerStudentId() : studentId;
                 String cardStatus = DatabaseManager.getCardStatus(targetSid);
                 if (cardStatus == null) {
                     sendJson(exchange, 404, "{\"saved\":false,\"errorCode\":\"CARD_NOT_FOUND\",\"message\":\"Không tìm thấy thẻ sinh viên.\"}");
@@ -1207,12 +1202,14 @@ public class BridgeServer {
                 sendJson(exchange, 405, "{\"error\":\"Method Not Allowed\"}");
                 return;
             }
-            String activeId = virtualCard.activeCardId != null ? virtualCard.activeCardId : "";
-            boolean locked = DatabaseManager.isCardLocked(activeId) || virtualCard.adminLocked;
+            String activeId = readerStudentId();
+            boolean locked = DatabaseManager.isCardLocked(activeId)
+                    || (isVirtualCardOnReader() && virtualCard.adminLocked);
             String json = "{"
-                    + "\"reader\":\"" + escapeJson(activeReaderName) + "\","
+                    + "\"reader\":\"" + escapeJson(readerName()) + "\","
                     + "\"activeStudentId\":\"" + escapeJson(activeId) + "\","
-                    + "\"activeStudentInfo\":\"" + escapeJson(virtualCard.activeInfoUtf8) + "\","
+                    + "\"activeStudentInfo\":\"" + escapeJson(readerStudentInfo()) + "\","
+                    + "\"cardPresent\":" + isCardOnReader() + ","
                     + "\"cardLocked\":" + locked + ","
                     + "\"libraryEventId\":" + libraryEventId + ","
                     + "\"books\":" + DatabaseManager.getAllBooksJson()
@@ -1261,9 +1258,10 @@ public class BridgeServer {
             }
             boolean isBorrow = "BORROW".equals(action);
 
-            String activeStudentId = virtualCard.activeCardId != null ? virtualCard.activeCardId.trim() : "";
+            String activeStudentId = readerStudentId();
             if (activeStudentId.isEmpty()) {
-                sendJson(exchange, 200, "{\"success\":false,\"message\":\"Chưa có thẻ sinh viên nào gắn trên đầu đọc.\"}");
+                sendJson(exchange, 200, "{\"success\":false,\"message\":\"" + (isCardOnReader()
+                        ? "Thẻ trên đầu đọc chưa được cấp cho sinh viên nào." : "Chưa có thẻ trên đầu đọc.") + "\"}");
                 return;
             }
             String cardStatus = DatabaseManager.getCardStatus(activeStudentId);
@@ -1311,6 +1309,10 @@ public class BridgeServer {
             StringBuilder chipCodesJson = new StringBuilder("[");
 
             synchronized (BridgeServer.class) {
+                if (!activeStudentId.equalsIgnoreCase(readerStudentId())) {
+                    sendJson(exchange, 200, "{\"success\":false,\"message\":\"Thẻ trên đầu đọc vừa thay đổi. Hãy thử lại.\"}");
+                    return;
+                }
                 // 1. SELECT SmartCampusApplet (AID ...06 01)
                 byte[] selectCmd = hexToBytes("00A404000AA00000006203010C060100");
                 byte[] selectResp = transmitApdu(selectCmd);
@@ -1433,7 +1435,7 @@ public class BridgeServer {
                     + "\"bookCode\":" + bookCode + ","
                     + "\"bookTitle\":\"" + escapeJson(book.bookTitle) + "\","
                     + "\"studentId\":\"" + escapeJson(activeStudentId) + "\","
-                    + "\"reader\":\"" + escapeJson(activeReaderName) + "\","
+                    + "\"reader\":\"" + escapeJson(readerName()) + "\","
                     + "\"swHex\":\"9000\","
                     + "\"rsaVerified\":" + rsaVerified + ","
                     + "\"rsaSignatureHex\":\"" + escapeJson(sigHex) + "\","
@@ -1464,14 +1466,15 @@ public class BridgeServer {
                 String txType = extractJsonString(body, "txType");
                 int amount = extractJsonInt(body, "amount", 0);
                 int balanceBefore = extractJsonInt(body, "balanceBefore", 0);
-                int balanceAfter = extractJsonInt(body, "balanceAfter", virtualCard.walletBalance);
+                int balanceAfter = extractJsonInt(body, "balanceAfter",
+                        isVirtualCardOnReader() ? virtualCard.walletBalance : 0);
                 String txRef = extractJsonString(body, "txRef");
                 String counterparty = extractJsonString(body, "counterparty");
                 String description = extractJsonString(body, "description");
                 long ts = extractJsonLong(body, "timestampSeconds", System.currentTimeMillis() / 1000L);
                 String sigHex = extractJsonString(body, "rsaSignatureHex");
 
-                String resolvedStudentId = studentId.isEmpty() ? virtualCard.activeCardId : studentId;
+                String resolvedStudentId = studentId.isEmpty() ? readerStudentId() : studentId;
                 String cardStatus = DatabaseManager.getCardStatus(resolvedStudentId);
                 if (cardStatus == null) {
                     sendJson(exchange, 404, "{\"saved\":false,\"errorCode\":\"CARD_NOT_FOUND\",\"message\":\"Không tìm thấy thẻ sinh viên.\"}");
@@ -1513,8 +1516,9 @@ public class BridgeServer {
             AdminSession staff = requireRoles(exchange, "SUPER_ADMIN", "CARD_ADMIN", "LECTURER", "LIBRARIAN");
             if (staff == null) return;
             String dbJson = DatabaseManager.getDatabaseSummaryJson("SUPER_ADMIN".equalsIgnoreCase(staff.role));
-            String augmentedJson = "{\"activeStudentId\":\"" + escapeJson(virtualCard.activeCardId)
-                    + "\",\"activeStudentInfo\":\"" + escapeJson(virtualCard.activeInfoUtf8) + "\","
+            String augmentedJson = "{\"cardPresent\":" + isCardOnReader()
+                    + ",\"activeStudentId\":\"" + escapeJson(readerStudentId())
+                    + "\",\"activeStudentInfo\":\"" + escapeJson(readerStudentInfo()) + "\","
                     + dbJson.substring(1);
             sendJson(exchange, 200, augmentedJson);
         });
@@ -1606,37 +1610,8 @@ public class BridgeServer {
             boolean prepareNewCard = extractJsonBoolean(body, "prepareNewCard", false);
             boolean freshBlankCard = extractJsonBoolean(body, "freshBlankCard", false);
 
-            if (prepareNewCard) {
-                if (DatabaseManager.cardExists(studentId)) {
-                    sendJson(exchange, 409, "{\"activated\":false,\"errorCode\":\"CARD_ALREADY_EXISTS\",\"message\":\"Mã sinh viên " + escapeJson(studentId) + " đã tồn tại trong hệ thống.\"}");
-                    return;
-                }
-                virtualCard.loadBlankForIssuance(studentId, infoPlain, pin.isEmpty() ? "123456" : pin, false);
-                tapEventId = System.currentTimeMillis();
-                sendJson(exchange, 200, String.format("{\"activated\":true,\"ephemeral\":true,\"studentId\":\"%s\",\"tapEventId\":%d}",
-                        escapeJson(studentId), tapEventId));
-                return;
-            }
-            if (freshBlankCard) {
-                if (!DatabaseManager.cardExists(studentId)) {
-                    sendJson(exchange, 404, "{\"activated\":false,\"errorCode\":\"CARD_NOT_FOUND\",\"message\":\"Không tìm thấy hồ sơ sinh viên " + escapeJson(studentId) + ".\"}");
-                    return;
-                }
-                virtualCard.loadBlankForIssuance(studentId, infoPlain, pin.isEmpty() ? "123456" : pin, true);
-                tapEventId = System.currentTimeMillis();
-                sendJson(exchange, 200, String.format("{\"activated\":true,\"ephemeral\":true,\"studentId\":\"%s\",\"tapEventId\":%d}",
-                        escapeJson(studentId), tapEventId));
-                return;
-            }
-
-            virtualCard.ephemeralIssuance = false;
-            virtualCard.loadSnapshot(studentId, infoPlain, pin);
-            virtualCard.applyLockState(DatabaseManager.isCardLocked(studentId)
-                    || "EXPIRED".equalsIgnoreCase(DatabaseManager.getCardStatus(studentId)));
-            syncActiveCardInfoToDatabase();
-            tapEventId = System.currentTimeMillis();
-            sendJson(exchange, 200, String.format("{\"activated\":true,\"studentId\":\"%s\",\"tapEventId\":%d}",
-                    escapeJson(studentId), tapEventId));
+            Map.Entry<Integer, String> result = mountCard(studentId, infoPlain, pin, prepareNewCard, freshBlankCard);
+            sendJson(exchange, result.getKey(), result.getValue());
         });
 
         // 10. Endpoint: Admin Login Authentication against SQLite DB
@@ -1785,8 +1760,8 @@ public class BridgeServer {
             }
             String body = readBody(exchange);
             String studentId = extractJsonString(body, "studentId").trim();
-            if (studentId.isEmpty() && virtualCard != null && virtualCard.activeCardId != null) {
-                studentId = virtualCard.activeCardId.trim();
+            if (studentId.isEmpty()) {
+                studentId = readerStudentId();
             }
             if (studentId.isEmpty()) {
                 sendJson(exchange, 400, "{\"ok\":false,\"errorCode\":\"MISSING_STUDENT_ID\",\"message\":\"Thiếu mã sinh viên để khởi tạo thử thách xác thực.\"}");
@@ -1889,8 +1864,8 @@ public class BridgeServer {
             }
             String body = readBody(exchange);
             String studentId = extractJsonString(body, "studentId").trim();
-            if (studentId.isEmpty() && virtualCard != null && virtualCard.activeCardId != null) {
-                studentId = virtualCard.activeCardId.trim();
+            if (studentId.isEmpty()) {
+                studentId = readerStudentId();
             }
             String plaintext = extractJsonString(body, "plaintext");
             if (studentId.isEmpty()) {
@@ -1898,8 +1873,7 @@ public class BridgeServer {
                 return;
             }
             boolean isAdmin = hasValidAdminSession(exchange);
-            boolean isActiveCard = virtualCard != null && virtualCard.activeCardId != null
-                    && studentId.equalsIgnoreCase(virtualCard.activeCardId);
+            boolean isActiveCard = studentId.equalsIgnoreCase(readerStudentId());
             if (!isAdmin && !isActiveCard) {
                 sendJson(exchange, 403, "{\"ok\":false,\"errorCode\":\"FORBIDDEN\",\"message\":\"Chỉ mã hóa cho thẻ đang gắn trên đầu đọc hoặc với phiên quản trị.\"}");
                 return;
@@ -1935,32 +1909,7 @@ public class BridgeServer {
                         modHex = cleanMod;
                     }
                 }
-                if (pubKey == null && isActiveCard && pcscChannel != null) {
-                    synchronized (BridgeServer.class) {
-                        try {
-                            pcscChannel.transmit(new CommandAPDU(hexToBytes("00A404000AA00000006203010C060100")));
-                            ResponseAPDU modResp = pcscChannel.transmit(new CommandAPDU(new byte[]{(byte) 0x80, 0x13, 0x01, 0x00, 0x00}));
-                            ResponseAPDU expResp = pcscChannel.transmit(new CommandAPDU(new byte[]{(byte) 0x80, 0x13, 0x02, 0x00, 0x00}));
-                            if (modResp.getSW() == 0x9000 && expResp.getSW() == 0x9000) {
-                                String pModHex = bytesToHex(modResp.getData());
-                                String pExpHex = bytesToHex(expResp.getData());
-                                String cleanMod = pModHex.replaceAll("[^0-9A-Fa-f]", "");
-                                String cleanExp = pExpHex.replaceAll("[^0-9A-Fa-f]", "");
-                                if (cleanMod.length() >= 256 && !cleanExp.isEmpty()) {
-                                    RSAPublicKeySpec spec = new RSAPublicKeySpec(
-                                            new BigInteger(1, hexToBytes(cleanMod)),
-                                            new BigInteger(1, hexToBytes(cleanExp)));
-                                    pubKey = KeyFactory.getInstance("RSA").generatePublic(spec);
-                                    modHex = cleanMod;
-                                    DatabaseManager.updateCardPublicKey(studentId, pModHex, pExpHex);
-                                    keySource = "PCSC_SYNCED_ID_DB";
-                                }
-                            }
-                        } catch (Exception ignored) {
-                        }
-                    }
-                }
-                if (pubKey == null && isActiveCard && pcscChannel == null && virtualCard.rsaKeyPair != null) {
+                if (pubKey == null && isActiveCard && isVirtualCardOnReader() && virtualCard.rsaKeyPair != null) {
                     pubKey = virtualCard.rsaKeyPair.getPublic();
                     RSAPublicKey rsaPub = (RSAPublicKey) pubKey;
                     modHex = bytesToHex(extractRsaModulusBytes(rsaPub));
@@ -1996,9 +1945,95 @@ public class BridgeServer {
         System.out.println(" SMART STUDENT ID - PC BRIDGE & SQLITE DB SERVER ON PORT " + PORT);
         System.out.println(" Web Loader & SQLite UI : http://localhost:8080");
         System.out.println(" SQLite Database File   : bridge-server/data/smartcard.db");
-        System.out.println(" Active Card Reader     : " + activeReaderName);
+        System.out.println(" Active Card Reader     : " + readerName());
         System.out.println("==================================================================");
         Thread.currentThread().join();
+    }
+
+    private static boolean isVirtualCardOnReader() {
+        return virtualCardInserted && !cardReader.isAttached();
+    }
+
+    private static boolean isCardOnReader() {
+        return cardReader.isAttached() || virtualCardInserted;
+    }
+
+    private static String readerName() {
+        return cardReader.isAttached() ? cardReader.name()
+                : virtualCardInserted ? "Thẻ mô phỏng trên máy chủ" : "Chưa có thẻ";
+    }
+
+    /** Student who owns the card on the reader, or empty when there is no card or its key is not registered. */
+    private static String readerStudentId() {
+        if (isVirtualCardOnReader()) return virtualCard.activeCardId != null ? virtualCard.activeCardId.trim() : "";
+        return readerStudentInfo().split("\\|", -1)[0];
+    }
+
+    /** "studentId|fullName|dob|className|department" of that student. The DB knows it for a PC/SC card. */
+    private static String readerStudentInfo() {
+        if (isVirtualCardOnReader()) return virtualCard.activeInfoUtf8;
+        return cardReader.isAttached() ? DatabaseManager.findCardInfoByPublicKey(cardReader.campusModulusHex()) : "";
+    }
+
+    /**
+     * Puts the virtual card of a student on the reader. With a PC/SC card there, the virtual card stays out:
+     * the request succeeds only when that card is the right one for it.
+     */
+    private static synchronized Map.Entry<Integer, String> mountCard(String studentId, String infoPlain, String pin,
+                                                                     boolean prepareNewCard, boolean freshBlankCard) {
+        boolean issuing = prepareNewCard || freshBlankCard;
+        if (prepareNewCard && DatabaseManager.cardExists(studentId)) {
+            return mountError(409, "CARD_ALREADY_EXISTS", "Mã sinh viên " + studentId + " đã tồn tại trong hệ thống.");
+        }
+        if (!prepareNewCard && freshBlankCard && !DatabaseManager.cardExists(studentId)) {
+            return mountError(404, "CARD_NOT_FOUND", "Không tìm thấy hồ sơ sinh viên " + studentId + ".");
+        }
+        if (cardReader.isAttached()) {
+            String owner = readerStudentId();
+            boolean rightCard = owner.isEmpty() ? issuing : !prepareNewCard && owner.equalsIgnoreCase(studentId.trim());
+            if (!rightCard) {
+                return mountError(409, "CARD_MISMATCH", owner.isEmpty()
+                        ? "Thẻ trên đầu đọc chưa được cấp cho sinh viên nào. Hãy đặt thẻ của " + studentId + "."
+                        : "Thẻ trên đầu đọc là của " + owner + ". Hãy đặt "
+                                + (issuing ? "thẻ trắng." : "thẻ của " + studentId + "."));
+            }
+        } else if (issuing) {
+            virtualCard.loadBlankForIssuance(studentId, infoPlain, pin.isEmpty() ? "123456" : pin, !prepareNewCard);
+            virtualCardInserted = true;
+        } else {
+            virtualCard.ephemeralIssuance = false;
+            virtualCard.loadSnapshot(studentId, infoPlain, pin);
+            virtualCard.applyLockState(DatabaseManager.isCardLocked(studentId)
+                    || "EXPIRED".equalsIgnoreCase(DatabaseManager.getCardStatus(studentId)));
+            syncActiveCardInfoToDatabase();
+            virtualCardInserted = true;
+        }
+        tapEventId = System.currentTimeMillis();
+        return Map.entry(200, String.format("{\"activated\":true,%s\"studentId\":\"%s\",\"tapEventId\":%d}",
+                issuing ? "\"ephemeral\":true," : "", escapeJson(studentId), tapEventId));
+    }
+
+    private static Map.Entry<Integer, String> mountError(int httpStatus, String code, String message) {
+        return Map.entry(httpStatus, "{\"activated\":false,\"errorCode\":\"" + code
+                + "\",\"message\":\"" + escapeJson(message) + "\"}");
+    }
+
+    /** Runs a .scr file on the card on the reader. Without a PC/SC card, that is the virtual card. */
+    private static synchronized List<String> loadScrScript(String scriptContent) {
+        if (!cardReader.isAttached()) virtualCardInserted = true;
+        List<String> logs = executeScrScript(scriptContent);
+        if (isVirtualCardOnReader()) {
+            virtualCard.useKeyPairOfActiveCard();
+            virtualCard.ephemeralIssuance = false;
+            virtualCard.applyLockState(DatabaseManager.isCardLocked(virtualCard.activeCardId));
+            syncActiveCardInfoToDatabase();
+            virtualCard.reloadAvatarFromDatabase();
+            virtualCard.reloadWalletBalanceFromDatabase();
+            virtualCard.reloadBorrowedBooksFromDatabase();
+            virtualCard.reloadAcademicStatusFromDatabase();
+        }
+        tapEventId = System.currentTimeMillis();
+        return logs;
     }
 
     private static void syncActiveCardInfoToDatabase() {
@@ -2067,9 +2102,7 @@ public class BridgeServer {
             while (true) {
                 try {
                     Thread.sleep(2000);
-                    if (pcscChannel == null) {
-                        tryConnectPcscReader();
-                    }
+                    checkReader();
                 } catch (Exception ignored) {
                 }
             }
@@ -2078,52 +2111,60 @@ public class BridgeServer {
         monitor.start();
     }
 
-    private static synchronized void tryConnectPcscReader() {
-        try {
-            TerminalFactory factory = TerminalFactory.getDefault();
-            List<CardTerminal> terminals = factory.terminals().list();
-            for (CardTerminal terminal : terminals) {
-                if (terminal.isCardPresent()) {
-                    Card card = terminal.connect("*");
-                    CardChannel ch = card.getBasicChannel();
-                    // Select default SmartCampusApplet AID upon attaching to PC/SC reader
-                    try {
-                        ch.transmit(new CommandAPDU(hexToBytes("00A404000AA00000006203010C060100")));
-                    } catch (Exception ignored) {
-                    }
-                    pcscChannel = ch;
-                    activeReaderName = terminal.getName();
-                    return;
-                }
-            }
-        } catch (Exception ignored) {
-        }
+    /** Notices a card that was taken out, and attaches the card that is put in. */
+    private static synchronized void checkReader() {
+        if (cardReader.isAttached() && !cardReader.isCardStillPresent()) dropPcscReader();
+        if (!cardReader.isAttached() && cardReader.attachFirstCard()) onCardAttached();
+    }
+
+    private static void onCardAttached() {
+        virtualCardInserted = false;
+        // Clears a PIN that was verified on the virtual card before the reader was attached.
+        virtualCard.processApdu(hexToBytes(SELECT_CAMPUS_HEX));
+        tapEventId = System.currentTimeMillis();
+    }
+
+    private static void dropPcscReader() {
+        cardReader.detach();
     }
 
     /**
-     * Sends a command to the card on the PC/SC reader, or to the virtual card when there is none.
-     * When the reader fails, only a SELECT moves on to the virtual card. Any other command may already have
-     * run on the chip, so it answers 6F00 instead of running a second time on a different card.
+     * Sends a command to the card on the reader. When the PC/SC card does not answer, only a SELECT is sent
+     * again: any other command may already have run on the chip, so it answers 6F00. It never moves on to the
+     * virtual card.
      */
     private static synchronized byte[] transmitApdu(byte[] cmdBytes) {
-        if (pcscChannel != null) {
-            try {
-                ResponseAPDU resp = pcscChannel.transmit(new CommandAPDU(cmdBytes));
-                return resp.getBytes();
-            } catch (Exception e) {
-                dropPcscReader();
-                boolean isSelect = cmdBytes.length >= 2 && cmdBytes[0] == 0x00 && cmdBytes[1] == (byte) 0xA4;
-                if (!isSelect) return new byte[]{0x6F, 0x00};
-            }
+        if (isVirtualCardOnReader()) return virtualCard.processApdu(cmdBytes);
+        CommandAPDU command;
+        try {
+            command = new CommandAPDU(cmdBytes);
+        } catch (IllegalArgumentException e) {
+            return new byte[]{0x67, 0x00};
         }
-        return virtualCard.processApdu(cmdBytes);
+        try {
+            return cardReader.transmit(command).getBytes();
+        } catch (Exception e) {
+            boolean isSelect = command.getCLA() == 0x00 && command.getINS() == 0xA4;
+            String previousCard = cardReader.campusModulusHex();
+            if (isSelect && cardReader.reattach()) {
+                if (!previousCard.equals(cardReader.campusModulusHex())) tapEventId = System.currentTimeMillis();
+                try {
+                    return cardReader.transmit(command).getBytes();
+                } catch (Exception ignored) {
+                    // Lost again: the card is gone.
+                }
+            }
+            dropPcscReader();
+            return new byte[]{0x6F, 0x00};
+        }
     }
 
-    private static synchronized void dropPcscReader() {
-        pcscChannel = null;
-        activeReaderName = "Virtual-JCIDE-Fallback-Engine";
-        // Clears a PIN that was verified on the virtual card before the reader was attached.
-        virtualCard.processApdu(hexToBytes("00A404000AA00000006203010C060100"));
+    /** Null when no card took the command. 6F00 from a card that was lost means the result is unknown. */
+    private static synchronized byte[] transmitForPhone(byte[] cmdBytes) {
+        if (!isCardOnReader()) return null;
+        byte[] response = transmitApdu(cmdBytes);
+        boolean isSelect = cmdBytes.length >= 2 && cmdBytes[0] == 0x00 && cmdBytes[1] == (byte) 0xA4;
+        return isSelect && !isCardOnReader() ? null : response;
     }
 
     /**
@@ -2150,9 +2191,9 @@ public class BridgeServer {
 
         boolean creditSent = false;
         try {
-            pcscChannel.transmit(new CommandAPDU(hexToBytes("00A404000AA00000006203010C060100")));
+            cardReader.transmit(new CommandAPDU(hexToBytes("00A404000AA00000006203010C060100")));
             DatabaseManager.CardPublicKeyRecord campusKey = readChipPublicKey();
-            ResponseAPDU select = pcscChannel.transmit(new CommandAPDU(hexToBytes("00A404000AA00000006203010C070100")));
+            ResponseAPDU select = cardReader.transmit(new CommandAPDU(hexToBytes("00A404000AA00000006203010C070100")));
             DatabaseManager.CardPublicKeyRecord walletKey = select.getSW() == 0x9000 ? readChipPublicKey() : null;
             if (walletKey == null) {
                 return topUpError(502, "WALLET_NOT_AVAILABLE", "Không đọc được ví trên thẻ.", sid);
@@ -2163,7 +2204,7 @@ public class BridgeServer {
                         + ". Hãy đặt đúng thẻ, hoặc đăng nhập một lần bằng thẻ này để máy chủ ghi nhận.", sid);
             }
 
-            int pinSw = pcscChannel.transmit(new CommandAPDU(0x80, 0x10, 0, 0,
+            int pinSw = cardReader.transmit(new CommandAPDU(0x80, 0x10, 0, 0,
                     walletPin.getBytes(StandardCharsets.UTF_8))).getSW();
             if ((pinSw & 0xFFF0) == 0x63C0) {
                 return topUpError(403, "WALLET_PIN_WRONG",
@@ -2174,7 +2215,7 @@ public class BridgeServer {
                         "Ví trên thẻ đang bị khóa.", sid);
             }
 
-            ResponseAPDU balance = pcscChannel.transmit(new CommandAPDU(hexToBytes("8042000000")));
+            ResponseAPDU balance = cardReader.transmit(new CommandAPDU(hexToBytes("8042000000")));
             if (balance.getSW() != 0x9000 || balance.getData().length < 4) {
                 return topUpError(502, "WALLET_NOT_AVAILABLE", "Không đọc được số dư trên thẻ.", sid);
             }
@@ -2186,7 +2227,7 @@ public class BridgeServer {
             long ts = System.currentTimeMillis() / 1000L;
 
             creditSent = true;
-            ResponseAPDU credit = pcscChannel.transmit(new CommandAPDU(0x80, 0x40, 0, 0,
+            ResponseAPDU credit = cardReader.transmit(new CommandAPDU(0x80, 0x40, 0, 0,
                     ByteBuffer.allocate(8).putInt(amount).putInt((int) ts).array(), 256));
             if (credit.getSW() != 0x9000 && credit.getSW() != 0x6F00) {
                 return topUpError(502, "CHIP_REFUSED",
@@ -2219,7 +2260,7 @@ public class BridgeServer {
                             + "Hãy kiểm tra số dư trên thẻ trước khi nạp lại.", sid)
                     : topUpError(502, "READER_LOST", "Mất kết nối với thẻ trên đầu đọc, chưa nạp tiền.", sid);
         } finally {
-            if (pcscChannel != null) {
+            if (cardReader.isAttached()) {
                 // Ends the wallet PIN session and goes back to the applet that is selected by default.
                 transmitApdu(hexToBytes("00A404000AA00000006203010C060100"));
             }
@@ -2235,22 +2276,24 @@ public class BridgeServer {
         String inputError = readerInputError(action, pin, newPin, puk, profile);
         if (inputError != null) return readerCardJson(false, inputError, 0, null, "", null, false);
 
-        boolean physical = pcscChannel != null;
+        if (!isCardOnReader()) {
+            return readerCardJson(false, "Chưa có thẻ trên đầu đọc.", 0, null, "", null, false);
+        }
+        boolean physical = cardReader.isAttached();
         byte[] select = transmitAndTraceInspect(hexToBytes(SELECT_CAMPUS_HEX));
-        if (physical && pcscChannel == null) {
+        if (physical && !cardReader.isAttached()) {
             return readerCardJson(false, "Mất kết nối với thẻ trên đầu đọc.", 0, null, "", null, false);
         }
         if (extractSw(select) != 0x9000 || select.length < 4) {
             return readerCardJson(false, "Không chọn được SmartCampusApplet trên thẻ.", extractSw(select), null, "", null, false);
         }
         boolean hasProfile = select[1] != 0;
-        String virtualId = !physical && virtualCard.activeCardId != null ? virtualCard.activeCardId.trim() : "";
 
         int sw = 0x9000;
         boolean ok = false;
         boolean dbUpdated = false;
         String message = "";
-        String sid = virtualId;
+        String sid = readerStudentId();
         String[] shown = null;
         work:
         try {
@@ -2374,9 +2417,9 @@ public class BridgeServer {
             message = "Mất kết nối với thẻ. Hãy đọc lại thẻ để kiểm tra kết quả.";
         }
         byte[] end = null;
-        if (!physical || pcscChannel != null) {
+        if (!physical || cardReader.isAttached()) {
             end = transmitAndTraceInspect(hexToBytes(SELECT_CAMPUS_HEX));
-            if ((physical && pcscChannel == null) || extractSw(end) != 0x9000 || end.length < 4) end = null;
+            if ((physical && !cardReader.isAttached()) || extractSw(end) != 0x9000 || end.length < 4) end = null;
         }
         return readerCardJson(ok, message, sw, end, sid, shown, dbUpdated);
     }
@@ -2431,7 +2474,7 @@ public class BridgeServer {
     /** Stores the profile and ciphertext of the chip on PC/SC. Empty fields keep the value in the DB. */
     private static boolean syncChipProfileToDb(String sid, String[] profile) {
         byte[] raw = cardCommand(0x21, 0x01, new byte[0]);
-        if (pcscChannel == null) return false;
+        if (!cardReader.isAttached()) return false;
         String cipherHex = extractSw(raw) == 0x9000 ? bytesToHex(Arrays.copyOf(raw, raw.length - 2)) : "";
         return DatabaseManager.syncMountedCard(sid, profile[1], profile[2], profile[3], profile[4],
                 false, 0, 0, cipherHex);
@@ -2449,7 +2492,7 @@ public class BridgeServer {
         StringBuilder json = new StringBuilder("{\"success\":").append(ok)
                 .append(",\"message\":\"").append(escapeJson(message))
                 .append("\",\"swHex\":\"").append(sw == 0 ? "" : String.format("%04X", sw))
-                .append("\",\"reader\":\"").append(escapeJson(activeReaderName))
+                .append("\",\"reader\":\"").append(escapeJson(readerName()))
                 .append("\",\"studentId\":\"").append(escapeJson(sid))
                 .append("\",\"triesLeft\":").append(select != null ? select[0] & 0xFF : -1)
                 .append(",\"hasProfile\":").append(select != null && select[1] != 0)
@@ -2475,8 +2518,8 @@ public class BridgeServer {
 
     /** Public key of the applet selected on the PC/SC card, or null when it does not give one. */
     private static DatabaseManager.CardPublicKeyRecord readChipPublicKey() throws CardException {
-        ResponseAPDU mod = pcscChannel.transmit(new CommandAPDU(hexToBytes("8013010000")));
-        ResponseAPDU exp = pcscChannel.transmit(new CommandAPDU(hexToBytes("8013020000")));
+        ResponseAPDU mod = cardReader.transmit(new CommandAPDU(hexToBytes("8013010000")));
+        ResponseAPDU exp = cardReader.transmit(new CommandAPDU(hexToBytes("8013020000")));
         if (mod.getSW() != 0x9000 || exp.getSW() != 0x9000) return null;
         return new DatabaseManager.CardPublicKeyRecord(bytesToHex(mod.getData()), bytesToHex(exp.getData()));
     }
@@ -3220,9 +3263,9 @@ public class BridgeServer {
                 + "}"
                 + "function openFullscreenProjector(){if(activeSession)document.getElementById('fsProjectorModal').style.display='flex';}"
                 + "function closeFullscreenProjector(){document.getElementById('fsProjectorModal').style.display='none';}"
-                + "function updateTopPill(studentId, fullName, locked){"
+                + "function updateTopPill(studentId, fullName, locked, cardPresent){"
                 + "  const pill=document.getElementById('topActiveCardBadge');"
-                + "  if(!studentId){pill.className='top-pill none';pill.textContent='Chưa có thẻ trên đầu đọc';return;}"
+                + "  if(!studentId){pill.className='top-pill none';pill.textContent=cardPresent?'Thẻ trên đầu đọc chưa được cấp':'Chưa có thẻ trên đầu đọc';return;}"
                 + "  pill.className='top-pill'+(locked?' locked':'');"
                 + "  pill.textContent='Trên đầu đọc: '+studentId+(fullName?(' • '+fullName):'')+(locked?' (đã khóa)':'');"
                 + "}"
@@ -3262,7 +3305,7 @@ public class BridgeServer {
                 + "  document.getElementById('tabBadgeDb').textContent=d.totalCards;"
                 + "  refreshDbExplorer(false);"
                 + "  const activeCard=cachedCards.find(c=>c.studentId===d.activeStudentId);"
-                + "  updateTopPill(d.activeStudentId, activeCard?activeCard.fullName:'', activeCard?!!activeCard.cardLocked:false);"
+                + "  updateTopPill(d.activeStudentId, activeCard?activeCard.fullName:'', activeCard?!!activeCard.cardLocked:false, d.cardPresent);"
                 + "  const qSel=document.getElementById('kioskCardQuickSelect');"
                 + "  if(qSel&&document.activeElement!==qSel){"
                 + "    qSel.innerHTML='';"
@@ -3296,7 +3339,7 @@ public class BridgeServer {
                 + "  });"
                 + "}"
                 + "async function activateCard(id,info,pin){"
-                + "  document.getElementById('logBox').textContent='Đang kích hoạt nạp thẻ '+id+' vào đầu đọc ảo/điện thoại...';"
+                + "  document.getElementById('logBox').textContent='Đang kích hoạt nạp thẻ '+id+' vào đầu đọc...';"
                 + "  const r=await authFetch('/api/activate-card',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({studentId:id,studentInfo:info,pin:pin})});"
                 + "  if(!r.ok){const d=await r.json();document.getElementById('logBox').textContent='✗ '+(d.message||'Không có quyền nạp thẻ');return;}"
                 + "  const d=await r.json();"
@@ -3316,7 +3359,7 @@ public class BridgeServer {
                 + "    const myCount=books.filter(b=>b.borrowed&&b.studentId===activeId).length;"
                 + "    document.getElementById('tabBadgeKiosk').textContent=`${myCount}/5`;"
                 + "    const lockBadge=d.cardLocked?'<span class=\"pill-warn\">Thẻ đang khóa</span>':'<span class=\"pill-ok\">Sẵn sàng</span>';"
-                + "    document.getElementById('kioskCardStatus').innerHTML=`Đang mượn <b>${myCount}/5 cuốn</b> &nbsp;${activeId?lockBadge:'<span class=\"pill-wait\">Chưa có thẻ</span>'}`;"
+                + "    document.getElementById('kioskCardStatus').innerHTML=`Đang mượn <b>${myCount}/5 cuốn</b> &nbsp;${activeId?lockBadge:'<span class=\"pill-wait\">'+(d.cardPresent?'Thẻ chưa được cấp':'Chưa có thẻ')+'</span>'}`;"
                 + "    document.getElementById('kioskReaderMeta').textContent=`Đầu đọc: ${d.reader||'-'}`;"
                 + "    const tb=document.getElementById('kioskBooksBody'); tb.innerHTML='';"
                 + "    books.forEach(b=>{"
@@ -4036,7 +4079,7 @@ public class BridgeServer {
                 seq,
                 System.currentTimeMillis(),
                 source != null ? source : "BRIDGE",
-                activeReaderName,
+                readerName(),
                 meta[0],
                 meta[1],
                 bytesToHexSpaced(cmdBytes),
@@ -4080,8 +4123,8 @@ public class BridgeServer {
         }
         entries.append("]");
         return "{"
-                + "\"reader\":\"" + escapeJson(activeReaderName) + "\","
-                + "\"activeStudentId\":\"" + escapeJson(virtualCard.activeCardId) + "\","
+                + "\"reader\":\"" + escapeJson(readerName()) + "\","
+                + "\"activeStudentId\":\"" + escapeJson(readerStudentId()) + "\","
                 + "\"lastSeq\":" + maxSeq + ","
                 + "\"total\":" + apduTraceLog.size() + ","
                 + "\"entries\":" + entries
@@ -4114,7 +4157,7 @@ public class BridgeServer {
             return String.format(
                     "{\"ok\":%s,\"action\":\"AES_RAW\",\"sw\":\"%04X\",\"cipherHex\":\"%s\",\"cipherLen\":%d,\"reader\":\"%s\",\"activeStudentId\":\"%s\"}",
                     sw == 0x9000, sw, bytesToHex(data), data.length,
-                    escapeJson(activeReaderName), escapeJson(virtualCard.activeCardId));
+                    escapeJson(readerName()), escapeJson(readerStudentId()));
         }
         if ("RSA_CAMPUS".equals(action) || "RSA_WALLET".equals(action)) {
             boolean isWallet = "RSA_WALLET".equals(action);
@@ -4138,7 +4181,7 @@ public class BridgeServer {
                     "{\"ok\":%s,\"action\":\"%s\",\"sw\":\"%04X\",\"modulusHex\":\"%s\",\"modulusLen\":%d,\"exponentHex\":\"%s\",\"reader\":\"%s\",\"activeStudentId\":\"%s\"}",
                     ok, action, ok ? 0x9000 : (modSw != 0x9000 ? modSw : expSw),
                     bytesToHex(modData), modData.length, bytesToHex(expData),
-                    escapeJson(activeReaderName), escapeJson(virtualCard.activeCardId));
+                    escapeJson(readerName()), escapeJson(readerStudentId()));
         }
         return "{\"ok\":false,\"error\":\"UNKNOWN_ACTION\",\"message\":\"Hành động inspect không hợp lệ.\"}";
     }
@@ -4158,7 +4201,7 @@ public class BridgeServer {
                 + "\"bookCode\":" + book.bookCode + ","
                 + "\"bookTitle\":\"" + escapeJson(book.bookTitle) + "\","
                 + "\"studentId\":\"" + escapeJson(studentId) + "\","
-                + "\"reader\":\"" + escapeJson(activeReaderName) + "\","
+                + "\"reader\":\"" + escapeJson(readerName()) + "\","
                 + "\"swHex\":\"" + escapeJson(swHex) + "\","
                 + "\"rsaVerified\":false,"
                 + "\"apduTrace\":" + traceJson + ","
@@ -4195,7 +4238,7 @@ public class BridgeServer {
         String sid = virtualCard.activeCardId;
         if (sid == null || sid.trim().isEmpty()) return;
         try {
-            if (!forceOverwrite && pcscChannel != null) {
+            if (!forceOverwrite && cardReader.isAttached()) {
                 return;
             }
             if (!forceOverwrite) {
@@ -4222,7 +4265,7 @@ public class BridgeServer {
         String sid = virtualCard.activeCardId;
         if (sid == null || sid.trim().isEmpty()) return;
         try {
-            if (!forceOverwrite && pcscChannel != null) {
+            if (!forceOverwrite && cardReader.isAttached()) {
                 return;
             }
             if (!forceOverwrite) {
@@ -4268,7 +4311,7 @@ public class BridgeServer {
      * Looks up by student ID on purpose: INS 0x20 can rename the mounted card without changing its key.
      */
     private static DatabaseManager.CardPublicKeyRecord getVirtualCardPublicKey(String studentId) {
-        if (pcscChannel != null || studentId == null) return null;
+        if (cardReader.isAttached() || studentId == null) return null;
         KeyPair pair = virtualCard.perCardRsaKeyPairs.get(studentId.trim().toUpperCase(Locale.ROOT));
         if (pair == null) return null;
         RSAPublicKey pub = (RSAPublicKey) pair.getPublic();
@@ -4281,7 +4324,7 @@ public class BridgeServer {
      * reader is attached or that card was never mounted.
      */
     private static DatabaseManager.CardPublicKeyRecord getVirtualWalletPublicKey(String studentId) {
-        if (pcscChannel != null || studentId == null) return null;
+        if (cardReader.isAttached() || studentId == null) return null;
         KeyPair pair = virtualCard.perCardWalletRsaKeyPairs.get(studentId.trim().toUpperCase(Locale.ROOT));
         if (pair == null) return null;
         RSAPublicKey pub = (RSAPublicKey) pair.getPublic();
@@ -4315,12 +4358,12 @@ public class BridgeServer {
         } catch (Exception ignored) {
             return false;
         }
-        if (pcscChannel != null) {
+        if (cardReader.isAttached()) {
             synchronized (BridgeServer.class) {
                 try {
-                    pcscChannel.transmit(new CommandAPDU(hexToBytes("00A404000AA00000006203010C060100")));
-                    ResponseAPDU modResp = pcscChannel.transmit(new CommandAPDU(new byte[]{(byte) 0x80, 0x13, 0x01, 0x00, 0x00}));
-                    ResponseAPDU expResp = pcscChannel.transmit(new CommandAPDU(new byte[]{(byte) 0x80, 0x13, 0x02, 0x00, 0x00}));
+                    cardReader.transmit(new CommandAPDU(hexToBytes("00A404000AA00000006203010C060100")));
+                    ResponseAPDU modResp = cardReader.transmit(new CommandAPDU(new byte[]{(byte) 0x80, 0x13, 0x01, 0x00, 0x00}));
+                    ResponseAPDU expResp = cardReader.transmit(new CommandAPDU(new byte[]{(byte) 0x80, 0x13, 0x02, 0x00, 0x00}));
                     if (modResp.getSW() == 0x9000 && expResp.getSW() == 0x9000) {
                         String modHex = bytesToHex(modResp.getData());
                         String expHex = bytesToHex(expResp.getData());

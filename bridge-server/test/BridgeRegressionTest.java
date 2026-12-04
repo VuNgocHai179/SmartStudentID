@@ -12,9 +12,11 @@ import java.sql.Connection;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.util.Arrays;
+import javax.smartcardio.ATR;
 import javax.smartcardio.Card;
 import javax.smartcardio.CardChannel;
 import javax.smartcardio.CardException;
+import javax.smartcardio.CardTerminal;
 import javax.smartcardio.CommandAPDU;
 import javax.smartcardio.ResponseAPDU;
 
@@ -378,7 +380,7 @@ public class BridgeRegressionTest {
             assertHas(reader("WRITE", "123456", "", "", SID, "Lost Name", "01/01/2003", "CT7C", "CNTT"),
                     "\"success\":false");
             assertEquals("Test Student|01/01/2003|CT7C|CNTT", profileRow());
-            field("pcscChannel").set(null, r);
+            insert(r);
             r.failAtIns = 0xA4;
             assertHas(reader("READ", "123456", "", ""), "\"success\":false", "\"triesLeft\":-1");
         });
@@ -388,6 +390,88 @@ public class BridgeRegressionTest {
             assertTrue("revoked", DatabaseManager.revokeCard(SID, "lost", "admin", "CARD_ADMIN"));
             assertHas(reader("CHANGE_PIN", "123456", "246810", ""), "\"success\":false", "thu hồi");
             assertHas(reader("READ", "123456", "", ""), "\"success\":true");
+        });
+        check("the server names the student whose chip is on the reader, not the virtual card", () -> {
+            FakeReader r = insertChip(0);
+            mount("CT070318", "CT070318|A|15/08/2003|CT7C|CNTT");
+            assertEquals(SID, (String) call("readerStudentId"));
+            assertEquals(INFO, (String) call("readerStudentInfo"));
+            // A new key belongs to nobody until it is registered.
+            assertSw("9000", phone(SELECT_CAMPUS));
+            assertSw("9000", phone("8010000006313233343536"));
+            assertSw("9000", phone("8013000000"));
+            assertEquals("", (String) call("readerStudentId"));
+            assertEquals("", (String) call("readerStudentInfo"));
+            String key = phone("8013010000");
+            DatabaseManager.updateCardPublicKey(SID, key.substring(0, key.length() - 4), "010001");
+            assertEquals(SID, (String) call("readerStudentId"));
+        });
+        check("a key registered for two students names neither of them", () -> {
+            insertChip(0);
+            exec("DELETE FROM cards WHERE student_id = 'TEST02'");
+            DatabaseManager.upsertCardAtomic("TEST02", "B", "01/01/2003", "CT7C", "CNTT", "123456", false, 77, 3, true,
+                    "", "", "", true);
+            DatabaseManager.updateCardPublicKey("TEST02", DatabaseManager.getCardPublicKey(SID).modulusHex, "010001");
+            assertEquals("", (String) call("readerStudentId"));
+            exec("DELETE FROM cards WHERE student_id = 'TEST02'");
+            assertEquals(SID, (String) call("readerStudentId"));
+        });
+        check("after the chip is taken out the reader is empty until staff mount a card", () -> {
+            FakeReader r = insertChip(0);
+            mount(SID, INFO);
+            r.failAtIns = 0xA4;
+            assertEquals("NO_CARD", phone(SELECT_CAMPUS));
+            assertEquals("", (String) call("readerStudentId"));
+            assertEquals("NO_CARD", phone("8010000006303030303030"));
+            assertEquals("3", String.valueOf(card.pinTriesRemaining));
+            assertHas(reader("READ", "123456", "", ""), "\"success\":false", "Chưa có thẻ");
+            assertHas(activate(SID, "mount"), "200|", "\"activated\":true");
+            assertEquals(SID, (String) call("readerStudentId"));
+            assertSw("9000", phone(SELECT_CAMPUS));
+        });
+        check("a reset chip answers the next SELECT, but a lost command is not sent twice", () -> {
+            FakeReader r = insertChip(0);
+            FakeTerminal terminal = new FakeTerminal(r);
+            assertTrue("attached", pcsc().attach(terminal));
+            r.failAtIns = 0xA4;
+            assertSw("9000", phone(SELECT_CAMPUS));
+            assertEquals(SID, (String) call("readerStudentId"));
+            r.failAtIns = 0x10;
+            assertEquals("6F00", phone("8010000006303030303030"));
+            assertEquals("3", String.valueOf(r.chip.pinTriesRemaining));
+            assertTrue("attached again", pcsc().attach(terminal));
+            assertTrue("card in reader", pcsc().isCardStillPresent());
+            terminal.present = false;
+            assertTrue("card taken out", !pcsc().isCardStillPresent());
+        });
+        check("a malformed command does not disconnect the chip", () -> {
+            insertChip(0);
+            assertEquals("6700", phone("8010"));
+            assertEquals(SID, (String) call("readerStudentId"));
+        });
+        check("mounting, issuing and reissuing need the right chip and leave the virtual card alone", () -> {
+            FakeReader r = insertChip(0);
+            card.loadSnapshot("CT070318", "CT070318|A|15/08/2003|CT7C|CNTT", "");
+            assertHas(activate(SID, "mount"), "200|");
+            assertHas(activate(SID, "reissue"), "200|");
+            assertHas(activate("CT070318", "mount"), "409|", "CARD_MISMATCH", SID);
+            assertHas(activate("NEW001", "new"), "409|", "CARD_MISMATCH", "thẻ trắng");
+            storeForeignKey(SID);
+            assertHas(activate(SID, "mount"), "409|", "CARD_MISMATCH");
+            assertHas(activate(SID, "reissue"), "200|");
+            assertHas(activate("NEW001", "new"), "200|");
+            assertHas(activate(SID, "new"), "409|", "CARD_ALREADY_EXISTS");
+            assertEquals("CT070318", card.activeCardId);
+            assertTrue("no blank virtual card", !card.ephemeralIssuance);
+        });
+        check("a script run on the chip does not change the virtual card", () -> {
+            FakeReader r = insertChip(0);
+            card.loadBlankForIssuance("NEW001", "NEW001|A|15/08/2003|CT7C|CNTT", "123456", false);
+            Method m = BridgeServer.class.getDeclaredMethod("loadScrScript", String.class);
+            m.setAccessible(true);
+            assertHas(String.valueOf(m.invoke(null, "00 A4 04 00 0A A0 00 00 00 62 03 01 0C 06 01 00;")), "SW=9000");
+            assertTrue("still being issued", card.ephemeralIssuance);
+            assertTrue("no DB row", DatabaseManager.getCardStatus("NEW001") == null);
         });
         check("PC web console has the PIN and profile screen", () -> {
             Method m = BridgeServer.class.getDeclaredMethod("buildPcLoaderHtml");
@@ -417,7 +501,7 @@ public class BridgeRegressionTest {
             String registeredWallet = ((RSAPublicKey) newKey().getPublic()).getModulus().toString(16).toUpperCase();
             DatabaseManager.updateWalletPublicKey(SID, registeredWallet, "010001");
             FakeReader reader = new FakeReader();
-            field("pcscChannel").set(null, reader);
+            insert(reader);
 
             byte[] bookPayload = bytes("010267210010");
             byte[] attSig = sign(reader.chip.rsaKeyPair);
@@ -688,7 +772,8 @@ public class BridgeRegressionTest {
     }
 
     private static void check(String name, Check body) throws Exception {
-        field("pcscChannel").set(null, null);
+        pcsc().detach();
+        field("virtualCardInserted").set(null, true);
         try {
             body.run();
             passed++;
@@ -818,8 +903,42 @@ public class BridgeRegressionTest {
         reader.chip.walletBalance = chipBalance;
         DatabaseManager.updateCardPublicKey(SID,
                 ((RSAPublicKey) reader.chip.rsaKeyPair.getPublic()).getModulus().toString(16), "010001");
-        field("pcscChannel").set(null, reader);
+        insert(reader);
         return reader;
+    }
+
+    /** Same steps as the reader monitor when a card is put in. */
+    private static void insert(FakeReader reader) throws Exception {
+        pcsc().attach(reader, "Test reader");
+        call("onCardAttached");
+    }
+
+    private static CardReader pcsc() throws Exception {
+        return (CardReader) field("cardReader").get(null);
+    }
+
+    private static Object call(String name) throws Exception {
+        Method m = BridgeServer.class.getDeclaredMethod(name);
+        m.setAccessible(true);
+        return m.invoke(null);
+    }
+
+    /** Answer to a command sent by the phone, or "NO_CARD". */
+    private static String phone(String hexCommand) throws Exception {
+        Method m = BridgeServer.class.getDeclaredMethod("transmitForPhone", byte[].class);
+        m.setAccessible(true);
+        byte[] response = (byte[]) m.invoke(null, (Object) bytes(hexCommand));
+        return response == null ? "NO_CARD" : hex(response);
+    }
+
+    /** POST /api/activate-card. mode is "mount", "new" or "reissue". */
+    private static String activate(String sid, String mode) throws Exception {
+        Method m = BridgeServer.class.getDeclaredMethod("mountCard", String.class, String.class, String.class,
+                boolean.class, boolean.class);
+        m.setAccessible(true);
+        java.util.Map.Entry<?, ?> r = (java.util.Map.Entry<?, ?>) m.invoke(null, sid, sid + "|Test Student|01/01/2003|CT7C|CNTT",
+                "", "new".equals(mode), "reissue".equals(mode));
+        return r.getKey() + "|" + r.getValue();
     }
 
     private static String topUp(int amount, String walletPin) throws Exception {
@@ -859,6 +978,79 @@ public class BridgeRegressionTest {
 
         @Override
         public void close() {
+        }
+    }
+
+    /** A reader whose card can be taken out. Every connection reaches the same chip. */
+    private static class FakeTerminal extends CardTerminal {
+        final FakeReader channel;
+        boolean present = true;
+
+        FakeTerminal(FakeReader channel) {
+            this.channel = channel;
+        }
+
+        @Override
+        public String getName() {
+            return "Test reader";
+        }
+
+        @Override
+        public Card connect(String protocol) {
+            channel.failAtIns = -1;
+            return new Card() {
+                @Override
+                public ATR getATR() {
+                    return null;
+                }
+
+                @Override
+                public String getProtocol() {
+                    return "T=1";
+                }
+
+                @Override
+                public CardChannel getBasicChannel() {
+                    return channel;
+                }
+
+                @Override
+                public CardChannel openLogicalChannel() {
+                    return null;
+                }
+
+                @Override
+                public void beginExclusive() {
+                }
+
+                @Override
+                public void endExclusive() {
+                }
+
+                @Override
+                public byte[] transmitControlCommand(int controlCode, byte[] command) {
+                    return null;
+                }
+
+                @Override
+                public void disconnect(boolean reset) {
+                }
+            };
+        }
+
+        @Override
+        public boolean isCardPresent() {
+            return present;
+        }
+
+        @Override
+        public boolean waitForCardPresent(long timeout) {
+            return present;
+        }
+
+        @Override
+        public boolean waitForCardAbsent(long timeout) {
+            return !present;
         }
     }
 
