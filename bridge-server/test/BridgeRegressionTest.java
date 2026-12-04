@@ -47,6 +47,58 @@ public class BridgeRegressionTest {
         field("dbInitialized").set(null, true);
         card = (BridgeServer.VirtualSmartCardEmulator) field("virtualCard").get(null);
 
+        check("the card mounted at first start accepts the default PINs and holds its profile", () -> {
+            assertSw("9000", apdu(SELECT_CAMPUS));
+            assertSw("9000", apdu("8010000006313233343536"));
+            String profile = apdu("8021000000");
+            assertSw("9000", profile);
+            assertEquals("CT070318|Vũ Ngọc Hải|15/08/2003|CT7C|Công nghệ thông tin", text(profile));
+            assertSw("9000", apdu(SELECT_WALLET));
+            assertSw("9000", apdu("8010000006313233343536"));
+        });
+        check("a restart keeps the edited profile, the used PIN try and the used PUK try", () -> {
+            String edited = "CT070318|Vũ Ngọc Hải|15/08/2003|CT7D|Công nghệ thông tin";
+            byte[] info = edited.getBytes(StandardCharsets.UTF_8);
+            assertSw("9000", apdu(SELECT_CAMPUS));
+            assertSw("9000", apdu("8010000006313233343536"));
+            assertSw("9000", apdu(String.format("80200000%02X", info.length) + hex(info)));
+            BridgeServer.VirtualSmartCardEmulator restarted = new BridgeServer.VirtualSmartCardEmulator(true);
+            assertSw("9000", hex(restarted.processApdu(bytes(SELECT_CAMPUS))));
+            assertSw("9000", hex(restarted.processApdu(bytes("8010000006313233343536"))));
+            assertEquals(edited, text(hex(restarted.processApdu(bytes("8021000000")))));
+
+            assertSw("63C4", hex(restarted.processApdu(bytes("80120000083939393939393939"))));
+            assertSw("63C2", hex(restarted.processApdu(bytes("8010000006303030303030"))));
+            restarted = new BridgeServer.VirtualSmartCardEmulator(true);
+            assertSw("63C3", hex(restarted.processApdu(bytes("80120000083939393939393939"))));
+            assertSw("63C1", hex(restarted.processApdu(bytes("8010000006303030303030"))));
+        });
+        check("an EEPROM file with all-zero PIN data falls back to the issued PIN", () -> {
+            newCard("654321", true, false);
+            mount(SID, INFO);
+            File eeprom = new File("bridge-server/data/virtual-eeprom/" + SID + ".eeprom.properties");
+            java.util.Properties props = new java.util.Properties();
+            try (java.io.InputStream in = new java.io.FileInputStream(eeprom)) {
+                props.load(in);
+            }
+            java.util.Base64.Encoder b64 = java.util.Base64.getEncoder();
+            for (String applet : new String[]{"campus", "wallet"}) {
+                props.setProperty(applet + ".pinSalt", b64.encodeToString(new byte[16]));
+                props.setProperty(applet + ".pinHash", b64.encodeToString(new byte[32]));
+            }
+            props.setProperty("campus.aesKey", b64.encodeToString(new byte[16]));
+            try (java.io.OutputStream out = new java.io.FileOutputStream(eeprom)) {
+                props.store(out, null);
+            }
+            BridgeServer.VirtualSmartCardEmulator restarted = new BridgeServer.VirtualSmartCardEmulator(true);
+            restarted.loadSnapshot(SID, INFO, "");
+            assertSw("9000", hex(restarted.processApdu(bytes(SELECT_CAMPUS))));
+            assertSw("63C2", hex(restarted.processApdu(bytes("8010000006303030303030"))));
+            assertSw("9000", hex(restarted.processApdu(bytes("8010000006363534333231"))));
+            assertEquals(INFO, text(hex(restarted.processApdu(bytes("8021000000")))));
+            assertSw("9000", hex(restarted.processApdu(bytes(SELECT_WALLET))));
+            assertSw("9000", hex(restarted.processApdu(bytes("8010000006363534333231"))));
+        });
         check("virtual card login works when the DB holds a key from an earlier run", () -> {
             newCard("123456", true, false);
             storeForeignKey(SID);
@@ -615,6 +667,11 @@ public class BridgeRegressionTest {
             out[i] = (byte) Integer.parseInt(hexText.substring(2 * i, 2 * i + 2), 16);
         }
         return out;
+    }
+
+    /** Response data without its status word, as UTF-8. */
+    private static String text(String response) {
+        return new String(bytes(response.substring(0, response.length() - 4)), StandardCharsets.UTF_8);
     }
 
     private static String zeros(int count) {
