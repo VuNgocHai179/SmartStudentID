@@ -1,0 +1,1585 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Tài liệu kỹ thuật Lần 1: Luồng hoạt động, Logic, Bảo mật và Kiểm thử (Smart Student ID)</title>
+    <style>
+        :root {
+            --bg-main: #f8fafc;
+            --bg-card: #ffffff;
+            --bg-subtle: #f1f5f9;
+            --text-primary: #0f172a;
+            --text-secondary: #334155;
+            --text-muted: #64748b;
+            --border: #cbd5e1;
+            --border-light: #e2e8f0;
+            --blue: #0284c7;
+            --blue-bg: #e0f2fe;
+            --indigo: #4f46e5;
+            --indigo-bg: #eef2ff;
+            --emerald: #059669;
+            --emerald-bg: #d1fae5;
+            --amber: #d97706;
+            --amber-bg: #fef3c7;
+            --rose: #e11d48;
+            --rose-bg: #ffe4e6;
+            --radius: 14px;
+            --shadow: 0 4px 18px -2px rgba(15, 23, 42, 0.06);
+        }
+
+        * {
+            box-sizing: border-box;
+            margin: 0;
+            padding: 0;
+        }
+
+        body {
+            font-family: 'Segoe UI', system-ui, -apple-system, sans-serif;
+            background: var(--bg-main);
+            color: var(--text-primary);
+            line-height: 1.65;
+            padding-bottom: 64px;
+        }
+
+        .container {
+            max-width: 1280px;
+            margin: 0 auto;
+            padding: 0 24px;
+        }
+
+        .hero {
+            background: linear-gradient(135deg, #eff6ff 0%, #f8fafc 55%, #ecfdf5 100%);
+            border-bottom: 1px solid var(--border);
+            padding: 34px 0 28px;
+        }
+
+        .hero-row {
+            display: flex;
+            justify-content: space-between;
+            align-items: flex-start;
+            gap: 20px;
+            flex-wrap: wrap;
+        }
+
+        .badge-row {
+            display: flex;
+            gap: 8px;
+            flex-wrap: wrap;
+            margin-bottom: 12px;
+        }
+
+        .badge {
+            display: inline-flex;
+            align-items: center;
+            padding: 4px 12px;
+            border-radius: 999px;
+            font-size: 0.78rem;
+            font-weight: 700;
+            border: 1px solid transparent;
+        }
+
+        .badge-blue { background: var(--blue-bg); color: #0369a1; border-color: #bae6fd; }
+        .badge-emerald { background: var(--emerald-bg); color: #047857; border-color: #a7f3d0; }
+        .badge-indigo { background: var(--indigo-bg); color: #4338ca; border-color: #c7d2fe; }
+        .badge-amber { background: var(--amber-bg); color: #b45309; border-color: #fde68a; }
+
+        .hero h1 {
+            font-size: 1.9rem;
+            font-weight: 800;
+            color: var(--text-primary);
+            line-height: 1.25;
+            margin-bottom: 8px;
+        }
+
+        .hero p {
+            max-width: 860px;
+            color: var(--text-secondary);
+            font-size: 0.98rem;
+        }
+
+        .btn-print {
+            background: #0f172a;
+            color: #ffffff;
+            border: none;
+            border-radius: 10px;
+            padding: 10px 18px;
+            font-size: 0.88rem;
+            font-weight: 700;
+            cursor: pointer;
+            font-family: inherit;
+        }
+
+        .btn-print:hover {
+            background: #1e293b;
+        }
+
+        .sticky-nav {
+            position: sticky;
+            top: 0;
+            z-index: 40;
+            background: rgba(255, 255, 255, 0.96);
+            backdrop-filter: blur(8px);
+            border-bottom: 1px solid var(--border-light);
+        }
+
+        .nav-inner {
+            display: flex;
+            gap: 8px;
+            overflow-x: auto;
+            padding: 10px 24px;
+            max-width: 1280px;
+            margin: 0 auto;
+        }
+
+        .nav-link {
+            text-decoration: none;
+            color: var(--text-secondary);
+            font-size: 0.84rem;
+            font-weight: 700;
+            padding: 7px 14px;
+            border-radius: 9px;
+            white-space: nowrap;
+            border: 1px solid transparent;
+            transition: background 0.15s, color 0.15s;
+        }
+
+        .nav-link:hover,
+        .nav-link.active {
+            background: var(--blue-bg);
+            color: #0369a1;
+            border-color: #bae6fd;
+        }
+
+        .section {
+            margin-top: 28px;
+            scroll-margin-top: 66px;
+        }
+
+        .card {
+            background: var(--bg-card);
+            border: 1px solid var(--border-light);
+            border-radius: var(--radius);
+            box-shadow: var(--shadow);
+            padding: 24px;
+            margin-bottom: 20px;
+        }
+
+        .section-head {
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            gap: 12px;
+            flex-wrap: wrap;
+            margin-bottom: 16px;
+            padding-bottom: 12px;
+            border-bottom: 2px solid var(--bg-subtle);
+        }
+
+        .section-head h2 {
+            font-size: 1.3rem;
+            font-weight: 800;
+            color: var(--text-primary);
+        }
+
+        .sub-title {
+            font-size: 1.04rem;
+            font-weight: 700;
+            color: var(--text-primary);
+            margin: 20px 0 10px;
+            padding-left: 10px;
+            border-left: 4px solid var(--blue);
+        }
+
+        p {
+            color: var(--text-secondary);
+            font-size: 0.94rem;
+        }
+
+        p + p {
+            margin-top: 10px;
+        }
+
+        .grid-2 {
+            display: grid;
+            grid-template-columns: repeat(2, minmax(0, 1fr));
+            gap: 18px;
+            margin-top: 12px;
+        }
+
+        @media (max-width: 900px) {
+            .grid-2 {
+                grid-template-columns: 1fr;
+            }
+        }
+
+        .panel-box {
+            background: var(--bg-subtle);
+            border: 1px solid var(--border-light);
+            border-radius: 12px;
+            padding: 16px;
+        }
+
+        .panel-box h4 {
+            font-size: 0.95rem;
+            font-weight: 700;
+            margin-bottom: 8px;
+            color: var(--text-primary);
+        }
+
+        .security-box {
+            background: #f0fdf4;
+            border: 1px solid #bbf7d0;
+            border-radius: 12px;
+            padding: 16px;
+            margin-top: 10px;
+        }
+
+        .security-box h4 {
+            font-size: 0.95rem;
+            font-weight: 700;
+            margin-bottom: 8px;
+            color: #065f46;
+        }
+
+        .notice-box {
+            background: #eff6ff;
+            border: 1px solid #bfdbfe;
+            border-radius: 10px;
+            padding: 12px 16px;
+            margin-top: 12px;
+            font-size: 0.91rem;
+            color: #1e3a8a;
+        }
+
+        .diagram-wrap {
+            background: #ffffff;
+            border: 1px solid var(--border-light);
+            border-radius: 12px;
+            padding: 14px;
+            margin: 14px 0;
+            overflow-x: auto;
+        }
+
+        .diagram-wrap svg {
+            display: block;
+            margin: 0 auto;
+            max-width: 100%;
+            height: auto;
+        }
+
+        .table-wrap {
+            overflow-x: auto;
+            margin-top: 12px;
+            border: 1px solid var(--border-light);
+            border-radius: 10px;
+        }
+
+        table {
+            width: 100%;
+            border-collapse: collapse;
+            font-size: 0.87rem;
+            background: #ffffff;
+        }
+
+        th {
+            background: #f1f5f9;
+            color: var(--text-primary);
+            font-weight: 700;
+            text-align: left;
+            padding: 10px 12px;
+            border-bottom: 1px solid var(--border);
+            white-space: nowrap;
+        }
+
+        td {
+            padding: 10px 12px;
+            border-bottom: 1px solid var(--border-light);
+            vertical-align: top;
+            color: var(--text-secondary);
+        }
+
+        tr:last-child td {
+            border-bottom: none;
+        }
+
+        code {
+            font-family: Consolas, 'Cascadia Mono', monospace;
+            font-size: 0.84em;
+            background: #f1f5f9;
+            color: #0f172a;
+            padding: 2px 6px;
+            border-radius: 5px;
+            border: 1px solid #e2e8f0;
+        }
+
+        .apdu-box {
+            position: relative;
+            background: #0f172a;
+            color: #e2e8f0;
+            border-radius: 10px;
+            padding: 12px 64px 12px 14px;
+            font-family: Consolas, 'Cascadia Mono', monospace;
+            font-size: 0.82rem;
+            line-height: 1.55;
+            overflow-x: auto;
+            margin: 8px 0;
+            white-space: pre-wrap;
+            word-break: break-all;
+        }
+
+        .copy-btn {
+            position: absolute;
+            top: 8px;
+            right: 8px;
+            background: #1e293b;
+            color: #f8fafc;
+            border: 1px solid #475569;
+            border-radius: 6px;
+            padding: 3px 9px;
+            font-size: 0.74rem;
+            font-weight: 600;
+            cursor: pointer;
+            font-family: 'Segoe UI', system-ui, sans-serif;
+        }
+
+        .copy-btn:hover {
+            background: #334155;
+        }
+
+        .pill {
+            display: inline-block;
+            padding: 2px 8px;
+            border-radius: 999px;
+            font-size: 0.74rem;
+            font-weight: 700;
+            white-space: nowrap;
+        }
+
+        .pill-pass { background: var(--emerald-bg); color: #047857; }
+        .pill-sw { background: var(--indigo-bg); color: #3730a3; font-family: Consolas, monospace; }
+        .pill-warn { background: var(--amber-bg); color: #b45309; }
+        .pill-err { background: var(--rose-bg); color: #be123c; font-family: Consolas, monospace; }
+
+        ol.steps {
+            padding-left: 20px;
+            color: var(--text-secondary);
+            font-size: 0.93rem;
+            margin-top: 8px;
+        }
+
+        ol.steps li {
+            margin-bottom: 8px;
+        }
+
+        ul.plain {
+            padding-left: 20px;
+            color: var(--text-secondary);
+            font-size: 0.92rem;
+            margin-top: 6px;
+        }
+
+        ul.plain li {
+            margin-bottom: 6px;
+        }
+
+        .filter-bar {
+            display: flex;
+            gap: 8px;
+            flex-wrap: wrap;
+            margin-bottom: 10px;
+        }
+
+        .filter-btn {
+            border: 1px solid var(--border);
+            background: #ffffff;
+            color: var(--text-secondary);
+            padding: 6px 12px;
+            border-radius: 8px;
+            font-size: 0.82rem;
+            font-weight: 700;
+            cursor: pointer;
+            font-family: inherit;
+        }
+
+        .filter-btn.active {
+            background: #0f172a;
+            color: #ffffff;
+            border-color: #0f172a;
+        }
+
+        @media print {
+            .sticky-nav,
+            .btn-print,
+            .copy-btn,
+            .filter-bar {
+                display: none !important;
+            }
+            body {
+                background: #ffffff;
+                padding-bottom: 0;
+            }
+            .card {
+                box-shadow: none;
+                border-color: #cbd5e1;
+                break-inside: avoid;
+            }
+        }
+    </style>
+</head>
+<body>
+
+<header class="hero">
+    <div class="container">
+        <div class="hero-row">
+            <div>
+                <div class="badge-row">
+                    <span class="badge badge-blue">Mốc Lần 1 (30/11/2026)</span>
+                    <span class="badge badge-indigo">Java Card 2.2.2 / 3.0.5</span>
+                    <span class="badge badge-emerald">36/36 Bridge Tests PASS</span>
+                    <span class="badge badge-amber">15/15 Android Unit Tests PASS</span>
+                </div>
+                <h1>Tài liệu kỹ thuật Lần 1: Luồng hoạt động, Logic, Bảo mật và Kiểm thử</h1>
+                <p>
+                    Tài liệu trình bày chi tiết luồng hoạt động, cách thực hiện, logic xử lý, cơ chế bảo mật và kịch bản kiểm thử cho 4 yêu cầu tối thiểu của mốc Lần 1 (30/11/2026) trong hệ thống Smart Student ID.
+                </p>
+            </div>
+            <button class="btn-print" onclick="window.print()">In / Xuất PDF</button>
+        </div>
+    </div>
+</header>
+
+<nav class="sticky-nav" aria-label="Điều hướng mục lục">
+    <div class="nav-inner">
+        <a class="nav-link active" href="#overview">Tổng quan Lần 1</a>
+        <a class="nav-link" href="#req-1">1. Giao diện PC</a>
+        <a class="nav-link" href="#req-2">2. Ý tưởng &amp; Chức năng</a>
+        <a class="nav-link" href="#req-3">3. Mã PIN &amp; Giới hạn sai</a>
+        <a class="nav-link" href="#req-4">4. Lưu thông tin lên thẻ</a>
+        <a class="nav-link" href="#security-matrix">5. Cơ chế bảo mật</a>
+        <a class="nav-link" href="#demo-suite">6. Script &amp; Demo</a>
+    </div>
+</nav>
+
+<main class="container">
+
+    <!-- TONG QUAN -->
+    <section id="overview" class="section">
+        <div class="card">
+            <div class="section-head">
+                <h2>Đối chiếu 4 yêu cầu tối thiểu Lần 1 (30/11/2026)</h2>
+                <span class="pill pill-pass">Hoàn thành code 100%</span>
+            </div>
+            <p>
+                Hệ thống Smart Student ID chia làm ba lớp giao tiếp qua chuẩn APDU ISO 7816-4 và HTTP/JSON: phần mềm máy tính (<code>BridgeServer</code> kèm Web Console 5 tab tại cổng 8080 và SQLite 10 bảng), ứng dụng Android (hai chế độ Quản trị và Sinh viên), và hai Applet Java Card chạy trên thẻ vật lý hoặc JCIDE Simulator.
+            </p>
+            <div class="table-wrap">
+                <table>
+                    <thead>
+                        <tr>
+                            <th>Yêu cầu tối thiểu Lần 1</th>
+                            <th>Mã nguồn thực thi chính</th>
+                            <th>Cơ chế vận hành và bảo mật</th>
+                            <th>Kết quả kiểm chứng</th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        <tr>
+                            <td>1. Lên được giao diện cho phần mềm trên máy tính</td>
+                            <td><code>BridgeServer.java</code>, <code>DatabaseManager.java</code></td>
+                            <td>Web Console 5 tab phân quyền qua Bearer token 8 giờ, bảng Live APDU Monitor theo dõi gói lệnh từ điện thoại, định tuyến PC/SC và thẻ ảo theo cơ chế fail-closed.</td>
+                            <td><span class="pill pill-pass">PASS (36/36 Bridge tests)</span></td>
+                        </tr>
+                        <tr>
+                            <td>2. Lên được ý tưởng chung cho bài toán, mô tả rõ ràng, chi tiết các chức năng</td>
+                            <td><code>SmartCampusApplet.java</code>, <code>BankWalletApplet.java</code>, tài liệu đặc tả</td>
+                            <td>Tách 2 Applet độc lập qua Java Card Applet Firewall, chuẩn hóa 17 mã lệnh INS (<code>CLA=0x80</code>), phân tách rõ quyền Phòng Đào tạo, Giảng viên, Thủ thư và Sinh viên.</td>
+                            <td><span class="pill pill-pass">PASS (6 phân hệ hoàn chỉnh)</span></td>
+                        </tr>
+                        <tr>
+                            <td>3. Tạo mã PIN, thay đổi, kiểm tra mã PIN, có cơ chế giới hạn số lần nhập sai</td>
+                            <td><code>PinCryptoManager.java</code>, <code>WalletPinCrypto.java</code>, <code>LoginPinActivity.java</code>, <code>PinSessionManager.java</code></td>
+                            <td><code>OwnerPIN(3, 8)</code> giới hạn 3 lần sai (<code>63C2</code>, <code>63C1</code>, <code>6983</code>), đổi PIN 4 đến 8 byte tái mã hóa nguyên tử trong transaction, PUK 8 byte giới hạn 5 lần, Auto-Wipe sau 3 lần sai trên Android.</td>
+                            <td><span class="pill pill-pass">PASS (01, 02, 08 &amp; BridgeTest)</span></td>
+                        </tr>
+                        <tr>
+                            <td>4. Triển khai lưu thông tin lên thẻ</td>
+                            <td><code>StudentProfileStore.java</code>, <code>PinCryptoManager.java</code>, <code>ImageOptimizer.java</code></td>
+                            <td>Hồ sơ 1 đến 240B mã hóa AES-128 CBC (PKCS#7), ảnh WebP 150x150px tối đa 8192B mã hóa AES-128 CTR qua khóa bọc <code>wrappedAvatarKey</code> (16B) gắn với muối <code>pinSalt</code> riêng từng thẻ.</td>
+                            <td><span class="pill pill-pass">PASS (CAP 2.2.2 0 lỗi, BridgeTest)</span></td>
+                        </tr>
+                    </tbody>
+                </table>
+            </div>
+        </div>
+    </section>
+
+    <!-- YEU CAU 1: GIAO DIEN PHAN MEM TREN MAY TINH -->
+    <section id="req-1" class="section">
+        <div class="card">
+            <div class="section-head">
+                <h2>1. Giao diện cho phần mềm trên máy tính (Web Console &amp; BridgeServer)</h2>
+                <span class="badge badge-blue">BridgeServer.java + DatabaseManager.java</span>
+            </div>
+
+            <h3 class="sub-title">1.1 Luồng hoạt động</h3>
+            <p>
+                Phần mềm máy tính vận hành qua script khởi động <code>bridge-server\start-bridge-server.bat</code>. Khi khởi chạy, <code>BridgeServer</code> mở cơ sở dữ liệu SQLite tại <code>bridge-server/data/smartcard.db</code>, bật luồng dò đầu đọc thẻ thông minh PC/SC, nạp sẵn bộ giả lập <code>VirtualSmartCardEmulator</code> làm kênh dự phòng khi gắn thẻ từ file <code>.scr</code>, đồng thời mở máy chủ HTTP trên cổng <code>8080</code> phục vụ Web Console và API cho ứng dụng Android (qua <code>adb reverse tcp:8080 tcp:8080</code> hoặc mạng LAN).
+            </p>
+            <div class="diagram-wrap">
+                <svg viewBox="0 0 980 265" width="960" height="260" role="img" aria-label="Luồng hoạt động giao diện PC Bridge, Android và Java Card">
+                    <defs>
+                        <marker id="arr" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+                            <path d="M 0 1 L 10 5 L 0 9 z" fill="#334155"/>
+                        </marker>
+                    </defs>
+                    <rect x="16" y="20" width="256" height="96" rx="12" fill="#e0f2fe" stroke="#0284c7" stroke-width="1.6"/>
+                    <text x="144" y="45" text-anchor="middle" font-size="13" font-weight="700" fill="#0c4a6e">Web Console PC (:8080)</text>
+                    <text x="144" y="66" text-anchor="middle" font-size="11" fill="#0369a1">5 tab: Đầu đọc .scr, Thư viện,</text>
+                    <text x="144" y="83" text-anchor="middle" font-size="11" fill="#0369a1">Điểm danh QR, SQLite DB,</text>
+                    <text x="144" y="100" text-anchor="middle" font-size="11" fill="#0369a1">Live APDU Monitor</text>
+
+                    <rect x="16" y="140" width="256" height="96" rx="12" fill="#eef2ff" stroke="#4f46e5" stroke-width="1.6"/>
+                    <text x="144" y="166" text-anchor="middle" font-size="13" font-weight="700" fill="#312e81">App Android (minSdk 24)</text>
+                    <text x="144" y="187" text-anchor="middle" font-size="11" fill="#4338ca">AdminDashboardActivity (Phòng ĐT)</text>
+                    <text x="144" y="204" text-anchor="middle" font-size="11" fill="#4338ca">LoginPinActivity + StudentMain</text>
+                    <text x="144" y="221" text-anchor="middle" font-size="11" fill="#4338ca">(Thẻ SV, Điểm danh, Thư viện, Ví)</text>
+
+                    <rect x="342" y="18" width="298" height="228" rx="12" fill="#ffffff" stroke="#0f172a" stroke-width="1.8"/>
+                    <text x="491" y="43" text-anchor="middle" font-size="13.5" font-weight="800" fill="#0f172a">PC BridgeServer (Java HTTP + PC/SC)</text>
+
+                    <rect x="360" y="56" width="262" height="44" rx="8" fill="#f1f5f9" stroke="#cbd5e1"/>
+                    <text x="491" y="75" text-anchor="middle" font-size="11.5" font-weight="700" fill="#0f172a">HTTP API + Bearer RBAC + RSA Verify</text>
+                    <text x="491" y="92" text-anchor="middle" font-size="10.5" fill="#475569">/api/auth/*, /api/apdu, /api/cards/*, /api/apdu/logs</text>
+
+                    <rect x="360" y="108" width="262" height="42" rx="8" fill="#fef3c7" stroke="#f59e0b"/>
+                    <text x="491" y="126" text-anchor="middle" font-size="11.5" font-weight="700" fill="#92400e">transmitApdu() + APDU Ring Buffer</text>
+                    <text x="491" y="142" text-anchor="middle" font-size="10.5" fill="#78350f">Ưu tiên PC/SC, lưu 200 gói Hex gần nhất</text>
+
+                    <rect x="360" y="158" width="262" height="72" rx="8" fill="#d1fae5" stroke="#059669"/>
+                    <text x="491" y="177" text-anchor="middle" font-size="11.5" font-weight="700" fill="#065f46">DatabaseManager (SQLite WAL)</text>
+                    <text x="491" y="194" text-anchor="middle" font-size="10.5" fill="#047857">10 bảng 3NF (Foreign Keys ON)</text>
+                    <text x="491" y="211" text-anchor="middle" font-size="10.5" fill="#047857">cards, wallet_transactions, admin_accounts...</text>
+
+                    <rect x="712" y="20" width="252" height="96" rx="12" fill="#ecfdf5" stroke="#059669" stroke-width="1.6"/>
+                    <text x="838" y="45" text-anchor="middle" font-size="13" font-weight="700" fill="#065f46">Đầu đọc PC/SC / JCIDE</text>
+                    <text x="838" y="67" text-anchor="middle" font-size="11" fill="#047857">SmartCampusApplet (..06 01)</text>
+                    <text x="838" y="85" text-anchor="middle" font-size="11" fill="#047857">BankWalletApplet (..07 01)</text>
+                    <text x="838" y="103" text-anchor="middle" font-size="10.5" fill="#047857">TerminalFactory dò mỗi 2 giây</text>
+
+                    <rect x="712" y="140" width="252" height="96" rx="12" fill="#f8fafc" stroke="#64748b" stroke-width="1.5" stroke-dasharray="5 4"/>
+                    <text x="838" y="166" text-anchor="middle" font-size="13" font-weight="700" fill="#334155">VirtualSmartCardEmulator</text>
+                    <text x="838" y="187" text-anchor="middle" font-size="11" fill="#475569">Tách khóa RSA và pinSalt theo MSSV</text>
+                    <text x="838" y="204" text-anchor="middle" font-size="11" fill="#475569">Tái tạo trạng thái từ SQLite DB</text>
+                    <text x="838" y="221" text-anchor="middle" font-size="10.5" fill="#475569">Chỉ chuyển sang khi SELECT (00 A4)</text>
+
+                    <line x1="272" y1="68" x2="340" y2="78" stroke="#334155" stroke-width="1.6" marker-end="url(#arr)" marker-start="url(#arr)"/>
+                    <line x1="272" y1="188" x2="340" y2="95" stroke="#334155" stroke-width="1.6" marker-end="url(#arr)" marker-start="url(#arr)"/>
+                    <line x1="640" y1="126" x2="710" y2="68" stroke="#059669" stroke-width="1.8" marker-end="url(#arr)" marker-start="url(#arr)"/>
+                    <line x1="640" y1="132" x2="710" y2="188" stroke="#64748b" stroke-width="1.6" stroke-dasharray="4 3" marker-end="url(#arr)" marker-start="url(#arr)"/>
+                </svg>
+            </div>
+            <ol class="steps">
+                <li>Cán bộ mở trình duyệt tới <code>http://localhost:8080</code>, giao diện hiển thị cửa sổ đăng nhập bắt buộc qua <code>POST /api/auth/admin-login</code>.</li>
+                <li>Máy chủ kiểm tra tên đăng nhập và mật khẩu băm muối <code>SHA-256</code> trong bảng <code>admin_accounts</code>, trả về Bearer token cùng vai trò (<code>role</code>) để hàm <code>getAllowedTabs(role)</code> ẩn hoặc hiện đúng các tab được phép thao tác.</li>
+                <li>Trên tab Đầu đọc, cán bộ nạp file script <code>.scr</code> (<code>POST /api/load-scr</code>) hoặc đọc thẻ vật lý qua đầu đọc PC/SC gắn với JCIDE Simulator.</li>
+                <li>Mọi lệnh APDU đi qua <code>POST /api/apdu</code> từ cả Web Console lẫn điện thoại Android được ghi lại kèm timestamp, nhãn nguồn (<code>PHONE</code>, <code>PC_INSPECT</code> hoặc mặc định <code>BRIDGE</code>), mã lệnh Hex thô, phản hồi và mã trạng thái SW vào bộ đệm vòng 200 mục để hiển thị trực tiếp trên tab Live APDU Monitor.</li>
+            </ol>
+
+            <h3 class="sub-title">1.2 Cách thực hiện</h3>
+            <p>
+                Giao diện Web Console được nhúng trực tiếp trong <code>BridgeServer.java</code> bằng HTML/CSS/JS thuần, không phụ thuộc bundler ngoài nên chạy offline ổn định. Tầng dữ liệu trên máy tính dùng thư viện <code>sqlite-jdbc</code> bật <code>PRAGMA foreign_keys = ON</code> và <code>PRAGMA journal_mode = WAL</code> nhằm cho phép đọc ghi đồng thời giữa các luồng HTTP.
+            </p>
+            <div class="table-wrap">
+                <table>
+                    <thead>
+                        <tr>
+                            <th>Tab trên Web Console</th>
+                            <th>Vai trò được phép</th>
+                            <th>API chính kết nối</th>
+                            <th>Chức năng thao tác trên máy tính</th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        <tr>
+                            <td><code>tab-cards</code> (Đầu đọc &amp; Nạp thẻ)</td>
+                            <td>Tất cả 4 vai trò cán bộ</td>
+                            <td><code>/api/status</code>, <code>/api/load-scr</code>, <code>/api/activate-card</code>, <code>/api/apdu</code></td>
+                            <td>Gắn thẻ mẫu từ <code>.scr</code>, kiểm tra trạng thái kết nối PC/SC, gửi lệnh APDU trực tiếp và kích hoạt thẻ.</td>
+                        </tr>
+                        <tr>
+                            <td><code>tab-kiosk</code> (Quầy Thư viện)</td>
+                            <td><code>SUPER_ADMIN</code>, <code>CARD_ADMIN</code>, <code>LIBRARIAN</code></td>
+                            <td><code>/api/books</code>, <code>/api/library/status</code>, <code>/api/library/kiosk-transact</code></td>
+                            <td>Quản lý danh mục 5 đầu sách, thực hiện quẹt thẻ mượn hoặc trả sách có ký số RSA-1024 từ chip.</td>
+                        </tr>
+                        <tr>
+                            <td><code>tab-attendance</code> (Điểm danh QR)</td>
+                            <td><code>SUPER_ADMIN</code>, <code>CARD_ADMIN</code>, <code>LECTURER</code></td>
+                            <td><code>/api/courses</code>, <code>/api/attendance/sessions</code>, <code>/api/attendance/session-qr</code></td>
+                            <td>Mở ca điểm danh theo môn học, sinh mã QR phiên có hiệu lực giới hạn và theo dõi danh sách sinh viên đã điểm danh.</td>
+                        </tr>
+                        <tr>
+                            <td><code>tab-database</code> (Cơ sở dữ liệu)</td>
+                            <td><code>SUPER_ADMIN</code>, <code>CARD_ADMIN</code></td>
+                            <td><code>/api/cards</code>, <code>/api/cards/topup</code>, <code>/api/cards/unblock</code>, <code>/api/cards/revoke</code>, <code>/api/cards/reissue</code></td>
+                            <td>Xem 10 bảng SQLite, cấp thẻ mới, sửa hồ sơ, đặt lại hoặc mở khóa PIN/PUK, khóa vĩnh viễn, cấp lại thẻ, nạp tiền ví và quản lý tài khoản cán bộ.</td>
+                        </tr>
+                        <tr>
+                            <td><code>tab-monitor</code> (Live APDU Monitor)</td>
+                            <td>Tất cả 4 vai trò cán bộ</td>
+                            <td><code>/api/apdu/logs</code>, <code>/api/apdu/logs/clear</code>, <code>/api/apdu/inspect</code></td>
+                            <td>Hiển thị luồng lệnh APDU Hex theo thời gian thực từ điện thoại, kèm 2 nút đọc nhanh kiểm chứng <code>80 21 01 00 00</code> (bản mã AES) và <code>80 13 01 00 00</code> (Modulus RSA-1024).</td>
+                        </tr>
+                    </tbody>
+                </table>
+            </div>
+
+            <h3 class="sub-title">1.3 Logic xử lý</h3>
+            <div class="grid-2">
+                <div class="panel-box">
+                    <h4>Định tuyến đầu đọc PC/SC và chặn fallback giữa phiên</h4>
+                    <p>
+                        Luồng <code>startJcideMonitorThread()</code> quét đầu đọc qua <code>TerminalFactory</code> mỗi 2 giây. Khi có đầu đọc vật lý hoặc JCIDE, hàm <code>transmitApdu()</code> gửi khung lệnh trực tiếp tới <code>pcscChannel</code>. Nếu đường truyền PC/SC bị ngắt giữa chừng (<code>CardException</code>), hàm <code>dropPcscReader()</code> xóa phiên PIN trên thẻ ảo và gán cờ chỉ cho phép lệnh <code>SELECT (00 A4)</code> chuyển sang thẻ ảo. Mọi lệnh nghiệp vụ gửi sau khi rớt kênh PC/SC đều trả về mã lỗi <code>6F00</code> để ngăn một giao dịch chạy lặp trên hai thẻ khác nhau.
+                    </p>
+                </div>
+                <div class="panel-box">
+                    <h4>Bảo toàn cấu hình SQLite và khớp đúng đường dẫn URI</h4>
+                    <p>
+                        Khi gắn thẻ hoặc đồng bộ từ file <code>.scr</code>, <code>DatabaseManager.syncMountedCard()</code> dùng <code>upsertCardAtomic()</code> nhưng chỉ ghi nhận thông tin thẻ mới nếu chưa tồn tại, đồng thời giữ nguyên <code>default_pin</code>, <code>lab_access_granted</code>, <code>training_score</code>, <code>attendance_count</code>, trạng thái khóa hoặc thu hồi đang có trong SQLite. Ở tầng HTTP, mọi handler của <code>HttpServer</code> kiểm tra khớp chính xác chuỗi URI (ví dụ <code>"/api/cards".equals(path)</code>) để các đường dẫn sai không bị xử lý nhầm theo quy tắc khớp tiền tố.
+                    </p>
+                </div>
+            </div>
+
+            <h3 class="sub-title">1.4 Bảo mật và cơ chế bảo mật phần mềm PC</h3>
+            <div class="security-box">
+                <h4>Các lớp phòng vệ trên BridgeServer và Web Console</h4>
+                <ul class="plain">
+                    <li>Kiểm soát truy cập theo vai trò (RBAC): phiên đăng nhập dùng Bearer token ngẫu nhiên thời hạn 8 giờ lưu trên bộ nhớ máy chủ. Hàm <code>requireRoles()</code> trả HTTP <code>401</code> khi thiếu hoặc hết hạn token, trả HTTP <code>403</code> khi vai trò không đủ quyền gọi API.</li>
+                    <li>Lưu trữ mật khẩu cán bộ an toàn: bảng <code>admin_accounts</code> lưu chuỗi muối ngẫu nhiên riêng từng tài khoản kết hợp băm <code>SHA-256</code> (<code>hashPassword(password, salt)</code>), không lưu mật khẩu thô.</li>
+                    <li>Chống tấn công XSS (HTML/JS Injection): mọi dữ liệu đọc từ thẻ hoặc SQLite trước khi đưa vào DOM trong <code>refreshRoster()</code>, bảng thẻ, bảng sách và bảng Live APDU Monitor đều đi qua hàm lọc ký tự <code>escHtml()</code>.</li>
+                    <li>Tách biệt khóa công khai thẻ ảo và thẻ vật lý: hàm <code>getVirtualCardPublicKey()</code> tra cứu khóa RSA của thẻ ảo theo đúng MSSV mà không ghi đè cột <code>public_key_modulus_hex</code> của thẻ vật lý trong cơ sở dữ liệu, chống mạo danh bằng cách đổi tên thẻ ảo qua lệnh <code>INS 0x20</code>.</li>
+                    <li>Chặn tự ý nạp tiền qua API ứng dụng: endpoint <code>POST /api/wallet</code> trả về mã <code>403 COUNTER_ADMIN_ONLY</code> nếu nhận yêu cầu nạp tiền trực tiếp, bắt buộc thực hiện tại quầy quản trị qua <code>POST /api/cards/topup</code>.</li>
+                </ul>
+            </div>
+
+            <h3 class="sub-title">1.5 Luồng kiểm thử giao diện PC và BridgeServer</h3>
+            <div class="table-wrap">
+                <table>
+                    <thead>
+                        <tr>
+                            <th>Mã ca test</th>
+                            <th>Kịch bản thực hiện</th>
+                            <th>Cơ chế kiểm tra</th>
+                            <th>Kết quả mong đợi</th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        <tr>
+                            <td><code>TC-UI-01</code></td>
+                            <td>Mở <code>http://localhost:8080</code>, gọi <code>GET /api/cards</code> chưa có token; sau đó đăng nhập <code>admin / admin123</code> và kiểm tra danh sách tab. Thử đăng nhập tài khoản <code>giangvien</code>.</td>
+                            <td><code>requireRoles()</code> và hàm <code>getAllowedTabs(role)</code>.</td>
+                            <td>Request thiếu token trả HTTP <code>401</code>; tài khoản <code>SUPER_ADMIN</code> mở đủ 5 tab; tài khoản <code>LECTURER</code> chỉ thấy 3 tab (Đầu đọc, Điểm danh QR, Live APDU Monitor).</td>
+                        </tr>
+                        <tr>
+                            <td><code>TC-UI-02</code></td>
+                            <td>Trên tab Đầu đọc, nạp <code>the_1_vu_ngoc_hai.scr</code>, khởi động lại <code>BridgeServer</code> rồi đăng nhập challenge RSA từ app Android. Đổi tên thẻ ảo sang MSSV khác bằng <code>0x20</code> rồi thử xác thực lại.</td>
+                            <td><code>getVirtualCardPublicKey()</code> đối chiếu khóa thẻ ảo theo đúng MSSV và lưu khóa bền vững qua SQLite.</td>
+                            <td>Đăng nhập challenge thành công sau khi restart Bridge; thẻ ảo bị sửa MSSV để mạo danh bị từ chối ký nhận danh tính người khác.</td>
+                        </tr>
+                        <tr>
+                            <td><code>TC-UI-03</code></td>
+                            <td>Trên tab Cơ sở dữ liệu, đổi PIN quản lý thành <code>654321</code> và tắt quyền Lab (<code>0</code>) hoặc đánh dấu <code>EXPIRED</code> cho thẻ, rồi quay lại tab Đầu đọc gắn lại script <code>.scr</code>.</td>
+                            <td><code>DatabaseManager.syncMountedCard()</code> và <code>upsertCardAtomic()</code> bảo toàn dữ liệu nghiệp vụ.</td>
+                            <td>PIN vẫn là <code>654321</code>, quyền Lab giữ <code>0</code>, trạng thái <code>EXPIRED</code> hoặc <code>PIN_LOCKED</code> không bị đặt lại về <code>ACTIVE</code>.</td>
+                        </tr>
+                        <tr>
+                            <td><code>TC-UI-04</code></td>
+                            <td>Giả lập mất kênh PC/SC ngay trước lệnh trừ tiền <code>0x41</code> trong <code>BridgeRegressionTest</code>.</td>
+                            <td><code>transmitApdu()</code> và <code>dropPcscReader()</code> không tự chuyển sang thẻ ảo khi lệnh khác <code>00 A4</code>.</td>
+                            <td>Bridge trả mã <code>6F00</code>; App thông báo lỗi giao dịch và số dư trên thẻ ảo không bị thay đổi.</td>
+                        </tr>
+                        <tr>
+                            <td><code>TC-UI-05</code></td>
+                            <td>Mở tab Live APDU Monitor trên PC, bấm thao tác đăng nhập hoặc điểm danh trên điện thoại, sau đó bấm 2 nút đọc nhanh <code>80 21 01</code> và <code>80 13 01</code> trên Web Console.</td>
+                            <td>Ring buffer APDU <code>/api/apdu/logs</code> và endpoint <code>/api/apdu/inspect</code>.</td>
+                            <td>Gói lệnh Hex và mã SW từ điện thoại xuất hiện ngay trên bảng PC; <code>80 21 01</code> trả bản mã AES thô và <code>80 13 01</code> trả 128 byte Modulus RSA-1024.</td>
+                        </tr>
+                    </tbody>
+                </table>
+            </div>
+        </div>
+    </section>
+
+    <!-- YEU CAU 2: Y TUONG BAI TOAN & CHI TIET CHUC NANG -->
+    <section id="req-2" class="section">
+        <div class="card">
+            <div class="section-head">
+                <h2>2. Ý tưởng chung bài toán và mô tả chi tiết các chức năng</h2>
+                <span class="badge badge-indigo">SmartCampusApplet + BankWalletApplet</span>
+            </div>
+
+            <h3 class="sub-title">2.1 Ý tưởng chung và luồng hoạt động tổng thể</h3>
+            <p>
+                Bài toán đặt mục tiêu hợp nhất thẻ sinh viên truyền thống thành một thẻ thông minh Java Card duy nhất đảm nhiệm đồng thời hai nhóm nghiệp vụ: định danh học vụ (hồ sơ cá nhân, ảnh chân dung, điểm danh lớp học, mượn trả thư viện, kiểm soát vào phòng Lab) và ví điện tử nội bộ (nạp tiền tại quầy, thanh toán dịch vụ). Dữ liệu nhạy cảm như họ tên, ảnh chân dung, khóa riêng tư RSA-1024 và bộ đếm xác thực PIN đều lưu trực tiếp bên trong EEPROM của chip chứ không tin cậy hoàn toàn vào bộ nhớ điện thoại.
+            </p>
+            <div class="diagram-wrap">
+                <svg viewBox="0 0 980 235" width="960" height="230" role="img" aria-label="Biểu đồ tuần tự phiên làm việc chuẩn">
+                    <defs>
+                        <marker id="seq" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto">
+                            <path d="M 0 1 L 10 5 L 0 9 z" fill="#0f172a"/>
+                        </marker>
+                        <marker id="seq-ret" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto">
+                            <path d="M 0 1 L 10 5 L 0 9 z" fill="#0284c7"/>
+                        </marker>
+                    </defs>
+                    <rect x="40" y="12" width="170" height="32" rx="8" fill="#eef2ff" stroke="#4f46e5"/>
+                    <text x="125" y="33" text-anchor="middle" font-size="12.5" font-weight="700" fill="#312e81">App Android / PC</text>
+                    <line x1="125" y1="44" x2="125" y2="218" stroke="#94a3b8" stroke-dasharray="4 3"/>
+
+                    <rect x="405" y="12" width="170" height="32" rx="8" fill="#f1f5f9" stroke="#334155"/>
+                    <text x="490" y="33" text-anchor="middle" font-size="12.5" font-weight="700" fill="#0f172a">BridgeServer (SQLite)</text>
+                    <line x1="490" y1="44" x2="490" y2="218" stroke="#94a3b8" stroke-dasharray="4 3"/>
+
+                    <rect x="760" y="12" width="180" height="32" rx="8" fill="#d1fae5" stroke="#059669"/>
+                    <text x="850" y="33" text-anchor="middle" font-size="12.5" font-weight="700" fill="#065f46">SmartCampusApplet</text>
+                    <line x1="850" y1="44" x2="850" y2="218" stroke="#94a3b8" stroke-dasharray="4 3"/>
+
+                    <line x1="125" y1="70" x2="848" y2="70" stroke="#0f172a" stroke-width="1.5" marker-end="url(#seq)"/>
+                    <text x="485" y="63" text-anchor="middle" font-size="11.5" fill="#0f172a">1. 00 A4 04 00 0A ... 06 01 (SELECT Applet) -&gt; Trả [triesLeft, initialized] 9000</text>
+
+                    <line x1="125" y1="104" x2="848" y2="104" stroke="#0f172a" stroke-width="1.5" marker-end="url(#seq)"/>
+                    <text x="485" y="97" text-anchor="middle" font-size="11.5" fill="#0f172a">2. 80 14 00 00 10 [Nonce 16B] (Challenge-Response RSA) -&gt; Chữ ký RSA 128B</text>
+
+                    <line x1="125" y1="138" x2="488" y2="138" stroke="#0284c7" stroke-width="1.5" marker-end="url(#seq-ret)"/>
+                    <text x="308" y="131" text-anchor="middle" font-size="11.5" fill="#0369a1">3. Kiểm tra chữ ký RSA với Public Key lưu trong SQLite</text>
+
+                    <line x1="125" y1="172" x2="848" y2="172" stroke="#0f172a" stroke-width="1.5" marker-end="url(#seq)"/>
+                    <text x="485" y="165" text-anchor="middle" font-size="11.5" fill="#0f172a">4. 80 10 00 00 [Len][PIN] (VERIFY_PIN) -&gt; 9000 (mở khóa phiên PIN trên RAM)</text>
+
+                    <line x1="125" y1="206" x2="848" y2="206" stroke="#0f172a" stroke-width="1.5" marker-end="url(#seq)"/>
+                    <text x="485" y="199" text-anchor="middle" font-size="11.5" fill="#0f172a">5. 80 21 00 00 00 (Đọc hồ sơ giải mã AES) &amp; 80 23 [Offset] (Đọc ảnh WebP giải mã CTR)</text>
+                </svg>
+            </div>
+            <p>
+                Vòng đời sử dụng một thẻ gồm bốn giai đoạn nối tiếp: phát hành và cá thể hóa thẻ (Phòng Đào tạo ghi hồ sơ, nạp ảnh và đồng bộ Public Key RSA-1024 vào DB), xác thực mở phiên (chọn Applet, xác minh chữ ký challenge 16 byte để chống thẻ giả, xác thực PIN để mở khóa phiên RAM), khai thác nghiệp vụ (xem thẻ, QR định danh 30 giây, điểm danh, thư viện, ví điện tử) và bảo trì thẻ (đổi PIN, mở khóa PUK, thu hồi hoặc cấp lại thẻ).
+            </p>
+
+            <h3 class="sub-title">2.2 Cách thực hiện và mô tả chi tiết các chức năng</h3>
+            <p>
+                Trên chip Java Card, hệ thống triển khai hai Applet thuộc hai package tách biệt hoàn toàn: <code>smartstudent.SmartCampusApplet</code> (AID <code>A0 00 00 00 62 03 01 0C 06 01</code>) quản lý học vụ và <code>bankwallet.BankWalletApplet</code> (AID <code>A0 00 00 00 62 03 01 0C 07 01</code>) quản lý tài chính. Mỗi Applet tự quản lý cặp khóa RSA-1024 và đối tượng <code>OwnerPIN</code> riêng biệt.
+            </p>
+            <div class="table-wrap">
+                <table>
+                    <thead>
+                        <tr>
+                            <th>Phân hệ chức năng</th>
+                            <th>Đối tượng sử dụng</th>
+                            <th>Giao diện thực hiện</th>
+                            <th>Chi tiết xử lý và lưu trữ</th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        <tr>
+                            <td>Quản trị phát hành và trạng thái thẻ</td>
+                            <td><code>SUPER_ADMIN</code>, <code>CARD_ADMIN</code></td>
+                            <td>Web Console tab Cơ sở dữ liệu và Android <code>AdminDashboardActivity</code></td>
+                            <td>Tạo thẻ mới, cập nhật họ tên/lớp/khoa/ảnh chân dung, cấp khóa PUK admin (<code>0x12</code>), khóa thẻ, thu hồi, cấp lại thẻ và nạp tiền tại quầy.</td>
+                        </tr>
+                        <tr>
+                            <td>Xác thực thẻ và quản lý PIN/PUK</td>
+                            <td>Sinh viên và Quản trị viên</td>
+                            <td>Android <code>LoginPinActivity</code>, mục Đổi PIN trên <code>CardProfileFragment</code>, PC Web Console</td>
+                            <td>Xác thực challenge RSA 16 byte bằng khóa công khai trong DB, nhập PIN 4 đến 8 số (<code>0x10</code>), đổi PIN tái mã hóa dữ liệu (<code>0x11</code>), mở khóa bằng PUK 8 số (<code>0x12</code>).</td>
+                        </tr>
+                        <tr>
+                            <td>Hiển thị hồ sơ và định danh thẻ sinh viên</td>
+                            <td>Sinh viên (chỉ đọc)</td>
+                            <td>Android <code>CardProfileFragment</code> và dialog QR 30 giây</td>
+                            <td>Giải mã hồ sơ AES-128 CBC (<code>0x21 P1=00</code>) và ảnh WebP AES-128 CTR (<code>0x23</code>) sau khi xác thực PIN; sinh mã QR định danh động ký RSA thay đổi mỗi 30 giây.</td>
+                        </tr>
+                        <tr>
+                            <td>Điểm danh QR theo ca học</td>
+                            <td>Giảng viên và Sinh viên</td>
+                            <td>PC tab Điểm danh QR và Android tab Điểm danh</td>
+                            <td>Giảng viên mở phiên theo môn học có mã QR chứa thời hạn; sinh viên quét mã, chip ký biên lai 10 byte bằng <code>0x31</code>, server xác minh chữ ký RSA rồi cộng số buổi.</td>
+                        </tr>
+                        <tr>
+                            <td>Thư viện và kiểm soát cửa Lab</td>
+                            <td>Thủ thư và Sinh viên</td>
+                            <td>PC tab Quầy Thư viện và Android tab Thư viện</td>
+                            <td>Quản lý tối đa 5 slot sách đang mượn trên chip (<code>0x31</code>/<code>0x32</code>), ký biên lai 6 byte bằng RSA-1024, đồng thời kiểm tra cờ quyền vào phòng Lab và ghi vòng tròn 10 nhật ký (<code>0x33</code>).</td>
+                        </tr>
+                        <tr>
+                            <td>Ví điện tử nội bộ và Live APDU Monitor</td>
+                            <td>Sinh viên, Quản trị viên và Hội đồng chấm</td>
+                            <td>Android tab Ví điện tử và PC tab Live APDU Monitor</td>
+                            <td>Thanh toán (<code>0x41</code>), đọc số dư (<code>0x42</code>) tách PIN độc lập ở <code>BankWalletApplet</code>, ký biên lai 13 byte; PC theo dõi trực tiếp mọi frame APDU Hex đi qua <code>/api/apdu</code>.</td>
+                        </tr>
+                    </tbody>
+                </table>
+            </div>
+            <div class="notice-box">
+                Quy tắc phân tách quyền giao diện trên Android: giao diện quản trị (<code>AdminDashboardActivity</code> cùng <code>AdminCardStatus</code>, <code>AdminLabels</code>, <code>AdminUi</code>) tách riêng theo dạng thẻ thống kê, ô tìm kiếm, bộ lọc trạng thái, các bottom sheet thao tác và nhật ký diễn giải bằng ngôn ngữ tự nhiên (ẩn các dòng kỹ thuật). Trên màn hình Thẻ SV của sinh viên (<code>CardProfileFragment</code>), các chức năng sửa hồ sơ, đổi ảnh đại diện, thử nghiệm mã hóa RSA và thông số debug kỹ thuật (SW hex, độ dài khóa, thời gian tải) đều được gỡ bỏ khỏi giao diện người dùng cuối. Việc kiểm chứng bản mã AES thô (<code>80 21 01</code>) và khóa RSA (<code>80 13 01</code>) thực hiện tập trung tại tab Live APDU Monitor trên máy tính.
+            </div>
+
+            <h3 class="sub-title">2.3 Logic phân bổ bộ nhớ và bảng tập lệnh APDU chuẩn hóa (CLA = 0x80)</h3>
+            <div class="grid-2">
+                <div class="panel-box">
+                    <h4>Phân bổ bộ nhớ EEPROM (lưu bền vững trên chip)</h4>
+                    <div class="table-wrap">
+                        <table>
+                            <thead>
+                                <tr>
+                                    <th>Biến EEPROM</th>
+                                    <th>Kích thước</th>
+                                    <th>Vai trò</th>
+                                </tr>
+                            </thead>
+                            <tbody>
+                                <tr>
+                                    <td><code>encryptedStudentInfo</code></td>
+                                    <td>256 byte</td>
+                                    <td>Lưu hồ sơ sinh viên sau đệm PKCS#7 và mã hóa AES-128 CBC.</td>
+                                </tr>
+                                <tr>
+                                    <td><code>avatarBuffer</code></td>
+                                    <td>8192 byte</td>
+                                    <td>Lưu ảnh chân dung WebP đã mã hóa AES-128 CTR.</td>
+                                </tr>
+                                <tr>
+                                    <td><code>pinSalt</code> / <code>pinHash</code></td>
+                                    <td>16 byte / 20 byte</td>
+                                    <td>Muối ngẫu nhiên từng thẻ và giá trị <code>SHA-1(pinSalt || PIN)</code>.</td>
+                                </tr>
+                                <tr>
+                                    <td><code>wrappedAvatarKey</code></td>
+                                    <td>16 byte</td>
+                                    <td>Khóa AES-128 của ảnh đã bọc bằng <code>pinHash[0..15]</code>.</td>
+                                </tr>
+                                <tr>
+                                    <td><code>borrowedBooks</code> / <code>activityLog</code></td>
+                                    <td>10 byte / 70 byte</td>
+                                    <td>Danh sách 5 mã sách đang mượn và bộ đệm vòng 10 nhật ký gần nhất.</td>
+                                </tr>
+                            </tbody>
+                        </table>
+                    </div>
+                </div>
+                <div class="panel-box">
+                    <h4>Phân bổ bộ nhớ RAM (<code>CLEAR_ON_DESELECT</code>)</h4>
+                    <div class="table-wrap">
+                        <table>
+                            <thead>
+                                <tr>
+                                    <th>Biến RAM tạm</th>
+                                    <th>Kích thước</th>
+                                    <th>Vai trò và thu hồi</th>
+                                </tr>
+                            </thead>
+                            <tbody>
+                                <tr>
+                                    <td><code>transientBuffer</code></td>
+                                    <td>256 byte</td>
+                                    <td>Chứa plaintext tạm khi mã/giải mã hồ sơ, tái mã hóa khi đổi PIN, hoặc 240B chunk ảnh cộng 16B khối CTR.</td>
+                                </tr>
+                                <tr>
+                                    <td><code>keyHashBuffer</code></td>
+                                    <td>20 byte</td>
+                                    <td>Giữ giá trị SHA-1 mới trước khi copy nguyên tử vào <code>pinHash</code>.</td>
+                                </tr>
+                                <tr>
+                                    <td><code>avatarKeyScratch</code></td>
+                                    <td>16 byte</td>
+                                    <td>Giữ khóa ảnh sau giải bọc trong lúc chạy <code>0x22</code>, <code>0x23</code> hoặc <code>0x11</code>.</td>
+                                </tr>
+                                <tr>
+                                    <td><code>aesKey</code> / <code>adminSessionValidated</code></td>
+                                    <td>128 bit / 1 boolean</td>
+                                    <td>Khóa AES RAM nạp lại từ <code>pinHash</code> trước mỗi lần dùng; cờ phiên Admin tự xóa khi <code>deselect()</code>.</td>
+                                </tr>
+                            </tbody>
+                        </table>
+                    </div>
+                </div>
+            </div>
+            <div class="table-wrap">
+                <table>
+                    <thead>
+                        <tr>
+                            <th>INS</th>
+                            <th>Applet</th>
+                            <th>Tên lệnh</th>
+                            <th>P1 / P2</th>
+                            <th>Điều kiện quyền</th>
+                            <th>Xử lý và đầu ra</th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        <tr>
+                            <td><code>0x10</code></td>
+                            <td>Cả 2</td>
+                            <td><code>INS_VERIFY_PIN</code></td>
+                            <td><code>00 / 00</code></td>
+                            <td>Chưa khóa thẻ</td>
+                            <td>Kiểm tra PIN 4 đến 8B; đúng trả <code>9000</code>, sai trả <code>63C2</code>/<code>63C1</code>/<code>6983</code>.</td>
+                        </tr>
+                        <tr>
+                            <td><code>0x11</code></td>
+                            <td>Cả 2</td>
+                            <td><code>INS_CHANGE_PIN</code></td>
+                            <td><code>00 / 00</code></td>
+                            <td>Đã xác thực PIN</td>
+                            <td>Payload <code>[oldLen][oldPIN][newLen][newPIN]</code>; Campus tái mã hóa hồ sơ và bọc lại khóa ảnh trong 1 transaction.</td>
+                        </tr>
+                        <tr>
+                            <td><code>0x12</code></td>
+                            <td>Cả 2</td>
+                            <td><code>INS_UNBLOCK_CARD_PUK</code></td>
+                            <td><code>P1=00</code> mở, <code>01</code> khóa (cả 2 Applet); <code>02</code> phiên Admin (chỉ Campus)</td>
+                            <td>Mã PUK 8B</td>
+                            <td>Giới hạn 5 lần thử (<code>63C4..6984</code>); <code>P1=00</code> đưa PIN về <code>123456</code> và tái mã hóa dữ liệu.</td>
+                        </tr>
+                        <tr>
+                            <td><code>0x13</code></td>
+                            <td>Cả 2</td>
+                            <td><code>INS_GET_PUBLIC_KEY</code></td>
+                            <td><code>00</code> sinh mới, <code>01</code> Mod, <code>02</code> Exp</td>
+                            <td><code>P1=00</code> đòi PIN/Admin</td>
+                            <td>Xuất Modulus N (128B) hoặc Exponent E (3B: <code>01 00 01</code>).</td>
+                        </tr>
+                        <tr>
+                            <td><code>0x14</code></td>
+                            <td>Campus</td>
+                            <td><code>INS_SIGN_CHALLENGE</code></td>
+                            <td><code>00 / 00</code></td>
+                            <td>&gt;16B đòi PIN</td>
+                            <td>Từ chối &lt;16B (<code>6700</code>); đúng 16B ký không cần PIN; &gt;16B đòi PIN.</td>
+                        </tr>
+                        <tr>
+                            <td><code>0x15</code></td>
+                            <td>Campus</td>
+                            <td><code>INS_RSA_DECRYPT</code></td>
+                            <td><code>00 / 00</code></td>
+                            <td>Đã xác thực PIN</td>
+                            <td>Giải mã khối RSA-1024 PKCS#1 v1.5 (128B) bằng Private Key trên chip.</td>
+                        </tr>
+                        <tr>
+                            <td><code>0x20</code></td>
+                            <td>Campus</td>
+                            <td><code>INS_SET_STUDENT_INFO</code></td>
+                            <td><code>00 / 00</code></td>
+                            <td>PIN hoặc phiên Admin</td>
+                            <td>Nhận 1 đến 240B UTF-8, đệm PKCS#7, mã hóa AES-128 CBC lưu EEPROM.</td>
+                        </tr>
+                        <tr>
+                            <td><code>0x21</code></td>
+                            <td>Campus</td>
+                            <td><code>INS_GET_STUDENT_INFO</code></td>
+                            <td><code>P1=00</code> rõ, <code>P1=01</code> mã thô</td>
+                            <td><code>P1=00</code> đòi PIN</td>
+                            <td>Trả plaintext đã giải mã hoặc bản mã thô; trả <code>6A83</code> nếu chưa ghi hồ sơ.</td>
+                        </tr>
+                        <tr>
+                            <td><code>0x22</code></td>
+                            <td>Campus</td>
+                            <td><code>INS_UPLOAD_AVATAR_CHUNK</code></td>
+                            <td><code>P1-P2</code>: offset 2B</td>
+                            <td>PIN hoặc phiên Admin</td>
+                            <td>Nhận tối đa 240B/gói, mã hóa AES-128 CTR theo offset lưu vào <code>avatarBuffer</code>.</td>
+                        </tr>
+                        <tr>
+                            <td><code>0x23</code></td>
+                            <td>Campus</td>
+                            <td><code>INS_DOWNLOAD_AVATAR_CHUNK</code></td>
+                            <td><code>P1-P2</code>: offset 2B</td>
+                            <td>Đã xác thực PIN</td>
+                            <td>Giải mã AES-128 CTR tối đa 240B tại offset và gửi qua <code>sendBytesLong</code>.</td>
+                        </tr>
+                        <tr>
+                            <td><code>0x30..0x33</code></td>
+                            <td>Campus</td>
+                            <td>Học vụ, Sách, Lab, Log</td>
+                            <td>Theo thao tác</td>
+                            <td>Đã xác thực PIN</td>
+                            <td><code>0x30</code> đọc trạng thái, <code>0x31</code> điểm danh/mượn sách, <code>0x32</code> trả sách/vào Lab, <code>0x33</code> đọc 10 nhật ký.</td>
+                        </tr>
+                        <tr>
+                            <td><code>0x40..0x42</code></td>
+                            <td>Wallet</td>
+                            <td>Nạp, Thanh toán, Số dư</td>
+                            <td><code>00 / 00</code></td>
+                            <td>PIN ví riêng</td>
+                            <td>Cập nhật số dư nguyên tử trong transaction (tối đa 50.000.000 VND), ký biên lai 13B bằng RSA-1024.</td>
+                        </tr>
+                    </tbody>
+                </table>
+            </div>
+
+            <h3 class="sub-title">2.4 Bảo mật và cơ chế bảo mật kiến trúc Applet</h3>
+            <div class="security-box">
+                <h4>Cách ly Applet và chống lạm dụng oracle chữ ký RSA</h4>
+                <ul class="plain">
+                    <li>Java Card Applet Firewall: đặt <code>SmartCampusApplet</code> và <code>BankWalletApplet</code> vào hai package khác nhau ngăn chặn tuyệt đối việc một Applet đọc trộm vùng nhớ <code>pinHash</code>, số dư hoặc khóa riêng của Applet kia.</li>
+                    <li>Tự động hủy phiên khi chuyển Applet: khi host gửi lệnh <code>SELECT</code> chọn Applet khác, hàm <code>deselect()</code> gọi <code>resetPinSession()</code> để xóa trạng thái xác thực của <code>OwnerPIN</code> và đặt <code>adminSessionValidated[0] = false</code>.</li>
+                    <li>Bảo vệ khóa riêng RSA-1024 on-chip: cặp khóa sinh ngay bên trong chip (<code>KeyPair.ALG_RSA</code>, độ dài 1024 bit), chỉ có thể xuất Modulus N và Exponent E ra ngoài (<code>INS 0x13</code>), tuyệt đối không có lệnh đọc <code>RSAPrivateKey</code>.</li>
+                    <li>Cổng kiểm soát độ dài ở <code>INS 0x14</code>: <code>handleSignChallenge()</code> chặn mọi dữ liệu ngắn hơn 16 byte bằng <code>6700</code>, cho phép ký không cần PIN chỉ khi đúng 16 byte nonce đăng nhập, và bắt buộc đã xác thực PIN khi lớn hơn 16 byte. Thiết kế này ngăn kẻ tấn công mượn lệnh <code>0x14</code> để ký giả biên lai điểm danh (10 byte) hoặc biên lai thư viện (6 byte) vốn chỉ được sinh nội bộ từ <code>0x31</code>/<code>0x32</code>.</li>
+                </ul>
+            </div>
+
+            <h3 class="sub-title">2.5 Luồng kiểm thử kiến trúc và tập lệnh Applet</h3>
+            <div class="table-wrap">
+                <table>
+                    <thead>
+                        <tr>
+                            <th>Mã ca test</th>
+                            <th>Mục tiêu kiểm tra</th>
+                            <th>Chuỗi APDU Hex</th>
+                            <th>Phản hồi mong đợi</th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        <tr>
+                            <td><code>TC-ARCH-01</code></td>
+                            <td>Cách ly phiên PIN giữa <code>SmartCampusApplet</code> và <code>BankWalletApplet</code> khi chuyển <code>SELECT</code>.</td>
+                            <td><div class="apdu-box"><button class="copy-btn" onclick="copyBox(this)">Copy</button>00 A4 04 00 0A A0 00 00 00 62 03 01 0C 07 01 00;
+00 A4 04 00 0A A0 00 00 00 62 03 01 0C 06 01 00;
+80 21 00 00 00;</div></td>
+                            <td>Hàm <code>deselect()</code> xóa cờ xác thực; lệnh đọc <code>80 21 00</code> sau khi chọn lại Campus trả <span class="pill pill-err">6982</span> đến khi xác thực PIN lại.</td>
+                        </tr>
+                        <tr>
+                            <td><code>TC-ARCH-02</code></td>
+                            <td>Chống giả mạo chữ ký ở <code>INS 0x14</code> với payload 10 byte (giả biên lai điểm danh), 16 byte (nonce chuẩn) và 17 byte khi chưa nhập PIN.</td>
+                            <td><div class="apdu-box"><button class="copy-btn" onclick="copyBox(this)">Copy</button>80 14 00 00 0A 01 02 03 04 05 06 07 08 09 0A;
+80 14 00 00 10 00 11 22 33 44 55 66 77 88 99 AA BB CC DD EE FF;
+80 14 00 00 11 00 11 22 33 44 55 66 77 88 99 AA BB CC DD EE FF 00;</div></td>
+                            <td>10 byte trả <span class="pill pill-err">6700</span>; 16 byte trả 128 byte chữ ký kèm <span class="pill pill-sw">9000</span>; 17 byte chưa nhập PIN trả <span class="pill pill-err">6982</span>.</td>
+                        </tr>
+                        <tr>
+                            <td><code>TC-ARCH-03</code></td>
+                            <td>Chặn sinh lại cặp khóa RSA-1024 trái phép qua <code>80 13 00</code> khi chưa xác thực PIN hoặc phiên Admin.</td>
+                            <td><div class="apdu-box"><button class="copy-btn" onclick="copyBox(this)">Copy</button>// Chưa verify PIN/Admin:
+80 13 00 00 00;
+// Đọc public modulus (chế độ đọc P1=01):
+80 13 01 00 00;</div></td>
+                            <td><code>P1=00</code> khi chưa xác thực trả <span class="pill pill-err">6982</span>; <code>P1=01</code> trả 128 byte Modulus cùng <span class="pill pill-sw">9000</span>.</td>
+                        </tr>
+                    </tbody>
+                </table>
+            </div>
+        </div>
+    </section>
+
+    <!-- YEU CAU 3: MA PIN & GIOI HAN NHAP SAI -->
+    <section id="req-3" class="section">
+        <div class="card">
+            <div class="section-head">
+                <h2>3. Tạo mã PIN, thay đổi, kiểm tra mã PIN và cơ chế giới hạn lần nhập sai</h2>
+                <span class="badge badge-amber">PinCryptoManager.java + WalletPinCrypto.java + LoginPinActivity.java</span>
+            </div>
+
+            <h3 class="sub-title">3.1 Luồng hoạt động vòng đời PIN và PUK</h3>
+            <div class="diagram-wrap">
+                <svg viewBox="0 0 980 230" width="960" height="225" role="img" aria-label="Máy trạng thái vòng đời OwnerPIN và PUK">
+                    <defs>
+                        <marker id="st" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto">
+                            <path d="M 0 1 L 10 5 L 0 9 z" fill="#334155"/>
+                        </marker>
+                    </defs>
+                    <rect x="20" y="72" width="170" height="72" rx="12" fill="#e0f2fe" stroke="#0284c7" stroke-width="1.6"/>
+                    <text x="105" y="98" text-anchor="middle" font-size="13" font-weight="700" fill="#0c4a6e">Sẵn sàng (Tries = 3)</text>
+                    <text x="105" y="118" text-anchor="middle" font-size="11.5" fill="#0369a1">PIN mặc định: 123456</text>
+                    <text x="105" y="134" text-anchor="middle" font-size="11" fill="#0369a1">isValidated = false</text>
+
+                    <rect x="260" y="20" width="180" height="62" rx="12" fill="#d1fae5" stroke="#059669" stroke-width="1.6"/>
+                    <text x="350" y="45" text-anchor="middle" font-size="13" font-weight="700" fill="#065f46">Đã xác thực phiên</text>
+                    <text x="350" y="65" text-anchor="middle" font-size="11.5" fill="#047857">Tries = 3, isValidated = true</text>
+
+                    <rect x="260" y="142" width="180" height="62" rx="12" fill="#fef3c7" stroke="#d97706" stroke-width="1.6"/>
+                    <text x="350" y="167" text-anchor="middle" font-size="13" font-weight="700" fill="#92400e">Cảnh báo lần thử</text>
+                    <text x="350" y="187" text-anchor="middle" font-size="11.5" fill="#b45309">SW = 63C2 rồi 63C1</text>
+
+                    <rect x="520" y="142" width="190" height="62" rx="12" fill="#ffe4e6" stroke="#e11d48" stroke-width="1.6"/>
+                    <text x="615" y="167" text-anchor="middle" font-size="13" font-weight="700" fill="#be123c">Khóa PIN (Tries = 0)</text>
+                    <text x="615" y="187" text-anchor="middle" font-size="11.5" fill="#be123c">Trả 6983 mọi lệnh VERIFY</text>
+
+                    <rect x="768" y="72" width="192" height="72" rx="12" fill="#f3e8ff" stroke="#7e22ce" stroke-width="1.6"/>
+                    <text x="864" y="96" text-anchor="middle" font-size="13" font-weight="700" fill="#581c87">Mở khóa PUK (0x12)</text>
+                    <text x="864" y="115" text-anchor="middle" font-size="11.5" fill="#6b21a8">PUK = 88888888 (5 lần)</text>
+                    <text x="864" y="132" text-anchor="middle" font-size="11" fill="#6b21a8">Đưa PIN về 123456 + Re-enc</text>
+
+                    <line x1="190" y1="88" x2="258" y2="56" stroke="#059669" stroke-width="1.6" marker-end="url(#st)"/>
+                    <text x="208" y="64" font-size="10.5" fill="#047857">Đúng (9000)</text>
+
+                    <line x1="190" y1="128" x2="258" y2="162" stroke="#d97706" stroke-width="1.6" marker-end="url(#st)"/>
+                    <text x="202" y="160" font-size="10.5" fill="#b45309">Sai 1 hoặc 2</text>
+
+                    <line x1="440" y1="173" x2="518" y2="173" stroke="#e11d48" stroke-width="1.6" marker-end="url(#st)"/>
+                    <text x="479" y="165" text-anchor="middle" font-size="10.5" fill="#be123c">Sai lần 3</text>
+
+                    <line x1="710" y1="168" x2="768" y2="124" stroke="#7e22ce" stroke-width="1.6" marker-end="url(#st)"/>
+                    <text x="748" y="160" font-size="10.5" fill="#6b21a8">PUK đúng</text>
+
+                    <path d="M 864 72 Q 520 -10 118 70" fill="none" stroke="#0284c7" stroke-width="1.5" stroke-dasharray="4 3" marker-end="url(#st)"/>
+                    <text x="520" y="16" text-anchor="middle" font-size="10.5" fill="#0369a1">Reset Tries = 3 (hoặc deselect() từ phiên đã xác thực về trạng thái Sẵn sàng)</text>
+                </svg>
+            </div>
+            <ol class="steps">
+                <li>Khi cài đặt Applet lên chip, <code>PinCryptoManager()</code> tạo PIN mặc định <code>123456</code>, mã PUK quản trị <code>88888888</code>, sinh 16 byte <code>pinSalt</code> ngẫu nhiên và tính <code>pinHash = SHA-1(pinSalt || PIN)</code> làm gốc khóa AES-128.</li>
+                <li>Khi sinh viên đăng nhập trên Android hoặc thao tác từ PC, lệnh <code>0x10</code> gửi PIN 4 đến 8 ký tự xuống chip. Đúng PIN trả <code>9000</code> và mở cờ <code>isValidated</code> trên RAM, sai trừ bộ đếm từ 3 xuống 2 (<code>63C2</code>), 1 (<code>63C1</code>), rồi khóa cứng (<code>6983</code>).</li>
+                <li>Khi đổi PIN ở màn hình Thẻ SV hoặc qua APDU, lệnh <code>0x11</code> kiểm tra lại PIN cũ rồi thực thi transaction cập nhật PIN mới đồng thời giải mã/tái mã hóa hồ sơ và bọc lại khóa ảnh bằng <code>pinHash</code> mới.</li>
+                <li>Khi thẻ bị khóa PIN (<code>6983</code>) hoặc bị quản trị viên khóa từ xa (<code>P1=01</code>), quản trị viên dùng PUK 8 byte qua lệnh <code>0x12 P1=00</code> để mở khóa, khôi phục bộ đếm PIN về 3, đưa PIN về <code>123456</code> và tái mã hóa toàn bộ dữ liệu theo PIN mặc định.</li>
+            </ol>
+
+            <h3 class="sub-title">3.2 Cách thực hiện trên Java Card và Android</h3>
+            <div class="grid-2">
+                <div class="panel-box">
+                    <h4>Cài đặt ở tầng Java Card</h4>
+                    <p>
+                        Cả <code>PinCryptoManager</code> (Campus) và <code>WalletPinCrypto</code> (Wallet) đều sử dụng lớp chuẩn <code>javacard.framework.OwnerPIN</code> với cấu hình giới hạn 3 lần thử (<code>PIN_TRY_LIMIT = 3</code>) và độ dài tối đa 8 byte (<code>MAX_PIN_SIZE = 8</code>, tối thiểu <code>MIN_PIN_SIZE = 4</code>). Mã PUK quản trị dài cố định 8 byte (<code>adminPuk</code>) có bộ đếm riêng <code>pukTriesRemaining = 5</code>. Thẻ chỉ chấp nhận lệnh đổi PIN <code>0x11</code> khi phiên hiện tại đã ở trạng thái <code>pin.isValidated() == true</code>.
+                    </p>
+                </div>
+                <div class="panel-box">
+                    <h4>Cài đặt ở tầng Android</h4>
+                    <p>
+                        Màn hình <code>LoginPinActivity</code> hỗ trợ bàn phím số từ 4 đến 8 ký tự: nhập đủ 8 số sẽ tự động gửi xác thực, còn PIN 4 đến 7 số người dùng bấm nút Xác nhận và bộ đệm nhập bị xóa sạch ngay khi gửi. Sau lần quét thẻ đầu tiên thành công (đã qua RSA Challenge và kiểm tra PIN trên chip), <code>PinSessionManager</code> lưu thông tin phiên trong <code>EncryptedSharedPreferences</code> kèm muối 16 byte và chuỗi băm <code>PBKDF2WithHmacSHA256</code> để mở khóa các lần mở app sau.
+                    </p>
+                </div>
+            </div>
+
+            <h3 class="sub-title">3.3 Logic xử lý chi tiết</h3>
+            <p>
+                Trong <code>handleVerifyPin()</code>, Applet kiểm tra trạng thái khóa trước khi kiểm tra độ dài: nếu <code>adminLocked == true</code> hoặc <code>pin.getTriesRemaining() == 0</code> thì trả ngay <code>6983</code> (<code>SW_AUTH_BLOCKED</code>); nếu độ dài ngoài khoảng 4 đến 8 byte thì trả <code>6700</code> (<code>SW_WRONG_LENGTH</code>) mà không trừ lượt thử của <code>OwnerPIN</code>. Nhờ thứ tự này, các lỗi khung truyền hoặc độ dài rỗng không làm khóa nhầm thẻ sinh viên.
+            </p>
+            <p>
+                Trong <code>handleChangePin()</code>, Applet đọc cấu trúc khung <code>[oldPinLen (1B)][oldPIN][newPinLen (1B)][newPIN]</code> và kiểm tra khớp chính xác <code>(short) (offset + newPinLen) == endOffset</code>, loại bỏ mọi payload dư byte bằng <code>6700</code>. Sau khi gọi <code>pin.check()</code> xác nhận lại PIN cũ, hàm <code>replacePinAndReencryptProfile()</code> đọc hồ sơ giải mã ra <code>transientBuffer</code> bằng <code>pinHash</code> cũ, giải bọc <code>wrappedAvatarKey</code> ra <code>avatarKeyScratch</code>, tính <code>keyHashBuffer</code> từ PIN mới rồi mới gọi <code>JCSystem.beginTransaction()</code> để cập nhật đồng thời <code>pin</code>, <code>pinHash</code>, <code>wrappedAvatarKey</code> và <code>encryptedStudentInfo</code> trước khi gọi <code>JCSystem.commitTransaction()</code>. Nếu xảy ra ngắt nguồn hoặc ngoại lệ giữa chừng, khối <code>finally</code> gọi <code>JCSystem.abortTransaction()</code> đưa mọi giá trị EEPROM về trạng thái trước lúc đổi PIN.
+            </p>
+
+            <h3 class="sub-title">3.4 Bảo mật và cơ chế bảo mật xung quanh mã PIN</h3>
+            <div class="security-box">
+                <h4>Bảo vệ chống dò PIN, lộ RAM và mất đồng bộ khóa</h4>
+                <ul class="plain">
+                    <li>Giới hạn số lần thử đa tầng: 3 lần sai trên chip khóa cứng bằng <code>6983</code>; 5 lần sai PUK khóa vĩnh viễn PUK bằng <code>6984</code> (<code>SW_PUK_BLOCKED</code>); 3 lần sai liên tiếp khi mở khóa offline trên Android kích hoạt cơ chế Auto-Wipe xóa toàn bộ phiên và cache mã hóa trong <code>PinSessionManager.verifyLocalSessionPin()</code>.</li>
+                    <li>So sánh hằng số thời gian (constant-time): lớp Android đối chiếu mã băm PBKDF2 qua <code>CryptoManager.constantTimeEquals()</code> nhằm tránh rò rỉ thông tin độ dài khớp qua thời gian so sánh.</li>
+                    <li>Xóa trắng bộ đệm nhạy cảm trên chip: khối <code>finally</code> của mọi hàm xử lý PIN, PUK và dữ liệu gọi <code>clearApduData(buffer)</code> để điền <code>0x00</code> toàn bộ vùng dữ liệu APDU, đồng thời xóa sạch <code>keyHashBuffer</code>, <code>avatarKeyScratch</code> và <code>transientBuffer</code> trên RAM.</li>
+                    <li>Khóa AES tạm trong RAM luôn đồng bộ transaction: <code>aesKey</code> khai báo dạng <code>TYPE_AES_TRANSIENT_DESELECT</code> và được nạp lại từ <code>pinHash</code> trước mỗi phép mã hóa hoặc giải mã, đảm bảo nếu transaction đổi PIN rollback thì khóa RAM không bao giờ lệch với <code>pinHash</code> trong EEPROM.</li>
+                    <li>Tách biệt PIN học vụ và PIN ví: <code>SmartCampusApplet</code> và <code>BankWalletApplet</code> dùng hai đối tượng <code>OwnerPIN</code> riêng biệt. Biết PIN mở cửa phòng Lab hay điểm danh không mở được quyền thanh toán trên ví nếu sinh viên đặt hai PIN khác nhau.</li>
+                </ul>
+            </div>
+
+            <h3 class="sub-title">3.5 Luồng kiểm thử PIN và PUK</h3>
+            <div class="filter-bar">
+                <button class="filter-btn active" onclick="filterRows('pin-table', 'all', this)">Tất cả (7 ca)</button>
+                <button class="filter-btn" onclick="filterRows('pin-table', 'verify', this)">Kiểm tra &amp; Khóa (3)</button>
+                <button class="filter-btn" onclick="filterRows('pin-table', 'change', this)">Đổi PIN &amp; PUK (4)</button>
+            </div>
+            <div class="table-wrap">
+                <table id="pin-table">
+                    <thead>
+                        <tr>
+                            <th>Mã ca</th>
+                            <th>Mục tiêu kiểm tra</th>
+                            <th>Chuỗi APDU Hex</th>
+                            <th>Phản hồi mong đợi</th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        <tr data-group="verify">
+                            <td><code>TC-PIN-01</code></td>
+                            <td>Chọn Applet và gửi PIN sai độ dài (3 byte) để kiểm tra không bị trừ lượt thử.</td>
+                            <td><div class="apdu-box"><button class="copy-btn" onclick="copyBox(this)">Copy</button>00 A4 04 00 0A A0 00 00 00 62 03 01 0C 06 01 00;
+80 10 00 00 03 31 32 33;</div></td>
+                            <td><span class="pill pill-sw">03 00 9000</span> rồi <span class="pill pill-err">6700</span> (vẫn giữ nguyên 3 lượt thử).</td>
+                        </tr>
+                        <tr data-group="verify">
+                            <td><code>TC-PIN-02</code></td>
+                            <td>Nhập sai PIN <code>000000</code> ba lần liên tiếp để kích hoạt khóa cứng thẻ, sau đó nhập PIN đúng <code>123456</code>.</td>
+                            <td><div class="apdu-box"><button class="copy-btn" onclick="copyBox(this)">Copy</button>80 10 00 00 06 30 30 30 30 30 30;
+80 10 00 00 06 30 30 30 30 30 30;
+80 10 00 00 06 30 30 30 30 30 30;
+80 10 00 00 06 31 32 33 34 35 36;</div></td>
+                            <td>Lần 1: <span class="pill pill-err">63C2</span>, lần 2: <span class="pill pill-err">63C1</span>, lần 3: <span class="pill pill-err">6983</span>. Nhập PIN đúng <code>123456</code> sau khi khóa vẫn trả <span class="pill pill-err">6983</span>.</td>
+                        </tr>
+                        <tr data-group="verify">
+                            <td><code>TC-PIN-03</code></td>
+                            <td>Nhập sai PIN 3 lần trên màn hình mở khóa phiên offline của Android <code>LoginPinActivity</code>.</td>
+                            <td><div class="apdu-box"><button class="copy-btn" onclick="copyBox(this)">Copy</button>// Thao tác trên UI Android khi đã có phiên cục bộ:
+// Nhập PIN sai 3 lần liên tiếp</div></td>
+                            <td><code>PinSessionManager.verifyLocalSessionPin()</code> xóa toàn bộ cache phiên (Auto-Wipe) và ép người dùng quét lại thẻ vật lý + challenge RSA.</td>
+                        </tr>
+                        <tr data-group="change">
+                            <td><code>TC-PIN-04</code></td>
+                            <td>Mở khóa bằng PUK sai (trừ 1/5 lượt), sau đó mở khóa bằng PUK đúng <code>88888888</code> và đăng nhập lại PIN mặc định.</td>
+                            <td><div class="apdu-box"><button class="copy-btn" onclick="copyBox(this)">Copy</button>80 12 00 00 08 30 30 30 30 30 30 30 30;
+80 12 00 00 08 38 38 38 38 38 38 38 38;
+80 10 00 00 06 31 32 33 34 35 36;</div></td>
+                            <td>PUK sai: <span class="pill pill-err">63C4</span>; PUK đúng: <span class="pill pill-sw">9000</span>; PIN <code>123456</code>: <span class="pill pill-sw">9000</span>.</td>
+                        </tr>
+                        <tr data-group="change">
+                            <td><code>TC-PIN-05</code></td>
+                            <td>Từ chối đổi PIN nếu có byte thừa ở cuối payload (kiểm tra biên <code>INS 0x11</code>).</td>
+                            <td><div class="apdu-box"><button class="copy-btn" onclick="copyBox(this)">Copy</button>80 11 00 00 0D 06 31 32 33 34 35 36 04 30 31 32 33 00;</div></td>
+                            <td><span class="pill pill-err">6700</span>; giữ nguyên PIN cũ <code>123456</code>.</td>
+                        </tr>
+                        <tr data-group="change">
+                            <td><code>TC-PIN-06</code></td>
+                            <td>Đổi từ PIN 6 số (<code>123456</code>) sang PIN 4 số (<code>0123</code>), thử PIN cũ thất bại rồi xác thực PIN mới.</td>
+                            <td><div class="apdu-box"><button class="copy-btn" onclick="copyBox(this)">Copy</button>80 11 00 00 0C 06 31 32 33 34 35 36 04 30 31 32 33;
+80 10 00 00 06 31 32 33 34 35 36;
+80 10 00 00 04 30 31 32 33;</div></td>
+                            <td>Đổi PIN: <span class="pill pill-sw">9000</span>; PIN cũ <code>123456</code>: <span class="pill pill-err">63C2</span>; PIN mới <code>0123</code>: <span class="pill pill-sw">9000</span>.</td>
+                        </tr>
+                        <tr data-group="change">
+                            <td><code>TC-PIN-07</code></td>
+                            <td>Đổi sang PIN 8 số (<code>00001234</code>) và kiểm tra đọc lại dữ liệu đã tái mã hóa qua <code>80 21 00</code>.</td>
+                            <td><div class="apdu-box"><button class="copy-btn" onclick="copyBox(this)">Copy</button>80 11 00 00 0E 04 30 31 32 33 08 30 30 30 30 31 32 33 34;
+80 21 00 00 00;</div></td>
+                            <td>Đổi PIN <span class="pill pill-sw">9000</span>; đọc <code>80 21 00</code> giải mã thành công dữ liệu hồ sơ cũ với PIN 8 số mới.</td>
+                        </tr>
+                    </tbody>
+                </table>
+            </div>
+        </div>
+    </section>
+
+    <!-- YEU CAU 4: TRIEN KHAI LUU THONG TIN LEN THE -->
+    <section id="req-4" class="section">
+        <div class="card">
+            <div class="section-head">
+                <h2>4. Triển khai lưu và mã hóa thông tin lên thẻ</h2>
+                <span class="badge badge-emerald">StudentProfileStore.java + PinCryptoManager.java + ImageOptimizer.java</span>
+            </div>
+
+            <h3 class="sub-title">4.1 Luồng hoạt động mã hóa và lưu trữ dữ liệu</h3>
+            <div class="diagram-wrap">
+                <svg viewBox="0 0 980 250" width="960" height="245" role="img" aria-label="Luồng mã hóa hồ sơ AES-128 CBC và ảnh AES-128 CTR trên thẻ">
+                    <defs>
+                        <marker id="df" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto">
+                            <path d="M 0 1 L 10 5 L 0 9 z" fill="#0f172a"/>
+                        </marker>
+                    </defs>
+                    <rect x="20" y="16" width="210" height="58" rx="10" fill="#fef3c7" stroke="#d97706" stroke-width="1.5"/>
+                    <text x="125" y="40" text-anchor="middle" font-size="12.5" font-weight="700" fill="#92400e">PIN + pinSalt (16B)</text>
+                    <text x="125" y="59" text-anchor="middle" font-size="11" fill="#b45309">SHA-1 -&gt; pinHash[0..15] (128-bit)</text>
+
+                    <rect x="20" y="96" width="210" height="62" rx="10" fill="#e0f2fe" stroke="#0284c7" stroke-width="1.5"/>
+                    <text x="125" y="122" text-anchor="middle" font-size="12.5" font-weight="700" fill="#0c4a6e">Hồ sơ SV (INS 0x20 / 0x21)</text>
+                    <text x="125" y="142" text-anchor="middle" font-size="11" fill="#0369a1">1 đến 240B UTF-8 -&gt; Đệm PKCS#7</text>
+
+                    <rect x="295" y="96" width="260" height="62" rx="10" fill="#ffffff" stroke="#0f172a" stroke-width="1.5"/>
+                    <text x="425" y="121" text-anchor="middle" font-size="12.5" font-weight="700" fill="#0f172a">AES-128 CBC (trong RAM)</text>
+                    <text x="425" y="141" text-anchor="middle" font-size="11" fill="#334155">Khóa: pinHash[0..15], IV = 0 (16B)</text>
+
+                    <rect x="630" y="96" width="320" height="62" rx="10" fill="#d1fae5" stroke="#059669" stroke-width="1.5"/>
+                    <text x="790" y="121" text-anchor="middle" font-size="12.5" font-weight="700" fill="#065f46">encryptedStudentInfo (256B EEPROM)</text>
+                    <text x="790" y="141" text-anchor="middle" font-size="11" fill="#047857">Copy vào EEPROM trong Transaction; P1=01 đọc bản mã</text>
+
+                    <rect x="20" y="176" width="210" height="62" rx="10" fill="#eef2ff" stroke="#4f46e5" stroke-width="1.5"/>
+                    <text x="125" y="201" text-anchor="middle" font-size="12.5" font-weight="700" fill="#312e81">Ảnh WebP (INS 0x22 / 0x23)</text>
+                    <text x="125" y="221" text-anchor="middle" font-size="11" fill="#4338ca">Chunk tối đa 240B + Offset P1-P2</text>
+
+                    <rect x="295" y="176" width="260" height="62" rx="10" fill="#ffffff" stroke="#0f172a" stroke-width="1.5"/>
+                    <text x="425" y="200" text-anchor="middle" font-size="12.5" font-weight="700" fill="#0f172a">AES-128 CTR (Key-Wrapping)</text>
+                    <text x="425" y="219" text-anchor="middle" font-size="11" fill="#334155">Giải bọc wrappedAvatarKey -&gt; CTR "AVAT"||block</text>
+
+                    <rect x="630" y="176" width="320" height="62" rx="10" fill="#d1fae5" stroke="#059669" stroke-width="1.5"/>
+                    <text x="790" y="201" text-anchor="middle" font-size="12.5" font-weight="700" fill="#065f46">avatarBuffer (8192B EEPROM)</text>
+                    <text x="790" y="221" text-anchor="middle" font-size="11" fill="#047857">Đổi PIN chỉ re-wrap 16B wrappedAvatarKey; 0x23 đòi PIN</text>
+
+                    <line x1="230" y1="45" x2="425" y2="94" stroke="#d97706" stroke-width="1.5" marker-end="url(#df)"/>
+                    <line x1="230" y1="45" x2="425" y2="174" stroke="#d97706" stroke-width="1.5" stroke-dasharray="4 3" marker-end="url(#df)"/>
+                    <line x1="230" y1="127" x2="293" y2="127" stroke="#0f172a" stroke-width="1.5" marker-end="url(#df)"/>
+                    <line x1="555" y1="127" x2="628" y2="127" stroke="#0f172a" stroke-width="1.5" marker-end="url(#df)"/>
+                    <line x1="230" y1="207" x2="293" y2="207" stroke="#0f172a" stroke-width="1.5" marker-end="url(#df)"/>
+                    <line x1="555" y1="207" x2="628" y2="207" stroke="#0f172a" stroke-width="1.5" marker-end="url(#df)"/>
+                </svg>
+            </div>
+            <p>
+                Quá trình ghi dữ liệu thực hiện từ Phòng Đào tạo (chế độ Admin trên Android hoặc script <code>.scr</code> trên PC) sau khi mở phiên PIN hoặc phiên Admin PUK (<code>80 12 02</code>). Dữ liệu văn bản đi qua <code>INS 0x20</code> trong một gói duy nhất, còn ảnh chân dung được nén trước trên máy khách về định dạng WebP 150x150px dưới ngưỡng 8 KB rồi truyền từng mảnh qua <code>INS 0x22</code>. Khi đọc ra, ứng dụng gửi <code>INS 0x21 P1=00</code> để lấy bản rõ hồ sơ và lặp <code>INS 0x23</code> tăng dần offset để ghép lại ảnh gốc.
+            </p>
+
+            <h3 class="sub-title">4.2 Cách thực hiện định dạng hồ sơ và ảnh</h3>
+            <div class="grid-2">
+                <div class="panel-box">
+                    <h4>Hồ sơ định danh UTF-8 (1 đến 240 byte)</h4>
+                    <p>
+                        Thông tin sinh viên lưu dưới chuỗi UTF-8 phân tách bằng dấu gạch đứng <code>MSSV|HoTen|NgaySinh|Lop|Khoa</code> (ví dụ <code>CT070318|Vu Ngoc Hai|15/08/2003|CT7C|CNTT</code>). Dung lượng tối đa 240 byte chừa đúng 16 byte cuối của bộ đệm 256 byte để đệm PKCS#7 theo bội số khối AES 128-bit.
+                    </p>
+                </div>
+                <div class="panel-box">
+                    <h4>Ảnh chân dung WebP phân mảnh (tối đa 8192 byte)</h4>
+                    <p>
+                        Trên Android, lớp <code>ImageOptimizer</code> cắt và nén ảnh về 150x150px chuẩn WebP để dung lượng nằm gọn trong vùng nhớ 8192 byte của EEPROM trên chip Java Card. Khung APDU truyền tải dùng 2 byte <code>P1-P2</code> làm vị trí offset (big-endian) và phần dữ liệu tối đa 240 byte mỗi gói nhằm tương thích hoàn toàn với khung chuẩn không mở rộng (standard APDU) của chuẩn ISO 7816-4.
+                    </p>
+                </div>
+            </div>
+
+            <h3 class="sub-title">4.3 Logic xử lý ghi, đọc và kiểm tra biên</h3>
+            <p>
+                Trong <code>handleSetStudentInfo()</code>, Applet kiểm tra độ dài <code>len</code> phải thỏa <code>1 &lt;= len &lt;= 240</code> và khớp <code>apdu.getIncomingLength()</code>; bất kỳ gói nào dài từ 241 byte trở lên (ví dụ <code>LC = F1</code>) hoặc bằng 0 đều bị từ chối ngay bằng <code>6700</code> trước khi chạm vào EEPROM. Tiếp theo, số byte đệm PKCS#7 được tính theo công thức <code>paddedLen = ((len + 16) / 16) * 16</code> và điền giá trị <code>padValue = (byte) (paddedLen - len)</code> vào phần cuối <code>transientBuffer</code>. Quá trình mã hóa AES-128 CBC diễn ra hoàn toàn trên RAM, sau đó mới dùng <code>Util.arrayCopy()</code> bên trong <code>JCSystem.beginTransaction()</code> để ghi đè <code>encryptedStudentInfo</code> và cập nhật <code>encryptedInfoLength</code>, <code>plainInfoLength</code>.
+            </p>
+            <p>
+                Ở lệnh đọc <code>handleGetStudentInfo()</code>, nếu chưa ghi hồ sơ (<code>encryptedInfoLength == 0</code>), chip trả <code>6A83</code> (<code>SW_RECORD_NOT_FOUND</code>). Chế độ <code>P1=01</code> trả trực tiếp bản mã thô để đối chiếu kiểm chứng mã hóa, còn chế độ <code>P1=00</code> yêu cầu đã xác thực PIN trước khi giải mã và gửi trả đúng <code>plainInfoLength</code> byte. Với ảnh chân dung, <code>handleUploadAvatarChunk()</code> kiểm tra <code>0 &lt;= chunkLen &lt;= 240</code> (lỗi trả <code>6700</code>) và <code>offset + chunkLen &lt;= 8192</code> (lỗi trả <code>6A84</code> <code>SW_FILE_FULL</code>); khi ghi tại <code>offset == 0</code> thì cập nhật lại <code>avatarLength</code> cho ảnh mới. Lệnh tải ảnh <code>handleDownloadAvatarChunk()</code> trả mảng 0 byte kèm <code>9000</code> khi <code>offset &gt;= avatarLength</code> để báo điểm kết thúc luồng tải.
+            </p>
+
+            <h3 class="sub-title">4.4 Bảo mật và cơ chế bảo mật lưu trữ trên thẻ</h3>
+            <div class="security-box">
+                <h4>Mã hóa tại chỗ (Encryption at Rest) và Key-Wrapping theo từng thẻ</h4>
+                <ul class="plain">
+                    <li>Dữ liệu luôn ở dạng bản mã trong EEPROM: cả <code>encryptedStudentInfo</code> (AES-128 CBC) và <code>avatarBuffer</code> (AES-128 CTR) không bao giờ tồn tại ở dạng bản rõ bên trong bộ nhớ bền vững EEPROM của chip.</li>
+                    <li>Kháng tấn công từ điển qua muối riêng <code>pinSalt</code>: dù hai thẻ cùng dùng PIN mặc định <code>123456</code> và ghi cùng chuỗi dữ liệu rõ, khóa AES 128-bit <code>pinHash[0..15]</code> được dẫn xuất từ <code>SHA-1(pinSalt || PIN)</code> với 16 byte muối ngẫu nhiên khác nhau nên bản mã xuất ra hoàn toàn khác biệt.</li>
+                    <li>Cơ chế bọc khóa 2 tầng cho ảnh (Key-Wrapping): khóa mã hóa ảnh thực sự là một khóa ngẫu nhiên 16 byte được bọc bằng <code>pinHash</code> để lưu vào <code>wrappedAvatarKey</code>. Nhờ khối đếm CTR cấu trúc <code>"AVAT" || 0x00..00 (10B) || blockIdx (2B)</code>, thẻ vừa giải mã ngẫu nhiên được từng chunk tại bất kỳ offset nào, vừa chỉ cần bọc lại đúng 16 byte <code>wrappedAvatarKey</code> khi đổi PIN thay vì phải ghi lại toàn bộ 8192 byte ảnh vào transaction buffer giới hạn của Java Card.</li>
+                    <li>Kiểm soát truy cập nghiêm ngặt: đọc hồ sơ rõ (<code>0x21 P1=00</code>) và tải ảnh (<code>0x23</code>) bắt buộc đã xác thực PIN (<code>6982</code> nếu chưa nhập PIN); ghi hồ sơ (<code>0x20</code>) và ghi ảnh (<code>0x22</code>) chỉ mở khi đã xác thực PIN hoặc có phiên Admin PUK hợp lệ trên RAM.</li>
+                    <li>Chống rách dữ liệu khi rút thẻ đột ngột (Card Tearing): phép mã hóa thực hiện trên RAM <code>transientBuffer</code> trước, việc cập nhật mảng EEPROM và biến độ dài nằm gọn trong một transaction nguyên tử của Java Card.</li>
+                </ul>
+            </div>
+
+            <h3 class="sub-title">4.5 Luồng kiểm thử lưu trữ và mã hóa dữ liệu trên thẻ</h3>
+            <div class="table-wrap">
+                <table>
+                    <thead>
+                        <tr>
+                            <th>Mã ca</th>
+                            <th>Nội dung kiểm thử</th>
+                            <th>Lệnh APDU kiểm chứng</th>
+                            <th>Điều kiện đạt</th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        <tr>
+                            <td><code>TC-DATA-01</code></td>
+                            <td>Đọc hồ sơ trống ở cả hai chế độ <code>P1=00</code> và <code>P1=01</code> ngay khi mới cài Applet.</td>
+                            <td><div class="apdu-box"><button class="copy-btn" onclick="copyBox(this)">Copy</button>80 21 00 00 00;
+80 21 01 00 00;</div></td>
+                            <td>Cả hai lệnh trả <span class="pill pill-err">6A83</span> (chưa có bản ghi).</td>
+                        </tr>
+                        <tr>
+                            <td><code>TC-DATA-02</code></td>
+                            <td>Ghi hồ sơ mẫu <code>CT070318|Vu Ngoc Hai|15/08/2003|CT7C|CNTT</code> (41 byte), đọc bản mã thô và bản rõ giải mã.</td>
+                            <td><div class="apdu-box"><button class="copy-btn" onclick="copyBox(this)">Copy</button>80 20 00 00 29 43 54 30 37 30 33 31 38 7C 56 75 20 4E 67 6F 63 20 48 61 69 7C 31 35 2F 30 38 2F 32 30 30 33 7C 43 54 37 43 7C 43 4E 54 54;
+80 21 01 00 00;
+80 21 00 00 00;</div></td>
+                            <td><code>P1=01</code> trả 48 byte bản mã AES-128 CBC; <code>P1=00</code> trả lại đúng 41 byte bản rõ ban đầu.</td>
+                        </tr>
+                        <tr>
+                            <td><code>TC-DATA-03</code></td>
+                            <td>Kiểm thử biên đệm PKCS#7 tại 15, 16, 17, 239, 240 byte và từ chối quá giới hạn ở 241 byte (<code>02-padding-max-puk.scr</code>).</td>
+                            <td><div class="apdu-box"><button class="copy-btn" onclick="copyBox(this)">Copy</button>// Ghi 15B -&gt; Cipher 16B; Ghi 16B -&gt; Cipher 32B; Ghi 240B -&gt; Cipher 256B
+// Ghi 241B (LC = F1):
+80 20 00 00 F1 ... (241 bytes);</div></td>
+                            <td>Các cặp độ dài bản rõ/bản mã khớp 15/16, 16/32, 17/32, 239/240, 240/256; gói 241 byte trả <span class="pill pill-err">6700</span> và giữ nguyên dữ liệu cũ.</td>
+                        </tr>
+                        <tr>
+                            <td><code>TC-DATA-04</code></td>
+                            <td>Kiểm chứng tác dụng của <code>pinSalt</code> trên 2 instance cài mới độc lập A và B (script <code>03-salt-instance.scr</code>).</td>
+                            <td><div class="apdu-box"><button class="copy-btn" onclick="copyBox(this)">Copy</button>80 10 00 00 06 31 32 33 34 35 36;
+80 20 00 00 03 61 62 63;
+80 21 01 00 00;</div></td>
+                            <td>Cùng PIN <code>123456</code> và chuỗi <code>abc</code>, hai thẻ trả về bản mã 16 byte khác nhau hoàn toàn.</td>
+                        </tr>
+                        <tr>
+                            <td><code>TC-DATA-05</code></td>
+                            <td>Kiểm chứng tải ảnh đòi PIN và mã hóa/giải mã ảnh theo chunk <code>0x22</code>/<code>0x23</code> tại offset 0 và offset 4 (vắt qua đổi PIN).</td>
+                            <td><div class="apdu-box"><button class="copy-btn" onclick="copyBox(this)">Copy</button>// Chưa verify PIN:
+80 23 00 00 00;
+// Đã verify PIN: ghi 4B tại offset 0, 3B tại offset 4, đọc lại:
+80 22 00 00 04 52 49 46 46;
+80 22 00 04 03 41 42 43;
+80 23 00 00 07;
+80 23 00 04 03;</div></td>
+                            <td>Trước PIN trả <span class="pill pill-err">6982</span>; sau PIN đọc offset 0 trả <code>52 49 46 46 41 42 43 9000</code> và offset 4 trả <code>41 42 43 9000</code>, kể cả sau khi đổi PIN.</td>
+                        </tr>
+                        <tr>
+                            <td><code>TC-DATA-06</code></td>
+                            <td>Kiểm chứng giữ bền vững NVM sau khi reset thẻ và tái mã hóa khi đổi PIN hoặc mở khóa PUK (<code>04</code> và <code>05</code>).</td>
+                            <td><div class="apdu-box"><button class="copy-btn" onclick="copyBox(this)">Copy</button>// Sau khi đổi PIN sang 0123 và reset giữ NVM:
+00 A4 04 00 0A A0 00 00 00 62 03 01 0C 06 01 00;
+80 10 00 00 04 30 31 32 33;
+80 21 00 00 00;
+80 21 01 00 00;</div></td>
+                            <td>Xác thực được bằng PIN mới <code>0123</code>; bản mã đổi khác trước khi đổi PIN và giải mã ra đủ 240 byte ban đầu.</td>
+                        </tr>
+                    </tbody>
+                </table>
+            </div>
+        </div>
+    </section>
+
+    <!-- MA TRAN BAO MAT DA LOP -->
+    <section id="security-matrix" class="section">
+        <div class="card">
+            <div class="section-head">
+                <h2>5. Ma trận tổng hợp bảo mật và cơ chế phòng vệ đa lớp</h2>
+                <span class="badge badge-emerald">Java Card + BridgeServer + Android</span>
+            </div>
+            <p>
+                Bảng dưới đây tổng hợp các nguy cơ bảo mật chính của hệ thống thẻ thông minh và biện pháp kỹ thuật đã triển khai ở từng lớp kèm dấu hiệu kiểm chứng khi bảo vệ.
+            </p>
+            <div class="filter-bar">
+                <button class="filter-btn active" onclick="filterRows('sec-table', 'all', this)">Tất cả các lớp (9)</button>
+                <button class="filter-btn" onclick="filterRows('sec-table', 'card', this)">Java Card (5)</button>
+                <button class="filter-btn" onclick="filterRows('sec-table', 'bridge', this)">PC Bridge &amp; SQLite (2)</button>
+                <button class="filter-btn" onclick="filterRows('sec-table', 'android', this)">Android App (2)</button>
+            </div>
+            <div class="table-wrap">
+                <table id="sec-table">
+                    <thead>
+                        <tr>
+                            <th>Lớp</th>
+                            <th>Nguy cơ / Yêu cầu bảo mật</th>
+                            <th>Cơ chế phòng vệ đã cài đặt</th>
+                            <th>File thực thi</th>
+                            <th>Bằng chứng kiểm chứng</th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        <tr data-group="card">
+                            <td>Java Card</td>
+                            <td>Dò vét mã PIN và PUK</td>
+                            <td><code>OwnerPIN</code> giới hạn 3 lần thử; bộ đếm PUK giới hạn 5 lần thử; lỗi độ dài trả <code>6700</code> không trừ lượt.</td>
+                            <td><code>PinCryptoManager.java</code>, <code>WalletPinCrypto.java</code></td>
+                            <td><code>63C2</code>, <code>63C1</code>, <code>6983</code>, <code>6984</code></td>
+                        </tr>
+                        <tr data-group="card">
+                            <td>Java Card</td>
+                            <td>Đọc trộm EEPROM hoặc dùng cùng bản mã để suy luận dữ liệu giữa 2 thẻ</td>
+                            <td>Mã hóa hồ sơ AES-128 CBC, mã hóa ảnh AES-128 CTR qua <code>wrappedAvatarKey</code>, dẫn xuất khóa từ <code>SHA-1(pinSalt || PIN)</code> với muối ngẫu nhiên 16B riêng từng thẻ.</td>
+                            <td><code>PinCryptoManager.java</code>, <code>StudentProfileStore.java</code></td>
+                            <td><code>80 21 01</code> xuất ciphertext khác nhau giữa 2 thẻ; <code>03-salt-instance.scr</code></td>
+                        </tr>
+                        <tr data-group="card">
+                            <td>Java Card</td>
+                            <td>Đọc lén RAM hoặc sót PIN trong APDU buffer</td>
+                            <td>Khóa <code>aesKey</code> và buffer tạm dùng <code>CLEAR_ON_DESELECT</code>; hàm <code>clearApduData()</code> và <code>finally</code> điền <code>0x00</code> toàn bộ sau khi chạy lệnh.</td>
+                            <td><code>PinCryptoManager.java</code>, <code>StudentProfileStore.java</code></td>
+                            <td>Kiểm tra mã nguồn + <code>BridgeRegressionTest</code></td>
+                        </tr>
+                        <tr data-group="card">
+                            <td>Java Card</td>
+                            <td>Mất đồng bộ dữ liệu hoặc mất khóa khi ngắt nguồn giữa lúc đổi PIN / ghi hồ sơ</td>
+                            <td><code>JCSystem.beginTransaction()</code> bọc thao tác copy EEPROM và <code>abortTransaction()</code> trong <code>finally</code>; <code>aesKey</code> nạp lại từ <code>pinHash</code> trước mỗi lần dùng.</td>
+                            <td><code>PinCryptoManager.java</code>, <code>StudentProfileStore.java</code></td>
+                            <td><code>04-persistent-before.scr</code>, <code>05-persistent-after.scr</code>, <code>task1-pin-aes.scr</code>, <code>06/07-rollback</code></td>
+                        </tr>
+                        <tr data-group="card">
+                            <td>Java Card</td>
+                            <td>Thẻ giả mạo, ký giả biên lai hoặc lộ PIN qua ranh giới Applet</td>
+                            <td>Java Card Firewall tách 2 package, <code>deselect()</code> xóa phiên PIN, RSA-1024 sinh và ký trong chip, <code>INS 0x14</code> chặn &lt;16B (<code>6700</code>) và đòi PIN với &gt;16B.</td>
+                            <td><code>SmartCampusApplet.java</code>, <code>PinCryptoManager.java</code></td>
+                            <td><code>TC-ARCH-01</code>, <code>TC-ARCH-02</code>, <code>80 13 01</code></td>
+                        </tr>
+                        <tr data-group="bridge">
+                            <td>PC Bridge</td>
+                            <td>Truy cập trái phép API quản trị, XSS và lộ mật khẩu cán bộ</td>
+                            <td>Bearer token 8 giờ + RBAC <code>requireRoles()</code> (<code>401</code>/<code>403</code>), mật khẩu bảng <code>admin_accounts</code> lưu SHA-256 kèm muối, DOM thoát HTML bằng <code>escHtml()</code>.</td>
+                            <td><code>BridgeServer.java</code>, <code>DatabaseManager.java</code></td>
+                            <td><code>TC-UI-01</code>, <code>BridgeRegressionTest</code></td>
+                        </tr>
+                        <tr data-group="bridge">
+                            <td>PC Bridge</td>
+                            <td>Rớt kết nối đầu đọc khiến giao dịch chạy lặp lên thẻ ảo, hoặc thẻ ảo mạo danh thẻ vật lý</td>
+                            <td><code>dropPcscReader()</code> chỉ mở lại thẻ ảo khi có lệnh <code>00 A4</code> (còn lại trả <code>6F00</code>); <code>getVirtualCardPublicKey()</code> tách khóa thẻ ảo theo MSSV.</td>
+                            <td><code>BridgeServer.java</code></td>
+                            <td><code>TC-UI-02</code>, <code>TC-UI-04</code></td>
+                        </tr>
+                        <tr data-group="android">
+                            <td>Android App</td>
+                            <td>Đánh cắp điện thoại và dò PIN mở khóa phiên cục bộ</td>
+                            <td>Lưu phiên trong <code>EncryptedSharedPreferences</code>, xác thực PIN bằng <code>PBKDF2WithHmacSHA256</code> + <code>constantTimeEquals()</code>, tự xóa phiên (Auto-Wipe) sau 3 lần sai.</td>
+                            <td><code>PinSessionManager.java</code>, <code>CryptoManager.java</code></td>
+                            <td><code>TC-PIN-03</code>, <code>15/15 Android Unit Tests PASS</code> (<code>AdminPresentationTest</code>, <code>ApduClientTransportTest</code>, <code>StreamUtilsTest</code>)</td>
+                        </tr>
+                        <tr data-group="android">
+                            <td>Android App</td>
+                            <td>Sinh viên tự ý sửa định danh/ảnh thẻ hoặc lộ chuỗi kỹ thuật trên giao diện người dùng</td>
+                            <td>Khóa chế độ chỉ đọc hồ sơ trên <code>CardProfileFragment</code>, tách riêng màn hình quản trị hiện đại <code>AdminDashboardActivity</code> (thẻ thống kê, bộ lọc trạng thái, bottom sheet và nhật ký ngôn ngữ tự nhiên), xóa bộ đệm nhập PIN ngay sau khi gửi.</td>
+                            <td><code>CardProfileFragment.java</code>, <code>AdminDashboardActivity.java</code>, <code>LoginPinActivity.java</code></td>
+                            <td>Kiểm thử giao diện trực tiếp trên SM-A366B</td>
+                        </tr>
+                    </tbody>
+                </table>
+            </div>
+        </div>
+    </section>
+
+    <!-- SCRIPT VA DEMO -->
+    <section id="demo-suite" class="section">
+        <div class="card">
+            <div class="section-head">
+                <h2>6. Danh mục script kiểm thử và trình tự demo Lần 1</h2>
+                <span class="badge badge-emerald">Sẵn sàng bảo vệ Lần 1</span>
+            </div>
+
+            <div class="grid-2">
+                <div class="panel-box">
+                    <h4>Bộ script kiểm thử trong <code>javacard-applet/scripts/</code></h4>
+                    <ul class="plain">
+                        <li><code>the_1_vu_ngoc_hai.scr</code> đến <code>the_3_tran_thu_ha.scr</code>: nạp nhanh hồ sơ 3 sinh viên mẫu (<code>CT070318</code>, <code>CT070301</code>, <code>CT070322</code>), sinh cặp khóa RSA và đọc kiểm tra giải mã.</li>
+                        <li><code>test_apdu_full.scr</code>: kịch bản tổng hợp 2 Applet gồm sai PIN 3 lần, PUK, xuất khóa RSA, ký challenge 16B, ghi/đọc hồ sơ AES, điểm danh, thư viện và ví <code>0x40</code> đến <code>0x42</code>.</li>
+                        <li><code>task1-acceptance/01-empty-profile.scr</code> đến <code>05-persistent-after.scr</code>: kiểm chứng hồ sơ rỗng, biên PKCS#7 240/241B, mở khóa PUK, muối <code>pinSalt</code> theo thẻ và giữ dữ liệu NVM.</li>
+                        <li><code>task1-acceptance/06-rollback-trigger.scr</code> và <code>07-rollback-after.scr</code>: khung thử nghiệm gián đoạn trước <code>commitTransaction()</code>.</li>
+                        <li><code>task1-acceptance/08-business-regression.scr</code>: hồi quy đủ hai Applet kèm kiểm tra <code>80 23</code> trả <code>6982</code> trước PIN, đọc/ghi chunk ảnh và từ chối <code>80 13</code>/<code>80 14</code> trái phép.</li>
+                    </ul>
+                </div>
+                <div class="panel-box">
+                    <h4>Kết quả chạy bộ kiểm thử tự động</h4>
+                    <div class="apdu-box"><button class="copy-btn" onclick="copyBox(this)">Copy</button>bridge-server\run-tests.bat
+gradlew.bat --offline testDebugUnitTest assembleDebug</div>
+                    <p>
+                        Bộ test <code>BridgeRegressionTest</code> đạt 36/36 ca PASS (bao gồm đăng nhập thẻ ảo sau restart, giữ nguyên cấu hình thẻ khi gắn lại, biên <code>INS 0x11</code>/<code>0x13</code>/<code>0x14</code>/<code>0x23</code>, muối AES theo từng thẻ, bảo vệ replay ví, Live APDU Monitor và lọc sạch nhật ký kỹ thuật). Bộ build Android đạt 15/15 unit test PASS (<code>AdminPresentationTest</code> 9 ca, <code>ApduClientTransportTest</code> 3 ca, <code>StreamUtilsTest</code> 2 ca, <code>ExampleUnitTest</code> 1 ca) với APK biên dịch thành công ở <code>minSdk = 24</code>.
+                    </p>
+                    <p>
+                        Hai package Java Card <code>smartstudent</code> và <code>bankwallet</code> biên dịch bằng <code>ecj.jar</code> chuẩn 1.7 và chuyển sang tệp CAP qua converter 2.2.2 (cờ <code>-i</code>) đạt 0 lỗi, 0 cảnh báo.
+                    </p>
+                </div>
+            </div>
+
+            <h3 class="sub-title">Trình tự demo nhanh 5 phút cho buổi kiểm tra Lần 1</h3>
+            <ol class="steps">
+                <li>Chạy <code>bridge-server\start-bridge-server.bat</code> và mở trình duyệt tới <code>http://localhost:8080</code>, đăng nhập tài khoản <code>admin / admin123</code> để trình bày giao diện 5 tab trên máy tính và cơ sở dữ liệu 10 bảng trong SQLite.</li>
+                <li>Mở tab Live APDU Monitor trên màn hình máy tính lớn, đồng thời mở App Android trên điện thoại (đã bật <code>adb reverse tcp:8080 tcp:8080</code>) để người chấm theo dõi từng gói APDU Hex đi qua <code>/api/apdu</code> theo thời gian thực.</li>
+                <li>Trên JCIDE Simulator (hoặc qua bảng nhập APDU của Web Console), chạy <code>01-empty-profile.scr</code> hoặc gửi chuỗi thử sai PIN 3 lần (<code>63C2</code>, <code>63C1</code>, <code>6983</code>) rồi thực hiện mở khóa PUK <code>80 12 00 00 08 [PUK]</code> (<code>9000</code>).</li>
+                <li>Đăng nhập chế độ Phòng Đào tạo trên Android (hoặc nạp <code>the_1_vu_ngoc_hai.scr</code>), lưu hồ sơ và ảnh WebP lên thẻ, rồi nhấn nút đọc nhanh <code>80 21 01</code> và <code>80 13 01</code> trên Live APDU Monitor để đối chiếu trực tiếp bản mã AES-128 CBC và Modulus RSA-1024 với dữ liệu rõ đang hiển thị trên điện thoại.</li>
+                <li>Trên ứng dụng Android chế độ Sinh viên, đổi mã PIN từ <code>123456</code> sang mã mới (4 đến 8 số), đăng nhập lại bằng PIN mới và kiểm tra lại hồ sơ, ảnh chân dung để chứng minh dữ liệu đã tự động tái mã hóa nguyên tử trên thẻ.</li>
+            </ol>
+        </div>
+    </section>
+
+</main>
+
+<script>
+    function copyBox(btn) {
+        const box = btn.parentElement;
+        const raw = box.innerText.replace(/^Copy\s*/i, '').trim();
+        if (navigator.clipboard && navigator.clipboard.writeText) {
+            navigator.clipboard.writeText(raw).then(() => {
+                btn.textContent = 'Đã chép';
+                setTimeout(() => { btn.textContent = 'Copy'; }, 1200);
+            });
+        }
+    }
+
+    function filterRows(tableId, group, activeBtn) {
+        const bar = activeBtn.parentElement;
+        bar.querySelectorAll('.filter-btn').forEach(b => b.classList.remove('active'));
+        activeBtn.classList.add('active');
+        const rows = document.querySelectorAll('#' + tableId + ' tbody tr');
+        rows.forEach(tr => {
+            if (group === 'all' || tr.getAttribute('data-group') === group) {
+                tr.style.display = '';
+            } else {
+                tr.style.display = 'none';
+            }
+        });
+    }
+
+    const navLinks = document.querySelectorAll('.nav-link');
+    navLinks.forEach(link => {
+        link.addEventListener('click', () => {
+            navLinks.forEach(l => l.classList.remove('active'));
+            link.classList.add('active');
+        });
+    });
+</script>
+</body>
+</html>
