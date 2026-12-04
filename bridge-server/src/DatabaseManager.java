@@ -1,4 +1,5 @@
 import java.io.File;
+import java.math.BigInteger;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.SecureRandom;
@@ -2702,6 +2703,32 @@ public class DatabaseManager {
             System.err.println("[SQLite DB] Error reading card public key: " + e.getMessage());
         }
         return null;
+    }
+
+    /**
+     * "studentId|fullName|dob|className|department" of the card registered with this campus key. Empty when no
+     * student has it, or when several have it and the key cannot tell whose card it is.
+     */
+    public static synchronized String findCardInfoByPublicKey(String modulusHex) {
+        if (modulusHex == null || modulusHex.isEmpty()) return "";
+        BigInteger modulus = new BigInteger(modulusHex, 16);
+        String info = "";
+        String sql = "SELECT student_id, full_name, dob, class_name, department, public_key_modulus_hex FROM cards";
+        try (Connection conn = getConnection();
+             PreparedStatement ps = conn.prepareStatement(sql);
+             ResultSet rs = ps.executeQuery()) {
+            while (rs.next()) {
+                String stored = rs.getString(6) != null ? rs.getString(6).replaceAll("[^0-9A-Fa-f]", "") : "";
+                if (stored.isEmpty() || !new BigInteger(stored, 16).equals(modulus)) continue;
+                if (!info.isEmpty()) return "";
+                info = rs.getString(1) + "|" + rs.getString(2) + "|" + rs.getString(3) + "|" + rs.getString(4)
+                        + "|" + rs.getString(5);
+            }
+        } catch (Exception e) {
+            System.err.println("[SQLite DB] Error finding card by public key: " + e.getMessage());
+            return "";
+        }
+        return info;
     }
 
     public static synchronized boolean updateCardPublicKey(String studentId, String modulusHex, String exponentHex) {
