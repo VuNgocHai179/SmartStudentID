@@ -2268,8 +2268,9 @@ public class BridgeServer {
     }
 
     /**
-     * One action of the PC station on the campus applet of the card in the reader: STATUS, READ, WRITE, CHANGE_PIN
-     * or UNBLOCK. The last SELECT ends the PIN session and gives the tries left shown on the page.
+     * One action of the PC station on the campus applet of the card in the reader: STATUS, AUTH, READ, WRITE,
+     * CHANGE_PIN or UNBLOCK. AUTH needs no PIN: the card signs a random challenge and the signature must match the
+     * public key registered for its student, which a copy without the private key cannot do. The last SELECT ends the PIN session and gives the tries left shown on the page.
      */
     private static synchronized String operateReaderCard(String action, String pin, String newPin, String puk,
                                                          String[] profile, String actor, String role) {
@@ -2295,11 +2296,39 @@ public class BridgeServer {
         String message = "";
         String sid = readerStudentId();
         String[] shown = null;
+        byte[] challenge = null;
+        byte[] signature = new byte[0];
         work:
         try {
             if ("STATUS".equals(action)) {
                 ok = true;
                 message = "Đã đọc trạng thái thẻ.";
+                break work;
+            }
+            if ("AUTH".equals(action)) {
+                if (sid.isEmpty()) {
+                    message = "Không nhận ra thẻ này: khóa công khai của thẻ chưa được đăng ký cho sinh viên nào.";
+                    break work;
+                }
+                challenge = new byte[16];
+                SECURE_RANDOM.nextBytes(challenge);
+                byte[] resp = transmitAndTraceInspect(new CommandAPDU(0x80, 0x14, 0, 0, challenge, 256).getBytes());
+                sw = extractSw(resp);
+                if (sw != 0x9000) {
+                    message = "Thẻ chưa ký được chuỗi ngẫu nhiên. " + readerSwMessage(sw);
+                    break work;
+                }
+                signature = Arrays.copyOf(resp, resp.length - 2);
+                if (!verifyIdentityQrSignature(sid, challenge, signature)) {
+                    message = "Chữ ký không khớp khóa công khai đã đăng ký của " + sid + ". Đây không phải thẻ đã cấp.";
+                    DatabaseManager.recordApduTransaction(sid, "RSA_AUTH_FAILED", 0x0014,
+                            "Xác thực thẻ tại trạm PC thất bại: thẻ không khớp với thẻ đã đăng ký", bytesToHex(signature));
+                    break work;
+                }
+                String cardStatus = DatabaseManager.getCardStatus(sid);
+                ok = !"REVOKED".equals(cardStatus) && !"EXPIRED".equals(cardStatus);
+                message = ok ? "Thẻ thật: chữ ký khớp khóa công khai đã đăng ký của " + sid + "."
+                        : "Chữ ký đúng nhưng không được dùng thẻ này. " + blockedCardMessage(cardStatus);
                 break work;
             }
             if ("UNBLOCK".equals(action)) {
@@ -2421,12 +2450,15 @@ public class BridgeServer {
             end = transmitAndTraceInspect(hexToBytes(SELECT_CAMPUS_HEX));
             if ((physical && !cardReader.isAttached()) || extractSw(end) != 0x9000 || end.length < 4) end = null;
         }
-        return readerCardJson(ok, message, sw, end, sid, shown, dbUpdated);
+        String json = readerCardJson(ok, message, sw, end, sid, shown, dbUpdated);
+        return challenge == null ? json : json.substring(0, json.length() - 1)
+                + ",\"challengeHex\":\"" + bytesToHex(challenge)
+                + "\",\"signatureHex\":\"" + bytesToHex(signature) + "\"}";
     }
 
     /** Why the request must not reach the card, or null. A badly typed PIN or PUK never uses up a try. */
     private static String readerInputError(String action, String pin, String newPin, String puk, String[] profile) {
-        if ("STATUS".equals(action)) return null;
+        if ("STATUS".equals(action) || "AUTH".equals(action)) return null;
         if ("UNBLOCK".equals(action)) {
             return puk.matches("[0-9]{8}") ? null : "Mã PUK phải gồm đúng 8 chữ số.";
         }
@@ -2779,7 +2811,7 @@ public class BridgeServer {
                 + "  <div class='brand'><div class='brand-ico'><svg class='ico' aria-hidden='true'><use href='#i-card'/></svg></div><div><div class='brand-title'>Smart Student ID</div><div class='brand-sub'>Trạm đầu đọc PC</div></div></div>"
                 + "  <nav class='tab-bar' aria-label='Chức năng'>"
                 + "    <button id='tab-btn-cards' class='tab-btn active' onclick=\"switchTab('cards')\"><svg class='ico' aria-hidden='true'><use href='#i-card'/></svg><span>Đầu đọc thẻ</span></button>"
-                + "    <button id='tab-btn-chip' class='tab-btn' onclick=\"switchTab('chip')\"><svg class='ico' aria-hidden='true'><use href='#i-lock'/></svg><span>PIN và hồ sơ</span></button>"
+                + "    <button id='tab-btn-chip' class='tab-btn' onclick=\"switchTab('chip')\"><svg class='ico' aria-hidden='true'><use href='#i-lock'/></svg><span>Thẻ trên đầu đọc</span></button>"
                 + "    <button id='tab-btn-kiosk' class='tab-btn' onclick=\"switchTab('kiosk')\"><svg class='ico' aria-hidden='true'><use href='#i-book'/></svg><span>Quầy thư viện</span><span id='tabBadgeKiosk' class='tab-badge'>0/5</span></button>"
                 + "    <button id='tab-btn-attendance' class='tab-btn' onclick=\"switchTab('attendance')\"><svg class='ico' aria-hidden='true'><use href='#i-qr'/></svg><span>Điểm danh QR</span><span id='tabBadgeAtt' class='tab-badge' style='display:none;'>Đang mở</span></button>"
                 + "    <button id='tab-btn-database' class='tab-btn' onclick=\"switchTab('database')\"><svg class='ico' aria-hidden='true'><use href='#i-db'/></svg><span>Cơ sở dữ liệu</span><span id='tabBadgeDb' class='tab-badge'>0</span></button>"
@@ -2819,6 +2851,13 @@ public class BridgeServer {
                 + "      <label class='field grow'>PIN hiện tại (6 số)<input id='chipPin' class='ctl' type='password' inputmode='numeric' maxlength='6' autocomplete='off' onkeydown=\"if(event.key==='Enter')chipAction('READ')\"/></label>"
                 + "      <button class='btn-primary chip-btn' onclick=\"chipAction('READ')\">Kiểm tra PIN và đọc hồ sơ</button>"
                 + "    </div>"
+                + "  </div>"
+                + "  <div class='panel-card' style='margin-top:18px;'>"
+                + "    <div class='panel-head'>"
+                + "      <div><h2 class='panel-title'>Xác thực thẻ bằng RSA</h2><div class='panel-sub'>Máy tính gửi một chuỗi ngẫu nhiên, thẻ ký bằng khóa bí mật, máy tính kiểm tra bằng khóa công khai đã đăng ký. Không cần PIN</div></div>"
+                + "      <button class='btn-primary chip-btn' onclick=\"chipAction('AUTH')\">Xác thực thẻ</button>"
+                + "    </div>"
+                + "    <div id='chipAuthResult' class='inspect-res' style='margin-bottom:0;'></div>"
                 + "  </div>"
                 + "  <div class='split' style='margin-top:18px;'>"
                 + "    <div class='panel-card'>"
@@ -3032,7 +3071,7 @@ public class BridgeServer {
                 + "  const b=document.getElementById('topActiveCardBadge'); if(b){b.className='top-pill none';b.textContent='Chưa đăng nhập';}"
                 + "  const l1=document.getElementById('logBox'); if(l1)l1.textContent='Sẵn sàng nạp thẻ...';"
                 + "  const l2=document.getElementById('kioskApduLog'); if(l2)l2.textContent='Sẵn sàng quẹt thẻ tại Quầy Thư viện.';"
-                + "  clearChipPins(); fillChipProfile(null); document.getElementById('chipBanner').className='kiosk-banner'; document.getElementById('chipStatus').textContent='Nhấn Kiểm tra thẻ để xem trạng thái';"
+                + "  clearChipPins(); fillChipProfile(null); showChipAuth(null); document.getElementById('chipBanner').className='kiosk-banner'; document.getElementById('chipStatus').textContent='Nhấn Kiểm tra thẻ để xem trạng thái';"
                 + "  apduEntries=[]; lastApduSeq=0; lastAesCipherHex='';"
                 + "  const ab=document.getElementById('apduStreamBox'); if(ab)ab.innerHTML='<div style=\"color:#64748b;\">Đang chờ lệnh APDU từ điện thoại...</div>';"
                 + "  const ir=document.getElementById('inspectResultBox'); if(ir){ir.style.display='none';ir.textContent='';}"
@@ -3041,6 +3080,10 @@ public class BridgeServer {
                 + "function roleLabel(r){return ({SUPER_ADMIN:'Quản trị hệ thống',CARD_ADMIN:'Quản trị thẻ',LECTURER:'Giảng viên',LIBRARIAN:'Thủ thư'})[r]||r||'';}"
                 + "const CHIP_FIELDS={chipSid:'studentId',chipName:'fullName',chipDob:'dob',chipClass:'className',chipDept:'department'};"
                 + "function clearChipPins(){['chipPin','chipNewPin','chipNewPin2','chipPuk'].forEach(id=>{document.getElementById(id).value='';});}"
+                + "function showChipAuth(d){"
+                + "  const box=document.getElementById('chipAuthResult'); box.style.display=d&&d.challengeHex?'block':'none';"
+                + "  box.innerHTML=d&&d.challengeHex?'<b>1. Chuỗi ngẫu nhiên máy tính gửi</b><br>'+escHtml(d.challengeHex)+'<br><b>2. Chữ ký thẻ trả về</b><br>'+escHtml(d.signatureHex||'Thẻ không trả chữ ký')+'<br><b>3. Kết quả</b><br>'+escHtml((d.success?'✓ ':'✗ ')+d.message):'';"
+                + "}"
                 + "function fillChipProfile(p){"
                 + "  Object.keys(CHIP_FIELDS).forEach(id=>{document.getElementById(id).value=p?(p[CHIP_FIELDS[id]]||''):'';});"
                 + "  document.getElementById('chipSid').readOnly=!!(p&&p.studentId);"
@@ -3052,11 +3095,12 @@ public class BridgeServer {
                 + "  if(action==='CHANGE_PIN'&&val('chipNewPin')!==val('chipNewPin2')){show(false,'Hai lần nhập PIN mới không giống nhau.');return;}"
                 + "  const body={action,pin:val('chipPin'),newPin:val('chipNewPin'),puk:val('chipPuk')};"
                 + "  Object.keys(CHIP_FIELDS).forEach(id=>{body[CHIP_FIELDS[id]]=val(id);});"
-                + "  const btns=document.querySelectorAll('.chip-btn'); btns.forEach(b=>{b.disabled=true;});"
+                + "  const btns=document.querySelectorAll('.chip-btn'); btns.forEach(b=>{b.disabled=true;}); showChipAuth(null);"
                 + "  try{"
                 + "    const r=await authFetch('/api/reader/card',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});"
                 + "    const d=await r.json();"
                 + "    show(d.success,(d.message||'Không thực hiện được.')+(d.swHex?' (SW='+d.swHex+')':''));"
+                + "    showChipAuth(d);"
                 + "    if(d.triesLeft>=0){"
                 + "      const tries=d.triesLeft===0?'<span class=\"pill-warn\">Đang khóa PIN</span>':'<span class=\"pill-ok\">Còn '+d.triesLeft+' lần thử PIN</span>';"
                 + "      document.getElementById('chipStatus').innerHTML=tries+' &nbsp;'+escHtml((d.studentId?'Thẻ '+d.studentId+' · ':'')+(d.hasProfile?'Đã có hồ sơ':'Chưa có hồ sơ')+' · Đầu đọc: '+d.reader);"
@@ -3064,7 +3108,7 @@ public class BridgeServer {
                 + "    if(d.success){"
                 + "      if(action==='READ'||action==='WRITE') fillChipProfile(d.profile);"
                 + "      if(action==='CHANGE_PIN'||action==='UNBLOCK') clearChipPins();"
-                + "      if(action!=='STATUS') refreshDb();"
+                + "      if(action!=='STATUS'&&action!=='AUTH') refreshDb();"
                 + "    }else if(/^(63C|6983|6984)/.test(d.swHex||'')){clearChipPins();}"
                 + "  }catch(e){show(false,'Không kết nối được máy chủ. Hãy kiểm tra lại thẻ trước khi thử lại.');}"
                 + "  finally{btns.forEach(b=>{b.disabled=false;});}"
