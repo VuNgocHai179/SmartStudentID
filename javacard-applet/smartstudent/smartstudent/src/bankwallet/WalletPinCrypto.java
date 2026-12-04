@@ -23,6 +23,8 @@ class WalletPinCrypto {
     private final byte[] adminPuk;
     private boolean adminLocked;
     private byte pukTriesRemaining;
+    /** True from a correct VERIFY until one top-up or payment uses it; RAM only, cleared on deselect. */
+    private final boolean[] transactionAuthorized;
 
     private final KeyPair rsaKeyPair;
     private RSAPrivateKey rsaPrivateKey;
@@ -37,6 +39,7 @@ class WalletPinCrypto {
 
         pin = new OwnerPIN(WalletConstants.PIN_TRY_LIMIT, WalletConstants.PIN_SIZE);
         pin.update(defaultPin, (short) 0, (byte) defaultPin.length);
+        transactionAuthorized = JCSystem.makeTransientBooleanArray((short) 1, JCSystem.CLEAR_ON_DESELECT);
 
         rsaKeyPair = new KeyPair(KeyPair.ALG_RSA, KeyBuilder.LENGTH_RSA_1024);
         rsaKeyPair.genKeyPair();
@@ -63,6 +66,19 @@ class WalletPinCrypto {
         }
     }
 
+    /** Each top-up or payment needs its own VERIFY; reading the balance or the log does not. */
+    void requireTransactionAuthorized() {
+        requirePinValidated();
+        if (!transactionAuthorized[0]) {
+            ISOException.throwIt(ISO7816.SW_SECURITY_STATUS_NOT_SATISFIED);
+        }
+    }
+
+    /** Called just before the balance changes, so a refused amount does not use up the PIN entry. */
+    void consumeTransactionAuthorization() {
+        transactionAuthorized[0] = false;
+    }
+
     void handleVerifyPin(APDU apdu) {
         byte[] buffer = apdu.getBuffer();
         short len = apdu.setIncomingAndReceive();
@@ -81,6 +97,7 @@ class WalletPinCrypto {
             }
             ISOException.throwIt((short) (WalletConstants.SW_PIN_TRIES_PREFIX | triesLeft));
         }
+        transactionAuthorized[0] = true;
     }
 
     void handleChangePin(APDU apdu) {

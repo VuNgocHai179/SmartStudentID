@@ -72,11 +72,11 @@ public class BankWalletApplet extends Applet {
                 ledgerStore.handleGetTxLog(apdu);
                 break;
             case WalletConstants.INS_WALLET_CREDIT:
-                pinCrypto.requirePinValidated();
+                pinCrypto.requireTransactionAuthorized();
                 ledgerStore.handleCredit(apdu, pinCrypto, transientBuffer);
                 break;
             case WalletConstants.INS_WALLET_DEBIT:
-                pinCrypto.requirePinValidated();
+                pinCrypto.requireTransactionAuthorized();
                 ledgerStore.handleDebit(apdu, pinCrypto, transientBuffer);
                 break;
             case WalletConstants.INS_WALLET_GET_BALANCE:

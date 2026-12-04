@@ -255,6 +255,7 @@ public class BridgeRegressionTest {
             FakeReader reader = insertChip(200000);
             card.walletAppletSelected = true;
             card.walletPinValidated = true;
+            card.walletTransactionAuthorized = true;
             int before = card.walletBalance;
             reader.failAtIns = 0x41;
             Method m = BridgeServer.class.getDeclaredMethod("transmitApdu", byte[].class);
@@ -577,6 +578,28 @@ public class BridgeRegressionTest {
                     assertEquals("Original Note", rs.getString(1));
                 }
             }
+        });
+        check("the wallet asks for its PIN again for each top-up and payment", () -> {
+            walletCard(500000);
+            mount(SID, INFO);
+            assertSw("9000", apdu(SELECT_WALLET));
+            assertSw("6982", apdu("80410000080000271000000BB8"));
+            assertSw("9000", apdu("8010000006313233343536"));
+            // Refused for lack of money: nothing changed, so the PIN entry is still good.
+            assertSw("6985", apdu("8041000008000F424000000BB9"));
+            assertSw("9000", apdu("80410000080000271000000BBA"));
+            assertSw("6982", apdu("80410000080000271000000BBB"));
+            assertSw("6982", apdu("80400000080000271000000BBC"));
+            assertEquals("490000", String.valueOf(card.walletBalance));
+            // The balance and the log can still be read.
+            assertEquals("00077A109000", apdu("8042000000"));
+            assertSw("9000", apdu("8033000000"));
+            assertSw("9000", apdu("8010000006313233343536"));
+            assertSw("9000", apdu("80400000080000271000000BBD"));
+            assertSw("9000", apdu("8010000006313233343536"));
+            assertSw("63C2", apdu("8010000006303030303030"));
+            assertSw("6982", apdu("80400000080000271000000BBE"));
+            assertEquals("500000", String.valueOf(card.walletBalance));
         });
         check("duplicate book borrow returns 6985 and returning unborrowed book returns 6A83", () -> {
             newCard("123456", true, false);
