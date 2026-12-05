@@ -75,6 +75,65 @@ public class BridgeRegressionTest {
             assertSw("63C3", hex(restarted.processApdu(bytes("80120000083939393939393939"))));
             assertSw("63C1", hex(restarted.processApdu(bytes("8010000006303030303030"))));
         });
+        check("the JCIDE viewer pairs each command with its response and hides the PIN", () -> {
+            java.util.List<DebugShellLog.Exchange> log = DebugShellLog.parse(String.join("\r\n",
+                    "Launch successfully",
+                    "<<00 A4 00 00 02 3F 00",
+                    "VReader:00 A4 04 00 09 A0 00 00 03 97 42 54 46 59",
+                    "JCVM:6A82",
+                    ">>6A 86",
+                    "<<00 A4 04 00 0A A0 00 00 00 62 03 01 0C 06 01 00",
+                    ">>03 01 90 00",
+                    "<<80 10 00 00 06 39 38 37 36 35 34",
+                    "VReader:80 10 00 00 06 39 38 37 36 35 34",
+                    ">>63 C2",
+                    "<<80 10 00 00 06 39 38 37 36 35 34",
+                    ">>69 83",
+                    "<<00 A4 04 00 0A A0 00 00 00 62 03 01 0C 07 01 00",
+                    ">>03 01 90 00",
+                    "<<80 10 00 00 06 31 32 33 34 35 36",
+                    ">>90 00",
+                    "<<80 42 00 00 00",
+                    ">>00 07 A1 20 90 00", ""));
+            assertEquals("7", String.valueOf(log.size()));
+            assertEquals(DebugShellLog.SYSTEM, log.get(0).applet);
+            assertEquals("00 A4 → 6A 86", log.get(0).code());
+            assertEquals("<< 00 A4 00 00 02 3F 00\n>> 6A 86", log.get(0).hex());
+            assertEquals("<< 80 10 00 00 06 •• •• •• •• •• ••\n>> 63 C2", log.get(2).hex());
+            assertEquals("<< 80 42 00 00 00\n>> 00 07 A1 20 90 00", log.get(6).hex());
+            assertHas(log.get(1).result(), "thành công", "Còn 3 lần thử PIN", "Đã có hồ sơ");
+            assertEquals(DebugShellLog.CAMPUS, log.get(2).applet);
+            assertHas(log.get(2).result(), "còn 2 lần thử");
+            assertHas(log.get(3).result(), "Thẻ bị khóa");
+            assertEquals(DebugShellLog.WALLET, log.get(5).applet);
+            assertHas(log.get(5).result(), "Thành công", "PIN hợp lệ");
+            assertHas(log.get(6).result(), "Thành công", "500.000");
+            for (DebugShellLog.Exchange e : log) {
+                String shown = e.code() + e.hex() + e.request() + e.result();
+                assertTrue("no PIN in " + shown, !shown.contains("987654") && !shown.contains("39 38")
+                        && !shown.contains("123456") && !shown.contains("31 32"));
+            }
+        });
+        check("the JCIDE viewer waits for a response that is missing or half written", () -> {
+            for (String tail : new String[]{"", ">>", ">>90 0", ">>90"}) {
+                java.util.List<DebugShellLog.Exchange> log = DebugShellLog.parse("<<80 42 00 00 00\r\n" + tail);
+                assertEquals("-1", String.valueOf(log.get(0).sw));
+                assertHas(log.get(0).result(), "Đang chờ");
+            }
+            assertEquals("0", String.valueOf(DebugShellLog.parse("").size()));
+        });
+        check("the JCIDE viewer shortens hex only above 24 bytes and keeps the status word", () -> {
+            String full = DebugShellLog.parse("<<80 13 01 00 00\n>>" + "AB ".repeat(22) + "90 00").get(0).hex();
+            assertTrue("24 bytes stay whole: " + full, !full.contains("…") && full.endsWith("AB 90 00"));
+            String cut = DebugShellLog.parse("<<80 13 01 00 00\n>>" + "AB ".repeat(128) + "90 00").get(0).hex();
+            assertTrue("130 bytes are cut: " + cut, cut.endsWith("AB … 90 00 (130 byte)"));
+        });
+        check("selecting an applet that is not on the card says so", () -> {
+            for (int sw : new int[]{0x6A82, 0x6D00, 0x6E00}) {
+                assertHas(ApduTranslator.explainApduResponse(bytes(SELECT_WALLET), new byte[0], sw), "chưa được cài");
+            }
+            assertHas(ApduTranslator.explainApduResponse(bytes("8042000000"), new byte[0], 0x6E00), "CLA");
+        });
         check("an EEPROM file with all-zero PIN data falls back to the issued PIN", () -> {
             newCard("654321", false);
             mount(SID, INFO);
@@ -373,6 +432,48 @@ public class BridgeRegressionTest {
                     "\"success\":true", "\"dbUpdated\":false");
             assertEquals("Chip Name|01/01/2003|CT7C|CNTT", profileRow());
         });
+        check("a chip that locks itself on the PC/SC reader is shown as locked in the DB", () -> {
+            // Without a student ID the fake chip cannot write the DB by itself: only the server can.
+            insertChip(0);
+            assertSw("9000", phone(SELECT_CAMPUS));
+            assertSw("63C2", phone("8010000006393939393939"));
+            assertSw("63C1", phone("8010000006393939393939"));
+            assertEquals("ACTIVE", DatabaseManager.getCardStatus(SID));
+            assertSw("6983", phone("8010000006393939393939"));
+            assertEquals("PIN_LOCKED", DatabaseManager.getCardStatus(SID));
+            assertTrue("card_locked", DatabaseManager.isCardLocked(SID));
+        });
+        check("a chip that is already locked when it is put on the reader is shown as locked until its PUK unlock", () -> {
+            FakeReader r = insertChip(0);
+            putProfile(r, INFO);
+            r.chip.pinTriesRemaining = 0;
+            assertEquals("ACTIVE", DatabaseManager.getCardStatus(SID));
+            insert(r);
+            assertEquals("PIN_LOCKED", DatabaseManager.getCardStatus(SID));
+
+            assertHas(reader("UNBLOCK", "", "", "88888888"), "\"success\":true", "\"dbUpdated\":true");
+            assertSw("9000", phone(SELECT_CAMPUS));
+            assertEquals("ACTIVE", DatabaseManager.getCardStatus(SID));
+        });
+        check("a locked wallet, an unknown chip or a revoked card does not become PIN locked", () -> {
+            FakeReader r = insertChip(0);
+            assertSw("9000", phone(SELECT_WALLET));
+            for (int i = 0; i < 3; i++) phone("8010000006393939393939");
+            assertSw("6983", phone("8010000006393939393939"));
+            assertSw("9000", phone(SELECT_CAMPUS));
+            assertEquals("ACTIVE", DatabaseManager.getCardStatus(SID));
+
+            storeForeignKey(SID);
+            r.chip.pinTriesRemaining = 0;
+            insert(r);
+            assertEquals("ACTIVE", DatabaseManager.getCardStatus(SID));
+
+            r = insertChip(0);
+            assertTrue("revoked", DatabaseManager.revokeCard(SID, "lost", "admin", "CARD_ADMIN"));
+            r.chip.pinTriesRemaining = 0;
+            insert(r);
+            assertEquals("REVOKED", DatabaseManager.getCardStatus(SID));
+        });
         check("PC station stops when the PC/SC card is removed instead of using the virtual card", () -> {
             FakeReader r = insertChip(0);
             putProfile(r, INFO);
@@ -464,6 +565,60 @@ public class BridgeRegressionTest {
             assertHas(activate(SID, "new"), "409|", "CARD_ALREADY_EXISTS");
             assertEquals("CT070318", card.activeCardId);
             assertTrue("no blank virtual card", !card.ephemeralIssuance);
+        });
+        check("writing a student onto a blank chip gives it their profile, photo, balance and new keys", () -> {
+            for (int dbBalance : new int[]{120000, 500000, 700000, 0}) {
+                FakeReader r = insertBlankChip(dbBalance);
+                byte[] photo = new byte[500];
+                Arrays.fill(photo, (byte) 7);
+                DatabaseManager.saveCardAvatarBase64(SID, java.util.Base64.getEncoder().encodeToString(photo));
+                String oldKey = DatabaseManager.getCardPublicKey(SID).modulusHex;
+                assertHas(writeBlank(SID), "200|", "\"written\":true");
+                assertEquals(String.valueOf(dbBalance), String.valueOf(r.chip.walletBalance));
+                assertEquals(String.valueOf(dbBalance), balance());
+                assertEquals(SID + "|Test Student|01/01/2003|CT7C|CNTT", r.chip.activeInfoUtf8);
+                assertEquals(hex(photo), hex(Arrays.copyOf(r.chip.avatarBuffer, r.chip.avatarLength)));
+                assertTrue("new key", !oldKey.equals(DatabaseManager.getCardPublicKey(SID).modulusHex));
+                assertEquals(SID, (String) call("readerStudentId"));
+                assertHas(writeBlank(SID), "409|", SID);
+            }
+        });
+        check("only a blank chip and an existing student can be written", () -> {
+            FakeReader r = insertBlankChip(120000);
+            String oldKey = DatabaseManager.getCardPublicKey(SID).modulusHex;
+            assertHas(writeBlank("NOBODY"), "404|");
+            assertHas(writeBlank(""), "404|");
+            changeChipPin(r, SELECT_CAMPUS);
+            assertHas(writeBlank(SID), "409|", "đổi PIN");
+            pcsc().detach();
+            assertHas(writeBlank(SID), "409|", "Chưa có thẻ");
+            assertEquals("500000", String.valueOf(r.chip.walletBalance));
+            assertEquals(oldKey, DatabaseManager.getCardPublicKey(SID).modulusHex);
+        });
+        check("a chip lost while it is written keeps the old card valid and can be written again", () -> {
+            for (int ins : new int[]{0x20, 0x22, 0x13, 0x42, 0x41}) {
+                FakeReader r = insertBlankChip(120000);
+                String oldKey = DatabaseManager.getCardPublicKey(SID).modulusHex;
+                r.failAtIns = ins;
+                assertHas(writeBlank(SID), "502|", "\"written\":false");
+                assertEquals(oldKey, DatabaseManager.getCardPublicKey(SID).modulusHex);
+                r.failAtIns = -1;
+                insert(r);
+                assertHas(writeBlank(SID), "200|");
+                assertEquals("120000", String.valueOf(r.chip.walletBalance));
+            }
+        });
+        check("a chip issued from the app gets the stored balance, another chip is left alone", () -> {
+            FakeReader r = insertBlankChip(120000);
+            String chipKey = pcsc().campusModulusHex();
+            assertEquals("null", setNewChipBalance(DatabaseManager.getCardPublicKey(SID).modulusHex, 50000));
+            assertEquals("null", setNewChipBalance("", 50000));
+            assertEquals("500000", String.valueOf(r.chip.walletBalance));
+            assertEquals("null", setNewChipBalance(chipKey, 50000));
+            assertEquals("50000", String.valueOf(r.chip.walletBalance));
+            changeChipPin(r, "00A404000AA00000006203010C070100");
+            assertHas(setNewChipBalance(chipKey, 60000), "PIN mặc định");
+            assertEquals("50000", String.valueOf(r.chip.walletBalance));
         });
         check("a script run on the chip does not change the virtual card", () -> {
             FakeReader r = insertChip(0);
@@ -775,6 +930,23 @@ public class BridgeRegressionTest {
             assertTrue("has tab-eeprom", html.contains("id='tab-eeprom'") && html.contains("id='tab-btn-eeprom'") && html.contains("/api/chip/dump"));
         });
 
+        check("chip memory view gets the exact profile bytes the card encrypted, only with the PIN", () -> {
+            Method mDump = BridgeServer.class.getDeclaredMethod("dumpActiveChipJson", String.class, String.class);
+            mDump.setAccessible(true);
+            // Accented letters take several bytes; a 48-byte profile gets one more full block of padding
+            String fullBlocks = SID + "|" + "A".repeat(20) + "|01/01/2003|CT7C|CNTT";
+            assertEquals("48", String.valueOf(fullBlocks.length()));
+            for (String info : new String[]{INFO, SID + "|Vũ Ngọc Hải|01/01/2003|CT7C|CNTT", fullBlocks}) {
+                walletCard(500000);
+                mount(SID, info);
+                byte[] plain = info.getBytes(StandardCharsets.UTF_8);
+                String open = (String) mDump.invoke(null, "123456", "123456");
+                assertHas(open, "\"profileHex\":\"" + hex(plain) + "\"",
+                        "\"aesCipherLen\":" + (plain.length / 16 + 1) * 16 + ",", "[Khóa bí mật AES-128");
+                assertHas((String) mDump.invoke(null, "", ""), "\"profileHex\":\"\"");
+            }
+        });
+
         check("saving, mounting and signing on a virtual card add no technical audit rows", () -> {
             newCard("123456", false);
             clearAudit();
@@ -1040,6 +1212,35 @@ public class BridgeRegressionTest {
                 ((RSAPublicKey) reader.chip.rsaKeyPair.getPublic()).getModulus().toString(16), "010001");
         insert(reader);
         return reader;
+    }
+
+    /** Puts a new chip that no student has on the reader. SID has another card and this balance in the DB. */
+    private static FakeReader insertBlankChip(int dbBalance) throws Exception {
+        FakeReader reader = insertChip(500000);
+        walletCard(dbBalance);
+        storeForeignKey(SID);
+        return reader;
+    }
+
+    /** Changes the PIN of one applet from 123456 to 654321. */
+    private static void changeChipPin(FakeReader r, String select) {
+        assertSw("9000", hex(r.chip.processApdu(bytes(select))));
+        assertSw("9000", hex(r.chip.processApdu(bytes("8010000006313233343536"))));
+        assertSw("9000", hex(r.chip.processApdu(bytes("801100000E0631323334353606363534333231"))));
+    }
+
+    /** POST /api/cards/write-blank. */
+    private static String writeBlank(String sid) throws Exception {
+        Method m = BridgeServer.class.getDeclaredMethod("writeBlankChip", String.class, String.class, String.class);
+        m.setAccessible(true);
+        java.util.Map.Entry<?, ?> r = (java.util.Map.Entry<?, ?>) m.invoke(null, sid, "admin", "CARD_ADMIN");
+        return r.getKey() + "|" + r.getValue();
+    }
+
+    private static String setNewChipBalance(String campusModulusHex, int balance) throws Exception {
+        Method m = BridgeServer.class.getDeclaredMethod("setBalanceOfNewChip", String.class, int.class);
+        m.setAccessible(true);
+        return String.valueOf(m.invoke(null, campusModulusHex, balance));
     }
 
     /** Same steps as the reader monitor when a card is put in. */
