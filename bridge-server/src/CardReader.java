@@ -22,6 +22,7 @@ final class CardReader {
     private volatile String campusModulusHex = "";
     private CardTerminal terminal;
     private boolean campusSelected;
+    private boolean campusLocked;
 
     boolean isAttached() {
         return channel != null;
@@ -35,6 +36,11 @@ final class CardReader {
     /** Modulus of the campus key on the attached card, empty when it has none. */
     String campusModulusHex() {
         return campusModulusHex;
+    }
+
+    /** True when the last answer of SmartCampusApplet said that its PIN is locked. The wallet PIN does not count. */
+    boolean isCampusLocked() {
+        return campusLocked;
     }
 
     /** Attaches the first card found on any PC/SC reader. */
@@ -85,6 +91,7 @@ final class CardReader {
         name = "";
         campusModulusHex = "";
         campusSelected = false;
+        campusLocked = false;
         Card card = old != null ? old.getCard() : null;
         if (card != null) {
             try {
@@ -110,9 +117,14 @@ final class CardReader {
         CardChannel current = channel;
         if (current == null) throw new CardException("no card attached");
         ResponseAPDU response = current.transmit(command);
+        if (campusSelected && response.getSW() == 0x6983) campusLocked = true;
         if (response.getSW() != 0x9000) return response;
         if (command.getCLA() == 0x00 && command.getINS() == 0xA4) {
             campusSelected = Arrays.equals(CAMPUS_AID, command.getData());
+            // The applet answers a SELECT with the PIN tries left.
+            if (campusSelected && response.getData().length > 0) campusLocked = response.getData()[0] == 0;
+        } else if (campusSelected && command.getINS() == 0x12) {
+            if (command.getP1() != 0x02) campusLocked = command.getP1() == 0x01;
         } else if (campusSelected && command.getINS() == 0x13 && command.getP1() == 0x00) {
             readCampusKey();
         }
