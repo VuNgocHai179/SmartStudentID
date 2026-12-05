@@ -8,7 +8,7 @@
 <CLASS name="CampusServiceManager"/>
 <CLASS name="ActivityLogStore"/>
 </PKG>
-<PKG name="bankwallet" aid="A0 00 00 00 62 03 01 0C 07" major="1" minor="0">
+<PKG name="bankwallet" aid="A0 00 00 00 62 03 01 0C 07" major="1" minor="1">
 <APPLET aid="A0 00 00 00 62 03 01 0C 07 01" instanceaid="" parameter="" authority="" privileges="" index="-5448" name="BankWalletApplet"/>
 <CLASS name="WalletConstants"/>
 <CLASS name="WalletPinCrypto"/>

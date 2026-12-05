@@ -2,6 +2,17 @@
 <USER location="src/">
 <PKG name="smartstudent" aid="A0 00 00 00 62 03 01 0C 06" major="1" minor="0">
 <APPLET aid="A0 00 00 00 62 03 01 0C 06 01" instanceaid="" parameter="" authority="" privileges="" index="-5440" name="SmartCampusApplet"/>
+<CLASS name="ApduConstants"/>
+<CLASS name="PinCryptoManager"/>
+<CLASS name="StudentProfileStore"/>
+<CLASS name="CampusServiceManager"/>
+<CLASS name="ActivityLogStore"/>
+</PKG>
+<PKG name="bankwallet" aid="A0 00 00 00 62 03 01 0C 07" major="1" minor="1">
+<APPLET aid="A0 00 00 00 62 03 01 0C 07 01" instanceaid="" parameter="" authority="" privileges="" index="-5448" name="BankWalletApplet"/>
+<CLASS name="WalletConstants"/>
+<CLASS name="WalletPinCrypto"/>
+<CLASS name="WalletLedgerStore"/>
 </PKG>
 </USER>
 <BuildPropertyConfig>
@@ -29,7 +40,9 @@
 <directives/>
 </JavaCompilerOption>
 <Buildpaths>
-<ClasspathEntry/>
+<ClasspathEntry>
+<CPE_CONTAINER name="java_card_kit-2_2_2" kind="K_DEFAULT_SYSTEM_JCRE"/>
+</ClasspathEntry>
 <ConvertorBinDirPath/>
 </Buildpaths>
 <ConverterInfo ConverterKid="FTSAFE" ConverterName="ft222"/>

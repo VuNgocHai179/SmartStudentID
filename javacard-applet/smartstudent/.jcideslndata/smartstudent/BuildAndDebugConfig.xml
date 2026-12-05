@@ -5,6 +5,9 @@
                 <PKG project_name="smartstudent" pkg_name="smartstudent" aid="A0 00 00 00 62 03 01 0C 06" major="1" minor="0">
                     <APPLET aid="A0 00 00 00 62 03 01 0C 06 01" authority="" instanceaid="" parameter="" privileges="" index="-5200" name="SmartCampusApplet" />
                 </PKG>
+                <PKG project_name="smartstudent" pkg_name="bankwallet" aid="A0 00 00 00 62 03 01 0C 07" major="1" minor="0">
+                    <APPLET aid="A0 00 00 00 62 03 01 0C 07 01" authority="" instanceaid="" parameter="" privileges="" index="-17992" name="BankWalletApplet" />
+                </PKG>
             </InstallConfig>
             <ScriptConfig before_build="" after_build="" />
         </ConfigItem>

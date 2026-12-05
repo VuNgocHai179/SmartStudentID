@@ -4,14 +4,15 @@
 <Node>ROOT</Node>
 <Node>ROOT/smartstudent</Node>
 <Node>ROOT/smartstudent/smartstudent</Node>
+<Node>ROOT/smartstudent/bankwallet</Node>
 </PkgNodes>
 </ExpandNodes>
 <FileNodes>
 <ActiveFile>
 <fileName>smartstudent/src/smartstudent/SmartCampusApplet.java</fileName>
-<line>10</line>
+<line>8</line>
 <Tabbed>1</Tabbed>
-<id>10666661445</id>
+<id>82147483647</id>
 </ActiveFile>
 </FileNodes>
 <FindHistory/>
