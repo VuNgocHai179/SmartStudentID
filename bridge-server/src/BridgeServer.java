@@ -90,6 +90,9 @@ public class BridgeServer {
     /** Largest profile INS 0x20 stores: 256 bytes of ciphertext less one AES padding block. */
     private static final int MAX_PROFILE_BYTES = 240;
     private static final String SELECT_CAMPUS_HEX = "00A404000AA00000006203010C060100";
+    private static final String SELECT_WALLET_HEX = "00A404000AA00000006203010C070100";
+    /** PIN of both applets on a new chip. */
+    private static final String DEFAULT_PIN = "123456";
     private static final int MAX_APDU_TRACE = 200;
     private static final ArrayDeque<ApduTraceEntry> apduTraceLog = new ArrayDeque<>();
     private static final AtomicLong apduTraceSeq = new AtomicLong(0L);
@@ -408,6 +411,13 @@ public class BridgeServer {
                     return;
                 }
                 int initialBalance = (int) initialBalanceLong;
+                if (createOnly && !DatabaseManager.cardExists(studentId)) {
+                    String chipError = setBalanceOfNewChip(modHex, initialBalance);
+                    if (chipError != null) {
+                        sendJson(exchange, 502, "{\"saved\":false,\"errorCode\":\"CHIP_BALANCE\",\"message\":\"" + escapeJson(chipError) + "\"}");
+                        return;
+                    }
+                }
                 int res = DatabaseManager.upsertCardAtomic(studentId, fullName, dob, className,
                         department, defaultPin, cardLocked, trainingScore, attendanceCount,
                         modHex, expHex, cipherHex, createOnly, createOnly ? initialBalance : 0);
@@ -525,6 +535,12 @@ public class BridgeServer {
                 sendJson(exchange, 400, "{\"reissued\":false,\"message\":\"Thiếu mã sinh viên.\"}");
                 return;
             }
+            String chipError = DatabaseManager.cardExists(studentId)
+                    ? setBalanceOfNewChip(modHex, DatabaseManager.getCardWalletBalance(studentId)) : null;
+            if (chipError != null) {
+                sendJson(exchange, 502, "{\"reissued\":false,\"errorCode\":\"CHIP_BALANCE\",\"message\":\"" + escapeJson(chipError) + "\"}");
+                return;
+            }
             String newSerial = DatabaseManager.generateCardSerial(studentId);
             String savedSerial = DatabaseManager.reissueCard(
                     studentId, newSerial, modHex, expHex, walletModHex, walletExpHex,
@@ -536,6 +552,20 @@ public class BridgeServer {
             virtualCard.resetCardRuntimeStateForReissue(studentId);
             sendJson(exchange, 200, "{\"reissued\":true,\"studentId\":\"" + escapeJson(studentId)
                     + "\",\"cardSerial\":\"" + escapeJson(savedSerial) + "\"}");
+        });
+
+        // 5c2. Endpoint: Re-issue an existing student onto the blank chip on the PC/SC reader, from the web page
+        server.createContext("/api/cards/write-blank", exchange -> {
+            if (handleCorsAndPreflight(exchange)) return;
+            AdminSession staff = requireRoles(exchange, "SUPER_ADMIN", "CARD_ADMIN");
+            if (staff == null) return;
+            if (!"POST".equalsIgnoreCase(exchange.getRequestMethod())) {
+                sendJson(exchange, 405, "{\"error\":\"Method Not Allowed\"}");
+                return;
+            }
+            Map.Entry<Integer, String> result = writeBlankChip(
+                    extractJsonString(readBody(exchange), "studentId").trim(), staff.username, staff.role);
+            sendJson(exchange, result.getKey(), result.getValue());
         });
 
         // 5d. Endpoint: Explicit PUK lock/unlock state sync + audit log (works for both PC/SC & virtual cards)
@@ -1549,6 +1579,7 @@ public class BridgeServer {
             if (staff == null) return;
             String dbJson = DatabaseManager.getDatabaseSummaryJson("SUPER_ADMIN".equalsIgnoreCase(staff.role));
             String augmentedJson = "{\"cardPresent\":" + isCardOnReader()
+                    + ",\"physicalReader\":" + cardReader.isAttached()
                     + ",\"activeStudentId\":\"" + escapeJson(readerStudentId())
                     + "\",\"activeStudentInfo\":\"" + escapeJson(readerStudentInfo()) + "\","
                     + dbJson.substring(1);
@@ -2153,7 +2184,18 @@ public class BridgeServer {
         virtualCardInserted = false;
         // Clears a PIN that was verified on the virtual card before the reader was attached.
         virtualCard.processApdu(hexToBytes(SELECT_CAMPUS_HEX));
+        storeChipLock();
         tapEventId = System.currentTimeMillis();
+    }
+
+    /**
+     * A chip locks itself after too many wrong PINs, so the DB has to follow it. The other way round needs an
+     * admin: a chip is not trusted to clear a lock in the DB.
+     */
+    private static void storeChipLock() {
+        if (!cardReader.isCampusLocked()) return;
+        String sid = readerStudentId();
+        if ("ACTIVE".equals(DatabaseManager.getCardStatus(sid))) DatabaseManager.updateCardLockState(sid, true);
     }
 
     private static void dropPcscReader() {
@@ -2174,14 +2216,18 @@ public class BridgeServer {
             return new byte[]{0x67, 0x00};
         }
         try {
-            return cardReader.transmit(command).getBytes();
+            byte[] response = cardReader.transmit(command).getBytes();
+            storeChipLock();
+            return response;
         } catch (Exception e) {
             boolean isSelect = command.getCLA() == 0x00 && command.getINS() == 0xA4;
             String previousCard = cardReader.campusModulusHex();
             if (isSelect && cardReader.reattach()) {
                 if (!previousCard.equals(cardReader.campusModulusHex())) tapEventId = System.currentTimeMillis();
                 try {
-                    return cardReader.transmit(command).getBytes();
+                    byte[] response = cardReader.transmit(command).getBytes();
+                    storeChipLock();
+                    return response;
                 } catch (Exception ignored) {
                     // Lost again: the card is gone.
                 }
@@ -2296,6 +2342,114 @@ public class BridgeServer {
                 // Ends the wallet PIN session and goes back to the applet that is selected by default.
                 transmitApdu(hexToBytes("00A404000AA00000006203010C060100"));
             }
+        }
+    }
+
+    /**
+     * Re-issues an existing student onto the blank chip on the PC/SC reader: profile, photo, new keys and wallet
+     * balance. The DB changes last, so after an error the same chip can be written again.
+     */
+    private static synchronized Map.Entry<Integer, String> writeBlankChip(String sid, String actor, String role) {
+        if (!cardReader.isAttached()) return writeError(409, "Chưa có thẻ trắng trên đầu đọc. Hãy bấm Run trong JCIDE.");
+        String info = DatabaseManager.findCardInfoByStudentId(sid);
+        if (info.isEmpty()) return writeError(404, "Không tìm thấy hồ sơ sinh viên " + sid + ".");
+        String owner = readerStudentId();
+        if (!owner.isEmpty()) {
+            return writeError(409, "Thẻ trên đầu đọc là của " + owner + ", không phải thẻ trắng. Hãy bấm Run trong JCIDE để có thẻ trắng.");
+        }
+
+        if (extractSw(transmitAndTraceInspect(hexToBytes(SELECT_CAMPUS_HEX))) != 0x9000) {
+            return writeError(502, "Không chọn được SmartCampusApplet trên thẻ.");
+        }
+        byte[] defaultPin = DEFAULT_PIN.getBytes(StandardCharsets.UTF_8);
+        int sw = extractSw(cardCommand(0x10, 0x00, defaultPin));
+        if (sw != 0x9000) {
+            return writeError(409, (sw & 0xFFF0) == 0x63C0 || sw == 0x6983
+                    ? "Thẻ này đã đổi PIN nên không phải thẻ trắng. Hãy bấm Run trong JCIDE để có thẻ trắng."
+                    : "Không xác thực được PIN mặc định. " + readerSwMessage(sw));
+        }
+        sw = extractSw(cardCommand(0x20, 0x00, info.getBytes(StandardCharsets.UTF_8)));
+        if (sw != 0x9000) return writeError(502, "Chưa ghi được hồ sơ lên thẻ. " + readerSwMessage(sw));
+        sw = writeChipAvatar(DatabaseManager.getCardAvatarBase64(sid));
+        if (sw != 0x9000) return writeError(502, "Chưa ghi được ảnh lên thẻ. " + readerSwMessage(sw));
+        DatabaseManager.CardPublicKeyRecord campusKey = generateChipKey();
+        if (campusKey == null) return writeError(502, "Không tạo được khóa bảo mật cho thẻ.");
+
+        DatabaseManager.CardPublicKeyRecord walletKey = null;
+        if (extractSw(transmitAndTraceInspect(hexToBytes(SELECT_WALLET_HEX))) == 0x9000
+                && extractSw(cardCommand(0x10, 0x00, defaultPin)) == 0x9000) {
+            walletKey = generateChipKey();
+        }
+        if (walletKey == null) {
+            return writeError(502, "Không tạo được khóa bảo mật cho ví. Hãy kiểm tra BankWalletApplet đã được cài trong JCIDE.");
+        }
+        String balanceError = setBalanceOfNewChip(campusKey.modulusHex, DatabaseManager.getCardWalletBalance(sid));
+        if (balanceError != null) return writeError(502, balanceError);
+
+        String serial = DatabaseManager.reissueCard(sid, DatabaseManager.generateCardSerial(sid),
+                campusKey.modulusHex, campusKey.exponentHex, walletKey.modulusHex, walletKey.exponentHex, actor, role);
+        if (serial == null) return writeError(500, "Đã ghi thẻ nhưng máy chủ chưa lưu được. Hãy bấm ghi lại.");
+        virtualCard.resetCardRuntimeStateForReissue(sid);
+        tapEventId = System.currentTimeMillis();
+        return Map.entry(200, "{\"written\":true,\"studentId\":\"" + escapeJson(sid)
+                + "\",\"cardSerial\":\"" + escapeJson(serial) + "\"}");
+    }
+
+    private static Map.Entry<Integer, String> writeError(int httpStatus, String message) {
+        return Map.entry(httpStatus, "{\"written\":false,\"message\":\"" + escapeJson(message) + "\"}");
+    }
+
+    /** New key pair in the selected applet, or null when the chip does not give one. Needs the PIN of the applet. */
+    private static DatabaseManager.CardPublicKeyRecord generateChipKey() {
+        byte[] modulus = cardCommand(0x13, 0x00, new byte[0]);
+        byte[] exponent = cardCommand(0x13, 0x02, new byte[0]);
+        if (extractSw(modulus) != 0x9000 || extractSw(exponent) != 0x9000) return null;
+        return new DatabaseManager.CardPublicKeyRecord(bytesToHex(stripSw(modulus)), bytesToHex(stripSw(exponent)));
+    }
+
+    /** Status word of the first chunk the chip refused, or 9000. No photo is written as one empty chunk, which clears it. */
+    private static int writeChipAvatar(String avatarBase64) {
+        byte[] avatar;
+        try {
+            avatar = avatarBase64 == null ? new byte[0] : Base64.getDecoder().decode(avatarBase64.trim());
+        } catch (IllegalArgumentException e) {
+            avatar = new byte[0];
+        }
+        if (avatar.length == 0) return extractSw(cardCommand(0x22, 0x00, avatar));
+        for (int offset = 0; offset < avatar.length; offset += 240) {
+            byte[] chunk = Arrays.copyOfRange(avatar, offset, Math.min(offset + 240, avatar.length));
+            int sw = extractSw(transmitApdu(new CommandAPDU(0x80, 0x22, offset >> 8, offset & 0xFF, chunk).getBytes()));
+            if (sw != 0x9000) return sw;
+        }
+        return 0x9000;
+    }
+
+    /**
+     * Gives the chip that was just personalised the balance of its student. The wallet applet always starts with
+     * 500,000, so the difference is credited or debited with the default wallet PIN. Does nothing when the key is
+     * not the one of the chip on the PC/SC reader. Null when done, else the message for the admin.
+     */
+    private static synchronized String setBalanceOfNewChip(String campusModulusHex, int balance) {
+        if (!cardReader.isAttached() || !isSameKey(
+                new DatabaseManager.CardPublicKeyRecord(cardReader.campusModulusHex(), ""),
+                new DatabaseManager.CardPublicKeyRecord(campusModulusHex, ""))) return null;
+        try {
+            if (extractSw(transmitAndTraceInspect(hexToBytes(SELECT_WALLET_HEX))) != 0x9000
+                    || extractSw(cardCommand(0x10, 0x00, DEFAULT_PIN.getBytes(StandardCharsets.UTF_8))) != 0x9000) {
+                return "Chưa đặt được số dư trên thẻ: không mở được ví bằng PIN mặc định.";
+            }
+            byte[] current = cardCommand(0x42, 0x00, new byte[0]);
+            if (extractSw(current) != 0x9000 || current.length != 6) return "Chưa đọc được số dư trên thẻ.";
+            int difference = balance - ByteBuffer.wrap(current).getInt();
+            if (difference == 0) return null;
+            byte[] data = ByteBuffer.allocate(8).putInt(Math.abs(difference))
+                    .putInt((int) (System.currentTimeMillis() / 1000L)).array();
+            int sw = extractSw(transmitAndTraceInspect(
+                    new CommandAPDU(0x80, difference > 0 ? 0x40 : 0x41, 0, 0, data, 256).getBytes()));
+            return sw == 0x9000 ? null : "Chưa đặt được số dư trên thẻ. " + readerSwMessage(sw);
+        } finally {
+            // Ends the wallet PIN session and goes back to the applet that is selected by default.
+            if (cardReader.isAttached()) transmitAndTraceInspect(hexToBytes(SELECT_CAMPUS_HEX));
         }
     }
 
@@ -2862,6 +3016,24 @@ public class BridgeServer {
                 + ".eeprom-filter-btn{border:1px solid var(--line-2);background:#fff;color:var(--ink-2);border-radius:99px;padding:5px 12px;font-size:12.5px;font-weight:600;}"
                 + ".eeprom-filter-btn:hover{background:var(--bg);}"
                 + ".eeprom-filter-btn.active{background:var(--brand-50);color:var(--brand-d);border-color:#93c5fd;}"
+                + ".store-step{margin-top:18px;}"
+                + ".store-step-title{font-size:14px;font-weight:700;color:var(--ink);margin-bottom:3px;}"
+                + ".store-step-note{font-size:12.5px;color:var(--ink-2);line-height:1.55;margin-bottom:8px;}"
+                + ".store-hex{font-family:var(--mono);font-size:12.5px;line-height:1.9;}"
+                + ".store-hex span{padding:2px 3px;border-radius:3px;}"
+                + ".store-grid .store-hex{white-space:nowrap;}"
+                + ".sf0{background:#dbeafe;color:#1e40af;}"
+                + ".sf1{background:#dcfce7;color:#166534;}"
+                + ".sf2{background:#fef3c7;color:#92400e;}"
+                + ".sf3{background:#ede9fe;color:#5b21b6;}"
+                + ".sf4{background:#ffe4e6;color:#9f1239;}"
+                + ".sfs{background:#334155;color:#fff;}"
+                + ".sfp{background:#e2e8f0;color:#475569;}"
+                + ".store-row{background:#fff;border:1px solid var(--line);border-radius:8px;padding:8px 11px;margin-top:6px;}"
+                + ".store-row-head{display:flex;flex-wrap:wrap;align-items:center;gap:6px;font-size:12.5px;}"
+                + ".store-tag{font-size:11.5px;font-weight:600;border-radius:5px;padding:2px 7px;white-space:nowrap;}"
+                + ".store-bar{height:14px;border-radius:7px;background:#e2e8f0;overflow:hidden;}"
+                + ".store-bar div{height:100%;background:var(--brand);}"
                 + ".eeprom-val-preview{max-width:520px;word-break:break-all;font-family:var(--mono);font-size:12px;color:#334155;}"
                 + "@media(max-width:1100px){.eeprom-applets-grid{grid-template-columns:minmax(0,1fr);}}"
                 + "@media(max-width:960px){.eeprom-summary-grid{grid-template-columns:repeat(2,minmax(0,1fr));}.eeprom-zones{grid-template-columns:minmax(0,1fr);}}"
@@ -3173,7 +3345,7 @@ public class BridgeServer {
                 + "  <button class='btn-soft' onclick='closeFullscreenProjector()'>Thu nhỏ</button>"
                 + "</div>";
         String scriptPart = "<script>"
-                + "let activeSession=null; let lastRenderedSlot=-1; let lastRenderedSid=-1; let serverClockOffsetSec=0; let cachedCards=[];"
+                + "let activeSession=null; let lastRenderedSlot=-1; let lastRenderedSid=-1; let serverClockOffsetSec=0; let cachedCards=[]; let blankChip=false; let writingCard=false;"
                 + "let staffToken=''; let staffProfile=null;"
                 + "let apduEntries=[]; let lastApduSeq=0; let apduPaused=false; let lastAesCipherHex=''; let apduPopupOpen=false;"
                 + "let dbExplorerTables=[]; let dbActiveTable=''; let dbTableOffset=0; const dbTableLimit=50; let dbTableTotalRows=0; let dbSubTab='data';"
@@ -3451,6 +3623,7 @@ public class BridgeServer {
                 + "}"
                 + "function activateCardByIndex(idx){"
                 + "  const c=cachedCards[idx]; if(!c)return;"
+                + "  if(blankChip){writeBlankCard(c);return;}"
                 + "  activateCard(c.studentId,`${c.studentId}|${c.fullName}|${c.dob}|${c.className}|${c.department}`,'');"
                 + "}"
                 + "function deleteCardByIndex(idx){"
@@ -3470,6 +3643,7 @@ public class BridgeServer {
                 + "  if(!r.ok)return;"
                 + "  const d=await r.json();"
                 + "  cachedCards=d.cards||[];"
+                + "  blankChip=d.physicalReader&&!d.activeStudentId&&(staffProfile.role==='SUPER_ADMIN'||staffProfile.role==='CARD_ADMIN');"
                 + "  document.getElementById('stCards').textContent=d.totalCards+' thẻ';"
                 + "  document.getElementById('stAtt').textContent=d.totalAttendance+' lượt';"
                 + "  document.getElementById('stBooks').textContent=d.borrowedBooks+' cuốn';"
@@ -3499,7 +3673,7 @@ public class BridgeServer {
                 + "    const st=(c.cardStatus||(c.cardLocked?'PIN_LOCKED':'ACTIVE')).toUpperCase();"
                 + "    div.innerHTML=`<div class='card-top'><svg class='chip' aria-hidden='true'><use href='#i-chip'/></svg>${(st!=='ACTIVE'||c.cardLocked)?statusPillHtml(c):''}</div>"
                 + "      <div class='name'>${escHtml(c.fullName)}</div><div class='sid'>${escHtml(c.studentId)}</div>"
-                + "      <div class='card-foot'><div class='sub'>Lớp ${escHtml(c.className)}<br>Ví ${(c.walletBalance??0).toLocaleString('vi-VN')} đ</div>${isCur?'<span class=\"card-now\">Đang trên đầu đọc</span>':'<button class=\"btn-soft\">Nạp thẻ</button>'}</div>`;"
+                + "      <div class='card-foot'><div class='sub'>Lớp ${escHtml(c.className)}<br>Ví ${(c.walletBalance??0).toLocaleString('vi-VN')} đ</div>${isCur?'<span class=\"card-now\">Đang trên đầu đọc</span>':'<button class=\"btn-soft\">'+(blankChip?'Ghi lên thẻ trắng':'Nạp thẻ')+'</button>'}</div>`;"
                 + "    cont.appendChild(div);"
                 + "  });"
                 + "  const tb=document.getElementById('cardsTableBody'); tb.innerHTML='';"
@@ -3508,9 +3682,22 @@ public class BridgeServer {
                 + "    const tr=document.createElement('tr');"
                 + "    const isRevoked=(c.cardStatus==='REVOKED');"
                 + "    const revBtn=(canMutate&&!isRevoked)?`<button class='btn-danger btn-sm' onclick='deleteCardByIndex(${idx})'>Thu hồi</button>`:'';"
-                + "    tr.innerHTML=`<td class='nw'><b>${escHtml(c.studentId)}</b><div class='cell-sub'>${escHtml(c.cardSerial||'-')}</div></td><td class='nw'>${escHtml(c.fullName)}</td><td class='nw'>${escHtml(c.dob)}</td><td class='nw'>${escHtml(c.className)}</td><td class='dept'>${escHtml(c.department)}</td><td class='num'>${(c.walletBalance??0).toLocaleString('vi-VN')} đ</td><td class='num'>${c.trainingScore}</td><td class='num'>${c.attendanceCount}</td><td>${statusPillHtml(c)}</td><td class='nw'><button class='btn-soft btn-sm' onclick='activateCardByIndex(${idx})'>Nạp</button> ${revBtn}</td>`;"
+                + "    tr.innerHTML=`<td class='nw'><b>${escHtml(c.studentId)}</b><div class='cell-sub'>${escHtml(c.cardSerial||'-')}</div></td><td class='nw'>${escHtml(c.fullName)}</td><td class='nw'>${escHtml(c.dob)}</td><td class='nw'>${escHtml(c.className)}</td><td class='dept'>${escHtml(c.department)}</td><td class='num'>${(c.walletBalance??0).toLocaleString('vi-VN')} đ</td><td class='num'>${c.trainingScore}</td><td class='num'>${c.attendanceCount}</td><td>${statusPillHtml(c)}</td><td class='nw'><button class='btn-soft btn-sm' onclick='activateCardByIndex(${idx})'>${blankChip?'Ghi thẻ':'Nạp'}</button> ${revBtn}</td>`;"
                 + "    tb.appendChild(tr);"
                 + "  });"
+                + "}"
+                + "async function writeBlankCard(c){"
+                + "  if(writingCard)return;"
+                + "  const id=c.studentId; const log=document.getElementById('logBox');"
+                + "  if(!confirm('Ghi '+id+' - '+c.fullName+' lên thẻ trắng trên đầu đọc?\\n\\nĐây là cấp lại thẻ: thẻ cũ của sinh viên này không dùng được nữa, PIN trở về 123456. Số dư và lịch sử được giữ nguyên.'))return;"
+                + "  writingCard=true; log.textContent='Đang ghi '+id+' lên thẻ trắng, đừng bấm Stop trong JCIDE...';"
+                + "  try{"
+                + "    const r=await authFetch('/api/cards/write-blank',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({studentId:id})});"
+                + "    const d=await r.json();"
+                + "    log.textContent=r.ok?'✓ Đã ghi thẻ cho '+id+' (số thẻ '+d.cardSerial+').\\nĐăng nhập trên điện thoại bằng PIN 123456, rồi đổi PIN mới.':'✗ '+(d.message||'Chưa ghi được thẻ');"
+                + "  }catch(e){log.textContent='✗ Mất kết nối với máy chủ khi đang ghi thẻ.';}"
+                + "  finally{writingCard=false;}"
+                + "  refreshDb();"
                 + "}"
                 + "async function activateCard(id,info,pin){"
                 + "  document.getElementById('logBox').textContent='Đang kích hoạt nạp thẻ '+id+' vào đầu đọc...';"
@@ -4033,6 +4220,102 @@ public class BridgeServer {
                 + "  if(!logs||!logs.length) return '<tr><td colspan=\"4\" style=\"color:#64748b;text-align:center;\">Chưa có bản ghi nhật ký trên chip.</td></tr>';"
                 + "  return logs.map((l,i)=>`<tr><td>${i+1}</td><td><b>${escHtml(l.typeLabel)}</b></td><td><span class='code-pill'>${escHtml(l.itemCodeHex)}</span></td><td>${escHtml(l.timeText||String(l.timestampSec))}</td></tr>`).join('');"
                 + "}"
+                + "const STORE_FIELDS=['MSSV','Họ và tên','Ngày sinh','Lớp','Khoa'];"
+                + "function hexBytes(hex){return String(hex||'').match(/../g)||[];}"
+                + "function numBytes(n,size){return hexBytes(Number(n||0).toString(16).toUpperCase().padStart(size*2,'0')).join(' ');}"
+                + "function storedProfileBytes(profileHex){"
+                + "  let f=0;"
+                + "  const out=hexBytes(profileHex).map(b=>{if(b==='7C'&&f<4){f++;return {b,k:'s'};}return {b,k:f};});"
+                + "  const pad=16-out.length%16;"
+                + "  for(let i=0;i<pad;i++)out.push({b:numBytes(pad,1),k:'p'});"
+                + "  return out;"
+                + "}"
+                + "function storedProfileHtml(c){"
+                + "  const cipher=hexBytes(c.aesCipherHex);"
+                + "  if(!cipher.length)return '<div class=\"eeprom-locked-box\"><div class=\"eeprom-locked-msg\">Thẻ này chưa có hồ sơ sinh viên. Hãy ghi hồ sơ lên thẻ rồi đọc lại.</div></div>';"
+                + "  const open=!!(c.pinVerified&&c.profileHex);"
+                + "  const plain=open?storedProfileBytes(c.profileHex):[];"
+                + "  const paint=list=>list.map(x=>'<span class=\"sf'+x.k+'\">'+x.b+'</span>').join(' ');"
+                + "  const values=[c.studentId,c.fullName,c.dob,c.className,c.department];"
+                + "  const text=values.map((v,i)=>'<span class=\"sf'+i+'\">'+escHtml(v||'')+'</span>').join('<span class=\"sfs\">|</span>');"
+                + "  const locked=`<div class='eeprom-locked-box'><div class='eeprom-locked-msg'>🔒 Chưa nhập PIN nên không xem được chữ gốc. Không có PIN, người cầm thẻ chỉ đọc được bản mã ở bước 3.</div><button type='button' class='btn-soft btn-sm' onclick=\"focusChipPin('eepromCampusPin')\">Nhập PIN Thẻ SV</button></div>`;"
+                + "  const fieldRows=STORE_FIELDS.map((name,i)=>{"
+                + "    const own=plain.filter(x=>x.k===i);"
+                + "    return `<tr><td class='nw'>${name}</td><td><b>${escHtml(values[i]||'-')}</b></td><td class='store-hex'>${paint(own)}</td><td class='nw'>${own.length} byte</td></tr>`;"
+                + "  }).join('');"
+                + "  const padLen=plain.filter(x=>x.k==='p').length;"
+                + "  let blocks='';"
+                + "  for(let o=0;o<cipher.length;o+=16){"
+                + "    blocks+=`<tr><td class='nw'>${o} – ${o+15}</td>${open?'<td class=\"store-hex\">'+paint(plain.slice(o,o+16))+'</td>':''}<td class='store-hex'>${cipher.slice(o,o+16).join(' ')}</td></tr>`;"
+                + "  }"
+                + "  const step2=open?`<div class='store-step'><div class='store-step-title'>Bước 2. Đổi chữ thành byte (UTF-8)</div>"
+                + "    <div class='store-step-note'>Thẻ chỉ lưu được byte. Chữ không dấu chiếm 1 byte, chữ có dấu tiếng Việt chiếm 2 đến 3 byte. Dấu | là byte <span class='store-hex'><span class='sfs'>7C</span></span>.</div>"
+                + "    <div class='table-wrap'><table><thead><tr><th>Thông tin</th><th>Chữ</th><th>Byte (hexa)</th><th>Độ dài</th></tr></thead><tbody>${fieldRows}</tbody></table></div></div>`:'';"
+                + "  const note3=open?`Chip thêm <b>${padLen} byte đệm</b> <span class='store-hex'><span class='sfp'>${numBytes(padLen,1)}</span></span> cho đủ khối 16 byte, rồi mã hóa. Cột bên phải là dữ liệu thật sự nằm trong thẻ, đọc bằng lệnh <span class='code-pill'>80 21 01</span>.`:'Đây là dữ liệu thật sự nằm trong thẻ, đọc bằng lệnh <span class=\"code-pill\">80 21 01</span> không cần PIN.';"
+                + "  return `<div class='store-step'><div class='store-step-title'>${open?'Bước 1. Ghép hồ sơ thành một dòng chữ':'Bước 1 và 2. Ghép hồ sơ thành một dòng chữ rồi đổi thành byte'}</div>"
+                + "    <div class='store-step-note'>Năm thông tin được nối với nhau bằng dấu <b>|</b> rồi gửi xuống thẻ bằng lệnh <span class='code-pill'>80 20</span>.</div>"
+                + "    ${open?'<div class=\"store-hex\">'+text+'</div>':locked}</div>"
+                + "    ${step2}"
+                + "    <div class='store-step'><div class='store-step-title'>Bước 3. Chip chia khối 16 byte và mã hóa AES-128 CBC</div>"
+                + "    <div class='store-step-note'>${note3}</div>"
+                + "    <div class='table-wrap store-grid'><table><thead><tr><th>Vị trí byte</th>${open?'<th>Trước khi mã hóa</th>':''}<th>Lưu trong thẻ (bản mã)</th></tr></thead><tbody>${blocks}</tbody></table></div></div>"
+                + "    <div class='store-step'><div class='store-step-title'>Bước 4. Ghi vào bộ nhớ EEPROM</div>"
+                + "    <div class='store-step-note'>Bản mã nằm trong mảng <span class='code-pill'>encryptedStudentInfo</span>, đang dùng <b>${cipher.length} / 256 byte</b>. Thẻ ghi trong một giao dịch (transaction): nếu mất điện giữa chừng thì hồ sơ cũ được giữ nguyên.</div>"
+                + "    <div class='store-bar'><div style='width:${cipher.length/256*100}%'></div></div></div>`;"
+                + "}"
+                + "function cipherByFieldHtml(c){"
+                + "  const cipher=hexBytes(c.aesCipherHex);"
+                + "  const open=!!(c.pinVerified&&c.profileHex);"
+                + "  const plain=open?storedProfileBytes(c.profileHex):[];"
+                + "  const label=k=>k==='p'?'Byte đệm':(k==='s'?'Dấu |':STORE_FIELDS[k]);"
+                + "  const lock='<span class=\"pill-wait\">🔒 Nhập PIN để biết</span>';"
+                + "  const tags=list=>[...new Set(list.map(x=>x.k))].map(k=>'<span class=\"store-tag sf'+k+'\">'+label(k)+': '+list.filter(x=>x.k===k).length+' byte</span>').join('');"
+                + "  const row=(title,right,hex)=>`<div class='store-row'><div class='store-row-head'><b>${title}</b>${right}</div><div class='store-hex'>${hex}</div></div>`;"
+                + "  let rows='';"
+                + "  for(let o=0;o<cipher.length;o+=16){"
+                + "    rows+=row('Hồ sơ, byte '+o+' – '+(o+15),open?tags(plain.slice(o,o+16)):lock,cipher.slice(o,o+16).join(' '));"
+                + "  }"
+                + "  if(!cipher.length)rows=row('Hồ sơ','','(Trống)');"
+                + "  let photo='Thẻ không có lệnh đọc bản mã của ảnh. Nhập PIN để đọc ảnh đã giải mã.';"
+                + "  if(c.pinVerified){"
+                + "    photo=c.avatarBase64?'Sau giải mã: '+[...atob(c.avatarBase64.slice(0,64))].slice(0,16).map(x=>numBytes(x.charCodeAt(0),1)).join(' ')+' …':'(Chưa có ảnh)';"
+                + "  }"
+                + "  rows+=row('Ảnh chân dung, vùng nhớ riêng avatarBuffer',c.pinVerified?'<span class=\"store-tag sfp\">'+(c.avatarBytesLen||0)+' byte</span>':lock,photo);"
+                + "  return rows;"
+                + "}"
+                + "function memoryMapHtml(c,w){"
+                + "  const pub='<span class=\"pill-info\">Không cần PIN</span>', never='<span class=\"pill-warn\">Không có lệnh đọc</span>';"
+                + "  const need=ok=>ok?'<span class=\"pill-ok\">Cần PIN (đã mở)</span>':'<span class=\"pill-wait\">Cần PIN</span>';"
+                + "  const val=(ok,v)=>ok?v:'🔒';"
+                + "  const num=(n,size,txt)=>'<span class=\"store-hex\">'+numBytes(n,size)+'</span> = '+txt;"
+                + "  const row=r=>`<tr><td><b>${r[0]}</b><div class='cell-sub'>${r[1]}</div></td><td class='nw'>${r[2]}</td><td>${r[3]}</td><td>${r[4]}</td><td class='nw'>${r[5]}</td></tr>`;"
+                + "  const table=(title,rows)=>`<div class='store-step'><div class='store-step-title'>${title}</div><div class='table-wrap'><table><thead><tr><th>Dữ liệu / biến trong applet</th><th>Kích thước</th><th>Cách lưu</th><th>Đang lưu</th><th>Đọc ra</th></tr></thead><tbody>${rows.map(row).join('')}</tbody></table></div></div>`;"
+                + "  const cp=c.pinVerified, wp=w.pinVerified, books=c.borrowedBooks||[];"
+                + "  const logs=l=>(l||[]).length+' mục = '+(l||[]).length*7+' byte';"
+                + "  const secret=["
+                + "    ['Khóa RSA bí mật','rsaPrivateKey','1024 bit','Đối tượng khóa, chỉ dùng bên trong chip','Ẩn',never],"
+                + "    ['Mã PUK','adminPuk','8 byte','Chip tự so khớp, sai 5 lần thì khóa','Ẩn',never]"
+                + "  ];"
+                + "  const campus=["
+                + "    ['Hồ sơ sinh viên','encryptedStudentInfo','256 byte','Mã hóa AES-128 CBC',(c.aesCipherLen||0)+' byte bản mã','Bản mã: '+pub+'<br>Chữ gốc: '+need(cp)],"
+                + "    ['Ảnh chân dung','avatarBuffer','8192 byte','Mã hóa AES-128 CTR',val(cp,(c.avatarBytesLen||0)+' byte'),need(cp)],"
+                + "    ['Điểm rèn luyện','trainingScore','2 byte','Số nguyên',val(cp,num(c.trainingScore,2,c.trainingScore)),need(cp)],"
+                + "    ['Số buổi điểm danh','attendanceCount','2 byte','Số nguyên',val(cp,num(c.attendanceCount,2,c.attendanceCount)),need(cp)],"
+                + "    ['Sách đang mượn','borrowedBooks','5 × 2 byte','Mã sách',val(cp,books.length?books.map(escHtml).join(', '):'Chưa mượn'),need(cp)],"
+                + "    ['Nhật ký hoạt động','activityLogBuffer','10 × 7 byte','Loại 1 + mã 2 + thời gian 4 byte',val(cp,logs(c.logs)),need(cp)],"
+                + "    ['Khóa RSA công khai','rsaPublicKey','1024 bit','Đối tượng khóa',(c.modulusLen||0)+' byte',pub],"
+                + "    ['PIN thẻ','pin (OwnerPIN)','6 số','Đối tượng PIN của Java Card, sai 3 lần thì khóa','Ẩn',never],"
+                + "    ['Muối và băm PIN','pinSalt, pinHash','16 + 20 byte','SHA-1(muối + PIN), 16 byte đầu làm khóa AES','Ẩn',never],"
+                + "    ['Khóa mã hóa ảnh','wrappedAvatarKey','16 byte','Khóa ngẫu nhiên, được mã hóa bằng khóa AES từ PIN','Ẩn',never]"
+                + "  ].concat(secret);"
+                + "  const wallet=["
+                + "    ['Số dư ví','walletBalance','4 byte','Số nguyên, byte cao đứng trước',val(wp,num(w.balance,4,Number(w.balance||0).toLocaleString('vi-VN')+' đ')),need(wp)],"
+                + "    ['Nhật ký giao dịch','txLogBuffer','10 × 7 byte','Loại 1 + mã 2 + thời gian 4 byte',val(wp,logs(w.logs)),need(wp)],"
+                + "    ['Khóa RSA công khai','rsaPublicKey','1024 bit','Đối tượng khóa',(w.modulusLen||0)+' byte',pub],"
+                + "    ['PIN ví','pin (OwnerPIN)','6 số','PIN riêng của ví, sai 3 lần thì khóa','Ẩn',never]"
+                + "  ].concat(secret);"
+                + "  return table('Applet 1: SmartCampusApplet',campus)+table('Applet 2: BankWalletApplet',wallet);"
+                + "}"
                 + "function renderChipDump(d){"
                 + "  const box=document.getElementById('eepromContent'); if(!box)return;"
                 + "  const c=d.campus||{}; const w=d.wallet||{};"
@@ -4068,6 +4351,14 @@ public class BridgeServer {
                 + "    </div>`:"
                 + "    `<div class='eeprom-locked-box'><div class='eeprom-locked-msg'>🔒 Số dư Ví điện tử (<span class='code-pill'>80 42</span>) và nhật ký chi tiêu cần xác thực PIN Ví độc lập trước khi đọc.</div><button type='button' class='btn-soft btn-sm' onclick=\"focusChipPin('eepromWalletPin')\">Nhập PIN Ví</button></div>`;"
                 + "  box.innerHTML=`"
+                + "    <div class='panel-card' style='margin-bottom:18px;'>"
+                + "      <div class='panel-head'><div><h2 class='panel-title'>Hồ sơ được lưu lên thẻ như thế nào</h2><div class='panel-sub'>Từ chữ đọc được đến dữ liệu mã hóa nằm trong thẻ đang đặt trên đầu đọc</div></div></div>"
+                + "      ${storedProfileHtml(c)}"
+                + "    </div>"
+                + "    <div class='panel-card' style='margin-bottom:18px;'>"
+                + "      <div class='panel-head'><div><h2 class='panel-title'>Bản đồ bộ nhớ của thẻ</h2><div class='panel-sub'>Mỗi dữ liệu nằm ở biến nào, chiếm bao nhiêu byte và ai đọc được${d.physicalReader?'':'. Tên biến và cách lưu là của applet Java Card; thẻ ảo chỉ mô phỏng lại'}</div></div></div>"
+                + "      ${memoryMapHtml(c,w)}"
+                + "    </div>"
                 + "    <div class='panel-card'>"
                 + "      <div class='panel-head'>"
                 + "        <div><h2 class='panel-title'>Tổng quan Chip &amp; Phân vùng bảo mật 3 lớp</h2><div class='panel-sub'>Bức tranh toàn cảnh dữ liệu lưu trong EEPROM của thẻ đang đặt trên đầu đọc</div></div>"
@@ -4113,9 +4404,9 @@ public class BridgeServer {
                 + "          ${profContent}"
                 + "        </div>"
                 + "        <div class='eeprom-block'>"
-                + "          <div class='eeprom-block-head'><span class='eeprom-block-title'>Bản mã AES-128 CBC thô trong EEPROM <span class='code-pill'>80 21 01</span></span><button type='button' class='eeprom-copy-btn' onclick=\"copyChipVal(this,'aes')\">Chép hex</button></div>"
-                + "          <div class='eeprom-hex-meta'><span>Độ dài bản mã: <b>${c.aesCipherLen||0} byte</b></span><span>Không giải mã được nếu thiếu khóa AES-128 trong chip</span></div>"
-                + "          <div class='eeprom-hex-box'>${escHtml(c.aesCipherHex||'(Trống)')}</div>"
+                + "          <div class='eeprom-block-head'><span class='eeprom-block-title'>Dữ liệu mã hóa trong EEPROM, chia theo từng phần <span class='code-pill'>80 21 01</span></span><button type='button' class='eeprom-copy-btn' onclick=\"copyChipVal(this,'aes')\">Chép hex</button></div>"
+                + "          <div class='eeprom-hex-meta'><span>Độ dài bản mã: <b>${c.aesCipherLen||0} byte</b></span><span>AES mã hóa từng khối 16 byte, nên một khối có thể chứa nhiều thông tin</span></div>"
+                + "          ${cipherByFieldHtml(c)}"
                 + "        </div>"
                 + "        <div class='eeprom-block'>"
                 + "          <div class='eeprom-block-head'><span class='eeprom-block-title'>Public Key RSA-1024 Campus <span class='code-pill'>80 13 01/02</span></span><button type='button' class='eeprom-copy-btn' onclick=\"copyChipVal(this,'crsa')\">Chép khóa</button></div>"
@@ -4473,365 +4764,13 @@ public class BridgeServer {
         return sb.toString();
     }
 
-    private static String[] describeApdu(byte[] cmdBytes) {
-        if (cmdBytes == null || cmdBytes.length < 4) {
-            return new String[]{"RAW APDU", "OTHER"};
-        }
-        int cla = cmdBytes[0] & 0xFF;
-        int ins = cmdBytes[1] & 0xFF;
-        int p1 = cmdBytes[2] & 0xFF;
-        if (cla == 0x00 && ins == 0xA4) {
-            String cmdHex = bytesToHex(cmdBytes);
-            if (cmdHex.contains(VirtualSmartCardEmulator.WALLET_AID_HEX)) {
-                return new String[]{"SELECT BankWalletApplet (...07 01)", "SELECT"};
-            }
-            if (cmdHex.contains(VirtualSmartCardEmulator.CAMPUS_AID_HEX)) {
-                return new String[]{"SELECT SmartCampusApplet (...06 01)", "SELECT"};
-            }
-            return new String[]{"SELECT Applet (0xA4)", "SELECT"};
-        }
-        switch (ins) {
-            case 0x10:
-                return new String[]{"VERIFY_PIN (0x10)", "PIN"};
-            case 0x11:
-                return new String[]{"CHANGE_PIN + Re-encrypt (0x11)", "PIN"};
-            case 0x12:
-                return new String[]{p1 == 1 ? "PUK_LOCK (0x12 P1=01)" : (p1 == 2 ? "PUK_ADMIN_SESSION (0x12 P1=02)" : "UNBLOCK_PIN_PUK (0x12 P1=00)"), "PIN"};
-            case 0x13:
-                return new String[]{p1 == 0 ? "GEN_RSA_KEYPAIR (0x13 P1=00)" : (p1 == 1 ? "GET_RSA_MODULUS (0x13 P1=01)" : "GET_RSA_EXPONENT (0x13 P1=02)"), "RSA"};
-            case 0x14:
-                return new String[]{"SIGN_CHALLENGE RSA-1024 (0x14)", "RSA"};
-            case 0x15:
-                return new String[]{"RSA_DECRYPT K_priv (0x15)", "RSA"};
-            case 0x20:
-                return new String[]{"SET_STUDENT_INFO AES-128 (0x20)", "DATA"};
-            case 0x21:
-                return new String[]{p1 == 1 ? "GET_RAW_AES_CIPHERTEXT (0x21 P1=01)" : "GET_DECRYPTED_PROFILE (0x21 P1=00)", "DATA"};
-            case 0x22:
-                return new String[]{"UPLOAD_AVATAR_CHUNK AES-CTR (0x22)", "DATA"};
-            case 0x23:
-                return new String[]{"DOWNLOAD_AVATAR_CHUNK AES-CTR (0x23)", "DATA"};
-            case 0x30:
-                return new String[]{"GET_ACADEMIC_LIBRARY_STATUS (0x30)", "CAMPUS"};
-            case 0x31:
-                return new String[]{p1 == 2 ? "BORROW_BOOK + RSA (0x31 P1=02)" : "ATTENDANCE_SIGN + RSA (0x31 P1=01)", "CAMPUS"};
-            case 0x32:
-                return new String[]{p1 == 1 ? "RETURN_BOOK + RSA (0x32 P1=01)" : "UNSUPPORTED (0x32)", "CAMPUS"};
-            case 0x33:
-                return new String[]{"GET_ACTIVITY_LOG (0x33)", "CAMPUS"};
-            case 0x40:
-                return new String[]{"WALLET_CREDIT + RSA (0x40)", "WALLET"};
-            case 0x41:
-                return new String[]{"WALLET_DEBIT + RSA (0x41)", "WALLET"};
-            case 0x42:
-                return new String[]{"WALLET_GET_BALANCE (0x42)", "WALLET"};
-            default:
-                return new String[]{String.format("APDU INS=0x%02X P1=0x%02X", ins, p1), "OTHER"};
-        }
-    }
-
-    private static String explainSw(int sw) {
-        int code = sw & 0xFFFF;
-        if (code == 0x9000) return "Thành công";
-        if ((code & 0xFFF0) == 0x63C0) {
-            int tries = code & 0x0F;
-            return "Sai PIN/PUK — còn " + tries + " lần thử";
-        }
-        switch (code) {
-            case 0x6982: return "Chưa xác thực PIN hoặc không đủ quyền bảo mật";
-            case 0x6983: return "Thẻ bị khóa do nhập sai PIN quá số lần";
-            case 0x6984: return "Dữ liệu không hợp lệ hoặc đã khóa PUK";
-            case 0x6985: return "Không thỏa điều kiện thực hiện";
-            case 0x6A83: return "Không tìm thấy dữ liệu hoặc sách";
-            case 0x6A84: return "Vượt giới hạn bộ nhớ hoặc hạn mức";
-            case 0x6A86: return "Sai tham số P1/P2";
-            case 0x6700: return "Sai độ dài gói lệnh APDU";
-            case 0x6D00: return "Lệnh INS không được hỗ trợ";
-            case 0x6E00: return "Lớp lệnh CLA không được hỗ trợ";
-            case 0x6F00: return "Lỗi nội bộ đầu đọc hoặc thẻ";
-            default: return String.format("Mã trạng thái 0x%04X", code);
-        }
-    }
-
-    private static String formatVnd(long amount) {
-        return String.format(Locale.US, "%,d đ", amount).replace(',', '.');
-    }
-
-    private static String formatUnixTimestamp(long tsSec) {
-        if (tsSec <= 0) return "";
-        try {
-            return java.time.Instant.ofEpochSecond(tsSec)
-                    .atZone(java.time.ZoneId.systemDefault())
-                    .format(java.time.format.DateTimeFormatter.ofPattern("dd/MM/yyyy HH:mm:ss"));
-        } catch (Exception e) {
-            return String.valueOf(tsSec);
-        }
-    }
-
-    private static String formatProfileUtf8(byte[] bytes) {
-        if (bytes == null || bytes.length == 0) return "(trống)";
-        String utf8 = new String(bytes, StandardCharsets.UTF_8).replace("\0", "").trim();
-        String[] parts = utf8.split("\\|", -1);
-        if (parts.length >= 5) {
-            return "MSSV: " + parts[0]
-                    + " • Họ tên: " + parts[1]
-                    + " • Ngày sinh: " + parts[2]
-                    + " • Lớp: " + parts[3]
-                    + " • Khoa: " + parts[4];
-        }
-        return utf8;
-    }
-
-    private static String explainApduCommand(byte[] cmdBytes) {
-        if (cmdBytes == null || cmdBytes.length < 4) return "Gói lệnh APDU thô không hợp lệ";
-        int cla = cmdBytes[0] & 0xFF;
-        int ins = cmdBytes[1] & 0xFF;
-        int p1 = cmdBytes[2] & 0xFF;
-        int p2 = cmdBytes[3] & 0xFF;
-        int lc = 0;
-        byte[] cdata = new byte[0];
-        if (cmdBytes.length > 5) {
-            lc = cmdBytes[4] & 0xFF;
-            if (cmdBytes.length >= 5 + lc && lc > 0) {
-                cdata = Arrays.copyOfRange(cmdBytes, 5, 5 + lc);
-            }
-        }
-        int le = (cmdBytes.length == 5) ? (cmdBytes[4] & 0xFF) : 0;
-
-        if (cla == 0x00 && ins == 0xA4) {
-            String aidHex = bytesToHex(cdata);
-            if (aidHex.contains(VirtualSmartCardEmulator.WALLET_AID_HEX)) {
-                return "Chọn applet Ví điện tử BankWalletApplet (AID ...07 01)";
-            }
-            if (aidHex.contains(VirtualSmartCardEmulator.CAMPUS_AID_HEX)) {
-                return "Chọn applet Thẻ Sinh Viên SmartCampusApplet (AID ...06 01)";
-            }
-            return "Chọn ứng dụng (Applet) có AID " + aidHex;
-        }
-
-        switch (ins) {
-            case 0x10:
-                return "Xác thực mã PIN (" + lc + " ký tự, đã ẩn giá trị)";
-            case 0x11: {
-                int oldLen = cdata.length >= 1 ? (cdata[0] & 0xFF) : 0;
-                int newLen = (cdata.length >= 2 + oldLen) ? (cdata[1 + oldLen] & 0xFF) : 0;
-                if (oldLen > 0 && newLen > 0) {
-                    return "Đổi mã PIN (" + oldLen + " ký tự cũ → " + newLen + " ký tự mới) & tái mã hóa AES-128 nguyên tử";
-                }
-                return "Đổi mã PIN & tái mã hóa AES-128 nguyên tử";
-            }
-            case 0x12:
-                if (p1 == 1) return "Khóa thẻ bằng mã PUK quản trị (" + lc + " ký tự, đã ẩn)";
-                if (p1 == 2) return "Mở phiên quản trị bằng mã PUK (" + lc + " ký tự, đã ẩn)";
-                return "Mở khóa thẻ bằng PUK & đặt lại PIN mặc định 123456";
-            case 0x13:
-                if (p1 == 0) return "Sinh cặp khóa RSA-1024 mới trên chip & xuất Modulus N";
-                if (p1 == 1) return "Đọc Modulus N của khóa công khai RSA-1024 trên chip";
-                return "Đọc số mũ công khai E của khóa RSA-1024 trên chip";
-            case 0x14:
-                return "Ký số SHA1withRSA bằng Private Key trên chip lên "
-                        + (lc == 16 ? "Challenge đăng nhập (16 byte)" : ("dữ liệu xác thực (" + lc + " byte)"));
-            case 0x15:
-                return "Giải mã RSA-1024 khối dữ liệu " + lc + " byte bằng Private Key trên chip";
-            case 0x20:
-                return "Ghi & mã hóa AES-128 hồ sơ: " + formatProfileUtf8(cdata);
-            case 0x21:
-                return p1 == 1
-                        ? "Đọc bản mã AES-128 CBC thô đang lưu trong EEPROM thẻ"
-                        : "Đọc & giải mã AES-128 hồ sơ sinh viên trên thẻ";
-            case 0x22: {
-                int offset = (p1 << 8) | p2;
-                return String.format(Locale.US, "Ghi mảnh ảnh chân dung vào EEPROM (offset=%dB [0x%02X%02X], %d byte)",
-                        offset, p1, p2, lc);
-            }
-            case 0x23: {
-                int offset = (p1 << 8) | p2;
-                int reqLen = (lc == 1 && cdata.length >= 1) ? (cdata[0] & 0xFF) : le;
-                return String.format(Locale.US, "Đọc mảnh ảnh chân dung từ EEPROM (offset=%dB [0x%02X%02X], tối đa %d byte)",
-                        offset, p1, p2, reqLen > 0 ? reqLen : 240);
-            }
-            case 0x30:
-                return "Đọc điểm rèn luyện, điểm danh và danh sách sách đang mượn";
-            case 0x31:
-            case 0x32: {
-                if (cdata.length >= 6) {
-                    int itemCode = ((cdata[0] & 0xFF) << 8) | (cdata[1] & 0xFF);
-                    long ts = ((long) (cdata[2] & 0xFF) << 24)
-                            | ((long) (cdata[3] & 0xFF) << 16)
-                            | ((long) (cdata[4] & 0xFF) << 8)
-                            | (cdata[5] & 0xFF);
-                    String action = (ins == 0x31 && p1 == 1) ? "Điểm danh lớp học"
-                            : (ins == 0x31 && p1 == 2) ? "Mượn sách thư viện"
-                            : (ins == 0x32 && p1 == 1) ? "Trả sách thư viện"
-                            : "Thao tác không hỗ trợ";
-                    String timeStr = formatUnixTimestamp(ts);
-                    return String.format(Locale.US, "%s (mã 0x%04X%s) & ký RSA-1024",
-                            action, itemCode, timeStr.isEmpty() ? "" : (" • " + timeStr));
-                }
-                return "Giao dịch học vụ/thư viện & ký RSA-1024";
-            }
-            case 0x33:
-                return "Đọc tối đa 10 hoạt động gần nhất từ bộ nhớ vòng (Circular Buffer) trên chip";
-            case 0x40:
-            case 0x41: {
-                String verb = (ins == 0x40) ? "Nạp tiền vào ví trên chip: +" : "Thanh toán trừ tiền ví trên chip: -";
-                if (cdata.length >= 8) {
-                    long amount = ((long) (cdata[0] & 0xFF) << 24)
-                            | ((long) (cdata[1] & 0xFF) << 16)
-                            | ((long) (cdata[2] & 0xFF) << 8)
-                            | (cdata[3] & 0xFF);
-                    long ts = ((long) (cdata[4] & 0xFF) << 24)
-                            | ((long) (cdata[5] & 0xFF) << 16)
-                            | ((long) (cdata[6] & 0xFF) << 8)
-                            | (cdata[7] & 0xFF);
-                    String timeStr = formatUnixTimestamp(ts);
-                    return verb + formatVnd(amount) + (timeStr.isEmpty() ? "" : (" (" + timeStr + ")"));
-                }
-                return verb + "giao dịch ví (" + lc + " byte)";
-            }
-            case 0x42:
-                return "Đọc số dư ví điện tử hiện tại trên BankWalletApplet";
-            default:
-                return String.format(Locale.US, "Lệnh APDU CLA=0x%02X INS=0x%02X P1=0x%02X P2=0x%02X (%d byte)",
-                        cla, ins, p1, p2, lc);
-        }
-    }
-
-    private static String explainApduResponse(byte[] cmdBytes, byte[] dataBytes, int sw) {
-        int code = sw & 0xFFFF;
-        int len = dataBytes != null ? dataBytes.length : 0;
-        if (code != 0x9000) {
-            return explainSw(sw) + (len > 0 ? (" (" + len + " byte)") : "");
-        }
-        if (cmdBytes == null || cmdBytes.length < 4) {
-            return "Thành công (" + len + " byte)";
-        }
-        int cla = cmdBytes[0] & 0xFF;
-        int ins = cmdBytes[1] & 0xFF;
-        int p1 = cmdBytes[2] & 0xFF;
-        int p2 = cmdBytes[3] & 0xFF;
-        int lc = (cmdBytes.length > 5) ? (cmdBytes[4] & 0xFF) : 0;
-
-        if (cla == 0x00 && ins == 0xA4) {
-            if (len >= 2) {
-                int tries = dataBytes[0] & 0xFF;
-                int flag = dataBytes[1] & 0xFF;
-                String pinState = tries == 0 ? "Thẻ đang khóa PIN" : ("Còn " + tries + " lần thử PIN");
-                String aidHex = (cmdBytes.length >= 5 + lc && lc > 0)
-                        ? bytesToHex(Arrays.copyOfRange(cmdBytes, 5, 5 + lc))
-                        : "";
-                String flagText = aidHex.contains(VirtualSmartCardEmulator.WALLET_AID_HEX)
-                        ? (flag == 1 ? "Ví sẵn sàng" : "Ví đang khóa")
-                        : (flag == 1 ? "Đã có hồ sơ" : "Chưa có hồ sơ");
-                return "Chọn Applet thành công — " + pinState + " • " + flagText;
-            }
-            return "Chọn Applet thành công";
-        }
-
-        switch (ins) {
-            case 0x10:
-                return "PIN hợp lệ — phiên làm việc trên chip đã mở";
-            case 0x11:
-                return "Đổi PIN thành công và đã tái mã hóa lại dữ liệu hồ sơ";
-            case 0x12:
-                if (p1 == 1) return "Đã khóa thẻ bằng PUK";
-                if (p1 == 2) return "Phiên quản trị PUK đã mở";
-                return "Đã mở khóa thẻ và đặt lại PIN mặc định 123456";
-            case 0x13:
-                if (p1 == 2 && len > 0) {
-                    return "Số mũ công khai RSA E = " + new BigInteger(1, dataBytes);
-                }
-                return "Modulus N của khóa công khai RSA-1024 (" + len + " byte = " + (len * 8) + " bit)";
-            case 0x14:
-                return "Chữ ký số RSA-1024 (" + len + " byte) để máy chủ kiểm chứng bằng Public Key";
-            case 0x15: {
-                if (len > 0) {
-                    String s = new String(dataBytes, StandardCharsets.UTF_8);
-                    boolean printable = true;
-                    for (int i = 0; i < s.length(); i++) {
-                        char c = s.charAt(i);
-                        if (c < 0x20 && c != '\n' && c != '\r' && c != '\t') {
-                            printable = false;
-                            break;
-                        }
-                    }
-                    if (printable) return "Bản rõ sau giải mã RSA: " + s;
-                }
-                return "Đã giải mã RSA (" + len + " byte)";
-            }
-            case 0x20:
-                return "Đã mã hóa AES-128 CBC và lưu hồ sơ vào EEPROM";
-            case 0x21:
-                if (p1 == 1) {
-                    return "Bản mã AES-128 CBC thô (" + len + " byte = " + (len / 16)
-                            + " khối 16B — không đọc được bản rõ nếu không có khóa AES từ PIN)";
-                }
-                return "Bản rõ hồ sơ: " + formatProfileUtf8(dataBytes);
-            case 0x22:
-                return "Đã ghi " + lc + " byte mảnh ảnh vào EEPROM";
-            case 0x23: {
-                int offset = (p1 << 8) | p2;
-                if (len == 0) return "Hết dữ liệu ảnh (0 byte)";
-                String extra = "";
-                if (offset == 0 && len >= 4 && dataBytes[0] == 'R' && dataBytes[1] == 'I'
-                        && dataBytes[2] == 'F' && dataBytes[3] == 'F') {
-                    extra = " • đầu ảnh WebP (RIFF)";
-                } else if (len < 240) {
-                    extra = " • mảnh cuối";
-                }
-                return String.format(Locale.US, "Nhận %d byte dữ liệu nhị phân ảnh WebP (byte %d–%d%s)",
-                        len, offset, offset + len, extra);
-            }
-            case 0x30: {
-                if (len >= 6) {
-                    int score = ((dataBytes[0] & 0xFF) << 8) | (dataBytes[1] & 0xFF);
-                    int att = ((dataBytes[2] & 0xFF) << 8) | (dataBytes[3] & 0xFF);
-                    int books = dataBytes[5] & 0xFF;
-                    StringBuilder codes = new StringBuilder();
-                    for (int i = 0; i < books && (6 + i * 2 + 1) < len; i++) {
-                        int bc = ((dataBytes[6 + i * 2] & 0xFF) << 8) | (dataBytes[6 + i * 2 + 1] & 0xFF);
-                        if (i > 0) codes.append(", ");
-                        codes.append(String.format(Locale.US, "0x%04X", bc));
-                    }
-                    return "Điểm RL: " + score + " • Điểm danh: " + att + " buổi • Sách đang mượn: " + books
-                            + (codes.length() > 0 ? (" (" + codes + ")") : "");
-                }
-                return "Trạng thái học vụ & thư viện (" + len + " byte)";
-            }
-            case 0x31:
-            case 0x32:
-                return "Đã cập nhật giao dịch nguyên tử & chữ ký số RSA-1024 (" + len + " byte)";
-            case 0x33: {
-                if (len >= 1) {
-                    int cnt = dataBytes[0] & 0xFF;
-                    return "Số bản ghi nhật ký trên chip: " + cnt + " (" + len + " byte)";
-                }
-                return "Nhật ký hoạt động trên chip (" + len + " byte)";
-            }
-            case 0x40:
-            case 0x41:
-                return "Đã cập nhật số dư ví nguyên tử & chữ ký biên lai RSA-1024 (" + len + " byte)";
-            case 0x42:
-                if (len >= 4) {
-                    long bal = ((long) (dataBytes[0] & 0xFF) << 24)
-                            | ((long) (dataBytes[1] & 0xFF) << 16)
-                            | ((long) (dataBytes[2] & 0xFF) << 8)
-                            | (dataBytes[3] & 0xFF);
-                    return "Số dư ví trên chip: " + formatVnd(bal);
-                }
-                return "Số dư ví (" + len + " byte)";
-            default:
-                return "Thành công (" + len + " byte dữ liệu trả về)";
-        }
-    }
-
     static synchronized void recordApduTrace(String source, byte[] cmdBytes, byte[] dataBytes, int sw, long elapsedMs) {
-        String[] meta = describeApdu(cmdBytes);
+        String[] meta = ApduTranslator.describeApdu(cmdBytes);
         long seq = apduTraceSeq.incrementAndGet();
         String dataHex = bytesToHexSpaced(dataBytes);
-        String cmdMeaning = explainApduCommand(cmdBytes);
-        String respMeaning = explainApduResponse(cmdBytes, dataBytes, sw);
-        String swMeaning = explainSw(sw);
+        String cmdMeaning = ApduTranslator.explainApduCommand(cmdBytes);
+        String respMeaning = ApduTranslator.explainApduResponse(cmdBytes, dataBytes, sw);
+        String swMeaning = ApduTranslator.explainSw(sw);
         ApduTraceEntry entry = new ApduTraceEntry(
                 seq,
                 System.currentTimeMillis(),
@@ -4983,7 +4922,7 @@ public class BridgeServer {
                     .append("\"typeLabel\":\"").append(escapeJson(typeLabel)).append("\",")
                     .append("\"itemCodeHex\":\"").append(String.format(Locale.US, "0x%04X", itemCode)).append("\",")
                     .append("\"timestampSec\":").append(ts).append(",")
-                    .append("\"timeText\":\"").append(escapeJson(formatUnixTimestamp(ts))).append("\"")
+                    .append("\"timeText\":\"").append(escapeJson(ApduTranslator.formatUnixTimestamp(ts))).append("\"")
                     .append("}");
         }
         sb.append("]");
@@ -5022,6 +4961,7 @@ public class BridgeServer {
         boolean campusPinVerified = false;
         String campusPinSwHex = "";
         String campusPinMessage = "Chưa nhập PIN Thẻ SV (chỉ đọc phần công khai)";
+        String profileHex = "";
         String profileRaw = "";
         String pSid = "";
         String pName = "";
@@ -5048,7 +4988,7 @@ public class BridgeServer {
             int pinSw = extractSw(pinResp);
             campusPinSwHex = String.format(Locale.US, "%04X", pinSw & 0xFFFF);
             campusPinVerified = (pinSw == 0x9000);
-            campusPinMessage = explainSw(pinSw);
+            campusPinMessage = ApduTranslator.explainSw(pinSw);
             if ((pinSw & 0xFFF0) == 0x63C0) campusTriesLeft = pinSw & 0x0F;
             else if (pinSw == 0x6983) campusTriesLeft = 0;
             else if (campusPinVerified) campusTriesLeft = 3;
@@ -5056,6 +4996,7 @@ public class BridgeServer {
             if (campusPinVerified) {
                 byte[] profResp = transmitAndTraceInspect(hexToBytes("8021000000"));
                 if (extractSw(profResp) == 0x9000) {
+                    profileHex = bytesToHex(stripSw(profResp));
                     profileRaw = new String(stripSw(profResp), StandardCharsets.UTF_8).replace("\0", "").trim();
                     String[] parts = profileRaw.split("\\|", -1);
                     if (parts.length > 0) pSid = parts[0];
@@ -5140,7 +5081,7 @@ public class BridgeServer {
             int wPinSw = extractSw(wPinResp);
             walletPinSwHex = String.format(Locale.US, "%04X", wPinSw & 0xFFFF);
             walletPinVerified = (wPinSw == 0x9000);
-            walletPinMessage = explainSw(wPinSw);
+            walletPinMessage = ApduTranslator.explainSw(wPinSw);
             if ((wPinSw & 0xFFF0) == 0x63C0) walletTriesLeft = wPinSw & 0x0F;
             else if (wPinSw == 0x6983) walletTriesLeft = 0;
             else if (walletPinVerified) walletTriesLeft = 3;
@@ -5189,6 +5130,8 @@ public class BridgeServer {
                         String val = props.getProperty(k, "");
                         if ("campus.rsaPriv".equals(k) || "wallet.rsaPriv".equals(k)) {
                             val = "[Khóa bí mật RSA-1024 — ẩn bảo mật]";
+                        } else if ("campus.aesKey".equals(k)) {
+                            val = "[Khóa bí mật AES-128 — ẩn bảo mật]";
                         }
                         if (!firstEntry) entries.append(",");
                         firstEntry = false;
@@ -5221,6 +5164,7 @@ public class BridgeServer {
                 + "\"pinVerified\":" + campusPinVerified + ","
                 + "\"pinSw\":\"" + escapeJson(campusPinSwHex) + "\","
                 + "\"pinMessage\":\"" + escapeJson(campusPinMessage) + "\","
+                + "\"profileHex\":\"" + profileHex + "\","
                 + "\"profileRaw\":\"" + escapeJson(profileRaw) + "\","
                 + "\"studentId\":\"" + escapeJson(pSid) + "\","
                 + "\"fullName\":\"" + escapeJson(pName) + "\","
