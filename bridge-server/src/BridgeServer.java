@@ -216,7 +216,7 @@ public class BridgeServer {
         // 2. Endpoint for executing a .scr APDU script file (by file name or raw script content)
         server.createContext("/api/load-scr", exchange -> {
             if (handleCorsAndPreflight(exchange)) return;
-            AdminSession staff = requireRoles(exchange, "SUPER_ADMIN", "CARD_ADMIN", "LECTURER", "LIBRARIAN");
+            AdminSession staff = requireAdmin(exchange);
             if (staff == null) return;
             if (!"POST".equalsIgnoreCase(exchange.getRequestMethod())) {
                 sendJson(exchange, 405, "{\"error\":\"Method Not Allowed\"}");
@@ -297,7 +297,7 @@ public class BridgeServer {
                 sendJson(exchange, 404, "{\"error\":\"Endpoint not found\"}");
                 return;
             }
-            AdminSession staff = requireRoles(exchange, "SUPER_ADMIN", "CARD_ADMIN", "LECTURER", "LIBRARIAN");
+            AdminSession staff = requireAdmin(exchange);
             if (staff == null) return;
             if (!"GET".equalsIgnoreCase(exchange.getRequestMethod())) {
                 sendJson(exchange, 405, "{\"error\":\"Method Not Allowed\"}");
@@ -313,7 +313,7 @@ public class BridgeServer {
                 sendJson(exchange, 404, "{\"error\":\"Endpoint not found\"}");
                 return;
             }
-            AdminSession staff = requireRoles(exchange, "SUPER_ADMIN", "CARD_ADMIN", "LECTURER", "LIBRARIAN");
+            AdminSession staff = requireAdmin(exchange);
             if (staff == null) return;
             if (!"POST".equalsIgnoreCase(exchange.getRequestMethod())) {
                 sendJson(exchange, 405, "{\"error\":\"Method Not Allowed\"}");
@@ -330,7 +330,7 @@ public class BridgeServer {
                 sendJson(exchange, 404, "{\"error\":\"Endpoint not found\"}");
                 return;
             }
-            AdminSession staff = requireRoles(exchange, "SUPER_ADMIN", "CARD_ADMIN", "LECTURER", "LIBRARIAN");
+            AdminSession staff = requireAdmin(exchange);
             if (staff == null) return;
             if (!"POST".equalsIgnoreCase(exchange.getRequestMethod())) {
                 sendJson(exchange, 405, "{\"error\":\"Method Not Allowed\"}");
@@ -348,7 +348,7 @@ public class BridgeServer {
                 sendJson(exchange, 404, "{\"error\":\"Endpoint not found\"}");
                 return;
             }
-            AdminSession staff = requireRoles(exchange, "SUPER_ADMIN", "CARD_ADMIN");
+            AdminSession staff = requireAdmin(exchange);
             if (staff == null) return;
             if (!"POST".equalsIgnoreCase(exchange.getRequestMethod())) {
                 sendJson(exchange, 405, "{\"error\":\"Method Not Allowed\"}");
@@ -378,11 +378,11 @@ public class BridgeServer {
                 return;
             }
             if ("GET".equalsIgnoreCase(exchange.getRequestMethod())) {
-                AdminSession staff = requireRoles(exchange, "SUPER_ADMIN", "CARD_ADMIN", "LECTURER", "LIBRARIAN");
+                AdminSession staff = requireAdmin(exchange);
                 if (staff == null) return;
                 sendJson(exchange, 200, DatabaseManager.getAllCardsJson());
             } else if ("POST".equalsIgnoreCase(exchange.getRequestMethod())) {
-                AdminSession staff = requireRoles(exchange, "SUPER_ADMIN", "CARD_ADMIN");
+                AdminSession staff = requireAdmin(exchange);
                 if (staff == null) return;
                 String body = readBody(exchange);
                 String studentId = extractJsonString(body, "studentId");
@@ -448,7 +448,7 @@ public class BridgeServer {
                         (createOnly ? "Phát hành thẻ mới: " : "Cập nhật hồ sơ thẻ: ") + studentId + " (" + fullName + ")");
                 sendJson(exchange, 200, "{\"saved\":true,\"db\":\"smartcard.db\"}");
             } else if ("DELETE".equalsIgnoreCase(exchange.getRequestMethod())) {
-                AdminSession staff = requireRoles(exchange, "SUPER_ADMIN", "CARD_ADMIN");
+                AdminSession staff = requireAdmin(exchange);
                 if (staff == null) return;
                 String sid = getQueryParam(exchange.getRequestURI().getQuery(), "studentId");
                 boolean revoked = DatabaseManager.revokeCard(sid, "Thu hồi thẻ qua quản trị", staff.username, staff.role);
@@ -464,7 +464,7 @@ public class BridgeServer {
         // 5. Endpoint for unblocking PIN-locked cards in SQLite (`cards` table)
         server.createContext("/api/cards/unblock", exchange -> {
             if (handleCorsAndPreflight(exchange)) return;
-            AdminSession staff = requireRoles(exchange, "SUPER_ADMIN", "CARD_ADMIN");
+            AdminSession staff = requireAdmin(exchange);
             if (staff == null) return;
             if (!"POST".equalsIgnoreCase(exchange.getRequestMethod())) {
                 sendJson(exchange, 405, "{\"error\":\"Method Not Allowed\"}");
@@ -492,7 +492,7 @@ public class BridgeServer {
         // 5b. Endpoint: Soft-revoke a student card (preserves all academic & financial history)
         server.createContext("/api/cards/revoke", exchange -> {
             if (handleCorsAndPreflight(exchange)) return;
-            AdminSession staff = requireRoles(exchange, "SUPER_ADMIN", "CARD_ADMIN");
+            AdminSession staff = requireAdmin(exchange);
             if (staff == null) return;
             if (!"POST".equalsIgnoreCase(exchange.getRequestMethod())) {
                 sendJson(exchange, 405, "{\"error\":\"Method Not Allowed\"}");
@@ -519,7 +519,7 @@ public class BridgeServer {
         // 5c. Endpoint: Re-issue a new physical/virtual card for an existing student
         server.createContext("/api/cards/reissue", exchange -> {
             if (handleCorsAndPreflight(exchange)) return;
-            AdminSession staff = requireRoles(exchange, "SUPER_ADMIN", "CARD_ADMIN");
+            AdminSession staff = requireAdmin(exchange);
             if (staff == null) return;
             if (!"POST".equalsIgnoreCase(exchange.getRequestMethod())) {
                 sendJson(exchange, 405, "{\"error\":\"Method Not Allowed\"}");
@@ -557,7 +557,7 @@ public class BridgeServer {
         // 5c2. Endpoint: Re-issue an existing student onto the blank chip on the PC/SC reader, from the web page
         server.createContext("/api/cards/write-blank", exchange -> {
             if (handleCorsAndPreflight(exchange)) return;
-            AdminSession staff = requireRoles(exchange, "SUPER_ADMIN", "CARD_ADMIN");
+            AdminSession staff = requireAdmin(exchange);
             if (staff == null) return;
             if (!"POST".equalsIgnoreCase(exchange.getRequestMethod())) {
                 sendJson(exchange, 405, "{\"error\":\"Method Not Allowed\"}");
@@ -571,7 +571,7 @@ public class BridgeServer {
         // 5d. Endpoint: Explicit PUK lock/unlock state sync + audit log (works for both PC/SC & virtual cards)
         server.createContext("/api/cards/lock-state", exchange -> {
             if (handleCorsAndPreflight(exchange)) return;
-            AdminSession staff = requireRoles(exchange, "SUPER_ADMIN", "CARD_ADMIN");
+            AdminSession staff = requireAdmin(exchange);
             if (staff == null) return;
             if (!"POST".equalsIgnoreCase(exchange.getRequestMethod())) {
                 sendJson(exchange, 405, "{\"error\":\"Method Not Allowed\"}");
@@ -613,7 +613,7 @@ public class BridgeServer {
         // 5e. Endpoint: Authoritative Admin Counter Cash-In Top-Up
         server.createContext("/api/cards/topup", exchange -> {
             if (handleCorsAndPreflight(exchange)) return;
-            AdminSession staff = requireRoles(exchange, "SUPER_ADMIN", "CARD_ADMIN");
+            AdminSession staff = requireAdmin(exchange);
             if (staff == null) return;
             if (!"POST".equalsIgnoreCase(exchange.getRequestMethod())) {
                 sendJson(exchange, 405, "{\"error\":\"Method Not Allowed\"}");
@@ -651,7 +651,7 @@ public class BridgeServer {
         // 5e2. Card administration of the web console. The app has no admin screens any more.
         server.createContext("/api/admin/cards/", exchange -> {
             if (handleCorsAndPreflight(exchange)) return;
-            AdminSession staff = requireRoles(exchange, "SUPER_ADMIN", "CARD_ADMIN");
+            AdminSession staff = requireAdmin(exchange);
             if (staff == null) return;
             if (!"POST".equalsIgnoreCase(exchange.getRequestMethod())) {
                 sendJson(exchange, 405, "{\"error\":\"Method Not Allowed\"}");
@@ -700,7 +700,7 @@ public class BridgeServer {
                 sendJson(exchange, 404, "{\"error\":\"Endpoint not found\"}");
                 return;
             }
-            AdminSession staff = requireRoles(exchange, "SUPER_ADMIN", "CARD_ADMIN");
+            AdminSession staff = requireAdmin(exchange);
             if (staff == null) return;
             if (!"GET".equalsIgnoreCase(exchange.getRequestMethod())) {
                 sendJson(exchange, 405, "{\"error\":\"Method Not Allowed\"}");
@@ -726,7 +726,7 @@ public class BridgeServer {
                 sendJson(exchange, 404, "{\"error\":\"Endpoint not found\"}");
                 return;
             }
-            AdminSession staff = requireRoles(exchange, "SUPER_ADMIN", "CARD_ADMIN", "LECTURER", "LIBRARIAN");
+            AdminSession staff = requireAdmin(exchange);
             if (staff == null) return;
             if (!"POST".equalsIgnoreCase(exchange.getRequestMethod())) {
                 sendJson(exchange, 405, "{\"error\":\"Method Not Allowed\"}");
@@ -960,7 +960,7 @@ public class BridgeServer {
                 sendJson(exchange, 404, "{\"error\":\"Endpoint not found\"}");
                 return;
             }
-            AdminSession staff = requireRoles(exchange, "SUPER_ADMIN", "CARD_ADMIN", "LECTURER");
+            AdminSession staff = requireAdmin(exchange);
             if (staff == null) return;
             long nowSec = System.currentTimeMillis() / 1000L;
             if ("GET".equalsIgnoreCase(exchange.getRequestMethod())) {
@@ -1005,7 +1005,7 @@ public class BridgeServer {
                 sendJson(exchange, 404, "{\"error\":\"Endpoint not found\"}");
                 return;
             }
-            AdminSession staff = requireRoles(exchange, "SUPER_ADMIN", "CARD_ADMIN", "LECTURER");
+            AdminSession staff = requireAdmin(exchange);
             if (staff == null) return;
             if (!"POST".equalsIgnoreCase(exchange.getRequestMethod())) {
                 sendJson(exchange, 405, "{\"error\":\"Method Not Allowed\"}");
@@ -1028,7 +1028,7 @@ public class BridgeServer {
                 sendJson(exchange, 404, "{\"error\":\"Endpoint not found\"}");
                 return;
             }
-            AdminSession staff = requireRoles(exchange, "SUPER_ADMIN", "CARD_ADMIN", "LECTURER");
+            AdminSession staff = requireAdmin(exchange);
             if (staff == null) return;
             if (!"GET".equalsIgnoreCase(exchange.getRequestMethod())) {
                 sendJson(exchange, 405, "{\"error\":\"Method Not Allowed\"}");
@@ -1046,7 +1046,7 @@ public class BridgeServer {
                 sendJson(exchange, 404, "{\"error\":\"Endpoint not found\"}");
                 return;
             }
-            AdminSession staff = requireRoles(exchange, "SUPER_ADMIN", "CARD_ADMIN", "LECTURER");
+            AdminSession staff = requireAdmin(exchange);
             if (staff == null) return;
             if (!"GET".equalsIgnoreCase(exchange.getRequestMethod())) {
                 sendJson(exchange, 405, "{\"error\":\"Method Not Allowed\"}");
@@ -1303,7 +1303,7 @@ public class BridgeServer {
         // 7a. Library Kiosk Card Reader status & real APDU transaction endpoint (Cách 1)
         server.createContext("/api/library/status", exchange -> {
             if (handleCorsAndPreflight(exchange)) return;
-            AdminSession staff = requireRoles(exchange, "SUPER_ADMIN", "CARD_ADMIN", "LIBRARIAN");
+            AdminSession staff = requireAdmin(exchange);
             if (staff == null) return;
             if (!"GET".equalsIgnoreCase(exchange.getRequestMethod())) {
                 sendJson(exchange, 405, "{\"error\":\"Method Not Allowed\"}");
@@ -1326,7 +1326,7 @@ public class BridgeServer {
 
         server.createContext("/api/reader/card", exchange -> {
             if (handleCorsAndPreflight(exchange)) return;
-            AdminSession staff = requireRoles(exchange, "SUPER_ADMIN", "CARD_ADMIN");
+            AdminSession staff = requireAdmin(exchange);
             if (staff == null) return;
             if (!"POST".equalsIgnoreCase(exchange.getRequestMethod())) {
                 sendJson(exchange, 405, "{\"error\":\"Method Not Allowed\"}");
@@ -1344,7 +1344,7 @@ public class BridgeServer {
 
         server.createContext("/api/library/kiosk-transact", exchange -> {
             if (handleCorsAndPreflight(exchange)) return;
-            AdminSession staff = requireRoles(exchange, "SUPER_ADMIN", "CARD_ADMIN", "LIBRARIAN");
+            AdminSession staff = requireAdmin(exchange);
             if (staff == null) return;
             if (!"POST".equalsIgnoreCase(exchange.getRequestMethod())) {
                 sendJson(exchange, 405, "{\"error\":\"Method Not Allowed\"}");
@@ -1620,9 +1620,9 @@ public class BridgeServer {
         // 8. Endpoint for full SQLite Database Summary (`cards`, `attendance_logs`, `book_loans`, `card_audit_logs`)
         server.createContext("/api/db-summary", exchange -> {
             if (handleCorsAndPreflight(exchange)) return;
-            AdminSession staff = requireRoles(exchange, "SUPER_ADMIN", "CARD_ADMIN", "LECTURER", "LIBRARIAN");
+            AdminSession staff = requireAdmin(exchange);
             if (staff == null) return;
-            String dbJson = DatabaseManager.getDatabaseSummaryJson("SUPER_ADMIN".equalsIgnoreCase(staff.role));
+            String dbJson = DatabaseManager.getDatabaseSummaryJson(true);
             String augmentedJson = "{\"cardPresent\":" + isCardOnReader()
                     + ",\"physicalReader\":" + cardReader.isAttached()
                     + ",\"activeStudentId\":\"" + escapeJson(readerStudentId())
@@ -1631,26 +1631,26 @@ public class BridgeServer {
             sendJson(exchange, 200, augmentedJson);
         });
 
-        // 8b. SQLite Explorer: list all tables with row/column counts & DDL (SUPER_ADMIN only)
+        // 8b. SQLite Explorer: list all tables with row/column counts & DDL (admin only)
         server.createContext("/api/db/tables", exchange -> {
             if (handleCorsAndPreflight(exchange)) return;
             if (!"GET".equalsIgnoreCase(exchange.getRequestMethod())) {
                 sendJson(exchange, 405, "{\"error\":\"Method Not Allowed\"}");
                 return;
             }
-            AdminSession staff = requireRoles(exchange, "SUPER_ADMIN");
+            AdminSession staff = requireAdmin(exchange);
             if (staff == null) return;
             sendJson(exchange, 200, DatabaseManager.getExplorerTablesJson());
         });
 
-        // 8c. SQLite Explorer: inspect schema & paginated rows of a specific table (SUPER_ADMIN only)
+        // 8c. SQLite Explorer: inspect schema & paginated rows of a specific table (admin only)
         server.createContext("/api/db/table", exchange -> {
             if (handleCorsAndPreflight(exchange)) return;
             if (!"GET".equalsIgnoreCase(exchange.getRequestMethod())) {
                 sendJson(exchange, 405, "{\"error\":\"Method Not Allowed\"}");
                 return;
             }
-            AdminSession staff = requireRoles(exchange, "SUPER_ADMIN");
+            AdminSession staff = requireAdmin(exchange);
             if (staff == null) return;
             String query = exchange.getRequestURI().getRawQuery();
             String name = getQueryParam(query, "name");
@@ -1662,14 +1662,14 @@ public class BridgeServer {
             sendJson(exchange, status, json);
         });
 
-        // 8d. SQLite Explorer: execute strictly read-only SQL query (SUPER_ADMIN only)
+        // 8d. SQLite Explorer: execute strictly read-only SQL query (admin only)
         server.createContext("/api/db/query", exchange -> {
             if (handleCorsAndPreflight(exchange)) return;
             if (!"POST".equalsIgnoreCase(exchange.getRequestMethod())) {
                 sendJson(exchange, 405, "{\"error\":\"Method Not Allowed\"}");
                 return;
             }
-            AdminSession staff = requireRoles(exchange, "SUPER_ADMIN");
+            AdminSession staff = requireAdmin(exchange);
             if (staff == null) return;
             String body = readBody(exchange);
             String sql = extractJsonString(body, "sql");
@@ -1679,14 +1679,14 @@ public class BridgeServer {
             sendJson(exchange, status, json);
         });
 
-        // 8e. SQLite Explorer: download a consistent WAL-consolidated smartcard.db snapshot (SUPER_ADMIN only)
+        // 8e. SQLite Explorer: download a consistent WAL-consolidated smartcard.db snapshot (admin only)
         server.createContext("/api/db/download", exchange -> {
             if (handleCorsAndPreflight(exchange)) return;
             if (!"GET".equalsIgnoreCase(exchange.getRequestMethod())) {
                 sendJson(exchange, 405, "{\"error\":\"Method Not Allowed\"}");
                 return;
             }
-            AdminSession staff = requireRoles(exchange, "SUPER_ADMIN");
+            AdminSession staff = requireAdmin(exchange);
             if (staff == null) return;
             try {
                 byte[] bytes = DatabaseManager.createConsistentDbSnapshotBytes();
@@ -1705,7 +1705,7 @@ public class BridgeServer {
         // 9. Endpoint for switching the active virtual card in the reader (SC-07)
         server.createContext("/api/activate-card", exchange -> {
             if (handleCorsAndPreflight(exchange)) return;
-            AdminSession staff = requireRoles(exchange, "SUPER_ADMIN", "CARD_ADMIN", "LECTURER", "LIBRARIAN");
+            AdminSession staff = requireAdmin(exchange);
             if (staff == null) return;
             if (!"POST".equalsIgnoreCase(exchange.getRequestMethod())) {
                 sendJson(exchange, 405, "{\"error\":\"Method Not Allowed\"}");
@@ -1784,7 +1784,7 @@ public class BridgeServer {
                 sendJson(exchange, 405, "{\"error\":\"Method Not Allowed\"}");
                 return;
             }
-            AdminSession staff = requireRoles(exchange);
+            AdminSession staff = requireAdmin(exchange);
             if (staff == null) return;
             String resp = String.format(
                     "{\"authenticated\":true,\"username\":\"%s\",\"fullName\":\"%s\",\"role\":\"%s\",\"expiresAt\":%d}",
@@ -1793,14 +1793,14 @@ public class BridgeServer {
             sendJson(exchange, 200, resp);
         });
 
-        // 11. Endpoint: List or Create Staff/Admin accounts in SQLite DB (SUPER_ADMIN only)
+        // 11. Endpoint: List or Create Staff/Admin accounts in SQLite DB (admin only)
         server.createContext("/api/admin/accounts", exchange -> {
             if (handleCorsAndPreflight(exchange)) return;
             if (!"/api/admin/accounts".equals(exchange.getRequestURI().getPath())) {
                 sendJson(exchange, 404, "{\"error\":\"Endpoint not found\"}");
                 return;
             }
-            AdminSession staff = requireRoles(exchange, "SUPER_ADMIN");
+            AdminSession staff = requireAdmin(exchange);
             if (staff == null) return;
             if ("GET".equalsIgnoreCase(exchange.getRequestMethod())) {
                 sendJson(exchange, 200, DatabaseManager.getAllAdminAccountsJson());
@@ -1809,9 +1809,8 @@ public class BridgeServer {
                 String username = extractJsonString(body, "username");
                 String password = extractJsonString(body, "password");
                 String fullName = extractJsonString(body, "fullName");
-                String role = extractJsonString(body, "role");
                 String resultJson = DatabaseManager.createAdminAccount(
-                        username, password, fullName, role, staff.username, staff.role);
+                        username, password, fullName, staff.username, staff.role);
                 int status = resultJson.contains("\"created\":true") ? 200 : 400;
                 sendJson(exchange, status, resultJson);
             } else {
@@ -1822,7 +1821,7 @@ public class BridgeServer {
         // 11b. Endpoint: Change authenticated staff member's own password
         server.createContext("/api/admin/change-password", exchange -> {
             if (handleCorsAndPreflight(exchange)) return;
-            AdminSession staff = requireRoles(exchange);
+            AdminSession staff = requireAdmin(exchange);
             if (staff == null) return;
             if (!"POST".equalsIgnoreCase(exchange.getRequestMethod())) {
                 sendJson(exchange, 405, "{\"error\":\"Method Not Allowed\"}");
@@ -1843,7 +1842,7 @@ public class BridgeServer {
                 sendJson(exchange, 404, "{\"error\":\"Endpoint not found\"}");
                 return;
             }
-            AdminSession staff = requireRoles(exchange, "SUPER_ADMIN", "CARD_ADMIN");
+            AdminSession staff = requireAdmin(exchange);
             if (staff == null) return;
             if (!"GET".equalsIgnoreCase(exchange.getRequestMethod())) {
                 sendJson(exchange, 405, "{\"error\":\"Method Not Allowed\"}");
@@ -3437,7 +3436,6 @@ public class BridgeServer {
                 + "    <button id='tab-btn-manage' class='tab-btn' onclick=\"switchTab('manage')\"><svg class='ico' aria-hidden='true'><use href='#i-list'/></svg><span>Quản lý thẻ</span></button>"
                 + "    <button id='tab-btn-issue' class='tab-btn' onclick=\"switchTab('issue')\"><svg class='ico' aria-hidden='true'><use href='#i-plus'/></svg><span>Phát hành thẻ</span></button>"
                 + "    <button id='tab-btn-audit' class='tab-btn' onclick=\"switchTab('audit')\"><svg class='ico' aria-hidden='true'><use href='#i-book'/></svg><span>Nhật ký quản trị</span></button>"
-                + "    <button id='tab-btn-staff' class='tab-btn' onclick=\"switchTab('staff')\"><svg class='ico' aria-hidden='true'><use href='#i-users'/></svg><span>Tài khoản cán bộ</span></button>"
                 + "    <button id='tab-btn-chip' class='tab-btn' onclick=\"switchTab('chip')\"><svg class='ico' aria-hidden='true'><use href='#i-lock'/></svg><span>Thẻ trên đầu đọc</span></button>"
                 + "    <button id='tab-btn-eeprom' class='tab-btn' onclick=\"switchTab('eeprom')\"><svg class='ico' aria-hidden='true'><use href='#i-eeprom'/></svg><span>Bộ nhớ chip</span></button>"
                 + "    <button id='tab-btn-kiosk' class='tab-btn' onclick=\"switchTab('kiosk')\"><svg class='ico' aria-hidden='true'><use href='#i-book'/></svg><span>Quầy thư viện</span><span id='tabBadgeKiosk' class='tab-badge'>0/5</span></button>"
@@ -3735,7 +3733,7 @@ public class BridgeServer {
                 + "  const tb=document.getElementById('tabBadgeApdu'); if(tb)tb.textContent='0';"
                 + "  const fb=document.getElementById('fabBadgeApdu'); if(fb)fb.textContent='0';"
                 + "}"
-                + "function roleLabel(r){return ({SUPER_ADMIN:'Quản trị hệ thống',CARD_ADMIN:'Quản trị thẻ',LECTURER:'Giảng viên',LIBRARIAN:'Thủ thư'})[r]||r||'';}"
+                + "function roleLabel(r){return r==='ADMIN'?'Quản trị viên':(r||'');}"
                 + "const CHIP_FIELDS={chipSid:'studentId',chipName:'fullName',chipDob:'dob',chipClass:'className',chipDept:'department'};"
                 + "function clearChipPins(){['chipPin','chipNewPin','chipNewPin2','chipPuk'].forEach(id=>{document.getElementById(id).value='';});}"
                 + "function showChipAuth(d){"
@@ -3772,11 +3770,8 @@ public class BridgeServer {
                 + "  finally{btns.forEach(b=>{b.disabled=false;});}"
                 + "}"
                 + "function getAllowedTabs(role){"
-                + "  if(role==='LECTURER') return ['cards','attendance','monitor'];"
-                + "  if(role==='LIBRARIAN') return ['cards','kiosk','monitor'];"
-                + "  if(role==='SUPER_ADMIN') return ['cards','manage','issue','audit','staff','chip','eeprom','kiosk','attendance','database','monitor'];"
-                + "  if(role==='CARD_ADMIN') return ['cards','manage','issue','audit','chip','eeprom','kiosk','attendance','database','monitor'];"
-                + "  return ['cards','monitor'];"
+                + "  if(role==='ADMIN') return ['cards','manage','issue','audit','chip','eeprom','kiosk','attendance','database','monitor'];"
+                + "  return [];"
                 + "}"
                 + "function applyStaffUi(){"
                 + "  const modal=document.getElementById('staffLoginModal');"
@@ -3791,7 +3786,7 @@ public class BridgeServer {
                 + "  pill.style.display='block'; pill.innerHTML=`${escHtml(staffProfile.fullName)}<small>${escHtml(roleLabel(staffProfile.role))}</small>`;"
                 + "  btnOut.style.display='inline-block'; document.getElementById('btnWebChangePw').style.display='inline-block';"
                 + "  const allowed=getAllowedTabs(staffProfile.role);"
-                + "  ['cards','manage','issue','audit','staff','chip','eeprom','kiosk','attendance','database'].forEach(t=>{"
+                + "  ['cards','manage','issue','audit','chip','eeprom','kiosk','attendance','database'].forEach(t=>{"
                 + "    const b=document.getElementById('tab-btn-'+t);"
                 + "    if(b) b.style.display=allowed.includes(t)?'flex':'none';"
                 + "  });"
@@ -3799,7 +3794,7 @@ public class BridgeServer {
                 + "  const fab=document.getElementById('apduFloatingFab'); if(fab) fab.style.display=(allowed.includes('monitor')&&!apduPopupOpen)?'inline-flex':'none';"
                 + "  let curTab=''; try{curTab=localStorage.getItem('smartid_pc_tab_v2')||'';}catch(e){}"
                 + "  if(curTab==='monitor'||!allowed.includes(curTab)){"
-                + "    curTab=staffProfile.role==='LECTURER'?'attendance':(staffProfile.role==='LIBRARIAN'?'kiosk':'cards');"
+                + "    curTab='cards';"
                 + "  }"
                 + "  switchTab(curTab);"
                 + "}"
@@ -3826,7 +3821,7 @@ public class BridgeServer {
                 + "    const r=await fetch('/api/auth/admin-login',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({username:u,password:p})});"
                 + "    const d=await r.json();"
                 + "    if(r.ok&&d.status==='success'&&d.token){"
-                + "      staffToken=d.token; staffProfile=d.admin||{username:u,fullName:u,role:'CARD_ADMIN'};"
+                + "      staffToken=d.token; staffProfile=d.admin||{username:u,fullName:u,role:'ADMIN'};"
                 + "      try{sessionStorage.setItem('smartid_staff_token',staffToken);}catch(e){}"
                 + "      document.getElementById('webLoginPass').value='';"
                 + "      applyStaffUi(); loadInitialStaffData();"
@@ -3842,7 +3837,7 @@ public class BridgeServer {
                 + "  applyStaffUi();"
                 + "}"
                 + "function switchTab(name){"
-                + "  const valid=['cards','manage','issue','audit','staff','chip','eeprom','kiosk','attendance','database'];"
+                + "  const valid=['cards','manage','issue','audit','chip','eeprom','kiosk','attendance','database'];"
                 + "  const allowed=staffProfile?getAllowedTabs(staffProfile.role):['cards'];"
                 + "  const target=(valid.includes(name)&&allowed.includes(name))?name:(allowed.find(t=>valid.includes(t))||'cards');"
                 + "  valid.forEach(t=>{"
@@ -3856,7 +3851,6 @@ public class BridgeServer {
                 + "  if(target==='manage'&&staffToken) admLoadCards();"
                 + "  if(target==='issue'&&staffToken) admInitIssueForm();"
                 + "  if(target==='audit'&&staffToken) admLoadAudit();"
-                + "  if(target==='staff'&&staffToken) admLoadStaff();"
                 + "}"
                 + "async function loadCourses(){"
                 + "  try{"
@@ -4009,7 +4003,7 @@ public class BridgeServer {
                 + "  if(!r.ok)return;"
                 + "  const d=await r.json();"
                 + "  cachedCards=d.cards||[];"
-                + "  blankChip=d.physicalReader&&!d.activeStudentId&&(staffProfile.role==='SUPER_ADMIN'||staffProfile.role==='CARD_ADMIN');"
+                + "  blankChip=d.physicalReader&&!d.activeStudentId&&staffProfile.role==='ADMIN';"
                 + "  document.getElementById('stCards').textContent=d.totalCards+' thẻ';"
                 + "  document.getElementById('stAtt').textContent=d.totalAttendance+' lượt';"
                 + "  document.getElementById('stBooks').textContent=d.borrowedBooks+' cuốn';"
@@ -4043,7 +4037,7 @@ public class BridgeServer {
                 + "    cont.appendChild(div);"
                 + "  });"
                 + "  const tb=document.getElementById('cardsTableBody'); tb.innerHTML='';"
-                + "  const canMutate=staffProfile&&(staffProfile.role==='SUPER_ADMIN'||staffProfile.role==='CARD_ADMIN');"
+                + "  const canMutate=!!staffProfile&&staffProfile.role==='ADMIN';"
                 + "  cachedCards.forEach((c,idx)=>{"
                 + "    const tr=document.createElement('tr');"
                 + "    const isRevoked=(c.cardStatus==='REVOKED');"
@@ -4303,7 +4297,7 @@ public class BridgeServer {
                 + "  });"
                 + "}"
                 + "async function refreshDbExplorer(reloadActive){"
-                + "  if(!staffToken||!staffProfile||staffProfile.role!=='SUPER_ADMIN')return;"
+                + "  if(!staffToken||!staffProfile||staffProfile.role!=='ADMIN')return;"
                 + "  try{"
                 + "    const r=await authFetch('/api/db/tables');"
                 + "    if(!r.ok)return;"
@@ -4880,7 +4874,6 @@ public class BridgeServer {
     private static String adminPortalSections() {
         return """
             <svg class='sprite' aria-hidden='true'>
-            <symbol id='i-users' viewBox='0 0 24 24' fill='none' stroke='currentColor' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'><circle cx='9' cy='8' r='3.5'/><path d='M2.5 20c0-3.6 2.9-6 6.5-6s6.5 2.4 6.5 6'/><path d='M16 4.6a3.5 3.5 0 0 1 0 6.8M21.5 20c0-2.8-1.6-4.9-4-5.7'/></symbol>
             <symbol id='i-plus' viewBox='0 0 24 24' fill='none' stroke='currentColor' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'><rect x='3' y='3' width='18' height='18' rx='4'/><path d='M12 8v8M8 12h8'/></symbol>
             <symbol id='i-list' viewBox='0 0 24 24' fill='none' stroke='currentColor' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'><path d='M9 6h11M9 12h11M9 18h11'/><circle cx='4.5' cy='6' r='1'/><circle cx='4.5' cy='12' r='1'/><circle cx='4.5' cy='18' r='1'/></symbol>
             <symbol id='i-key' viewBox='0 0 24 24' fill='none' stroke='currentColor' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'><circle cx='8' cy='15' r='4'/><path d='M11 12l9-9M17 6l3 3M15 8l2 2'/></symbol>
@@ -4944,26 +4937,6 @@ public class BridgeServer {
                 <tbody id='admAuditBody'></tbody></table></div>
               </div>
             </section>
-            <section id='tab-staff' class='tab-panel'>
-              <div class='split'>
-                <div class='panel-card'>
-                  <div class='panel-head'><div><h2 class='panel-title'>Tài khoản cán bộ</h2><div class='panel-sub'>Người được đăng nhập trạm quản trị</div></div><button class='btn-soft btn-sm' onclick='admLoadStaff()'>Làm mới</button></div>
-                  <div class='table-wrap'><table><thead><tr><th>Tên đăng nhập</th><th>Họ tên</th><th>Vai trò</th><th>Đăng nhập gần nhất</th></tr></thead>
-                  <tbody id='admStaffBody'></tbody></table></div>
-                </div>
-                <div class='panel-card'>
-                  <div class='panel-head'><div><h2 class='panel-title'>Tạo tài khoản</h2><div class='panel-sub'>Mật khẩu tối thiểu 6 ký tự</div></div></div>
-                  <div class='adm-grid'>
-                    <label class='field full'>Tên đăng nhập<input id='admStaffUser' class='ctl' maxlength='32' placeholder='chữ thường, số, . _ -'/></label>
-                    <label class='field full'>Họ tên<input id='admStaffName' class='ctl' maxlength='60'/></label>
-                    <label class='field full'>Mật khẩu<input id='admStaffPass' class='ctl' type='password'/></label>
-                    <label class='field full'>Vai trò<select id='admStaffRole' class='ctl'><option value='CARD_ADMIN'>Quản lý thẻ</option><option value='LECTURER'>Giảng viên</option><option value='LIBRARIAN'>Thủ thư</option><option value='SUPER_ADMIN'>Quản trị hệ thống</option></select></label>
-                  </div>
-                  <button class='btn-primary' onclick='admCreateStaff(this)'>Tạo tài khoản</button>
-                  <div id='admStaffResult'></div>
-                </div>
-              </div>
-            </section>
             <div id='admModal' class='adm-modal' onclick='if(event.target===this)admCloseModal()'>
               <div class='adm-modal-card' role='dialog' aria-modal='true' aria-labelledby='admModalTitle'>
                 <div class='adm-modal-head'><h3 id='admModalTitle' class='panel-title'></h3><button class='btn-soft btn-sm' onclick='admCloseModal()'>Đóng</button></div>
@@ -5002,7 +4975,7 @@ public class BridgeServer {
             function admVal(id){const el=document.getElementById(id);return el?String(el.value||'').trim():'';}
             function admOpenModal(title,html){document.getElementById('admModalTitle').textContent=title;document.getElementById('admModalBody').innerHTML=html;document.getElementById('admModal').style.display='flex';}
             function admCloseModal(){const m=document.getElementById('admModal');if(m)m.style.display='none';admDetail=null;}
-            function admClearState(){admCards=[];admCloseModal();['admCardsBody','admAuditBody','admStaffBody','admIssueResult','admStaffResult'].forEach(id=>{const el=document.getElementById(id);if(el)el.innerHTML='';});}
+            function admClearState(){admCards=[];admCloseModal();['admCardsBody','admAuditBody','admIssueResult'].forEach(id=>{const el=document.getElementById(id);if(el)el.innerHTML='';});}
             function admDeptOptions(selected){const list=ADM_DEPTS.slice();if(selected&&!list.includes(selected))list.push(selected);return list.map(d=>`<option ${d===selected?'selected':''}>${escHtml(d)}</option>`).join('');}
             function admValidDob(s){
               const m=/^([0-9]{2})[/]([0-9]{2})[/]([0-9]{4})$/.exec(s);if(!m)return false;
@@ -5229,23 +5202,6 @@ public class BridgeServer {
               body.innerHTML=logs.map(l=>`<tr><td class='nw'>${admTime(l.timestampSeconds)}</td><td>${escHtml(l.actor)}<div class='cell-sub'>${escHtml(admActorRole(l.actorRole))}</div></td><td class='nw'>${l.studentId?`<span class='code-pill'>${escHtml(l.studentId)}</span>`:'--'}</td><td>${escHtml(admActionLabel(l.actionType))}</td><td>${escHtml(l.description)}</td></tr>`).join('');
             }
 
-            /* ---------- Tài khoản cán bộ ---------- */
-            async function admLoadStaff(){
-              const body=document.getElementById('admStaffBody');if(!body)return;
-              const res=await admJson('/api/admin/accounts');
-              if(!res.ok){body.innerHTML=`<tr><td colspan='4' class='adm-empty'>${escHtml(admMsg(res))}</td></tr>`;return;}
-              const list=admList(res.data,'accounts');
-              body.innerHTML=list.length?list.map(a=>`<tr><td class='nw'><span class='code-pill'>${escHtml(a.username)}</span></td><td>${escHtml(a.fullName)}</td><td>${escHtml(roleLabel(a.role))}</td><td class='nw'>${escHtml(a.lastLogin||'--')}</td></tr>`).join(''):`<tr><td colspan='4' class='adm-empty'>Chưa có tài khoản.</td></tr>`;
-            }
-            async function admCreateStaff(btn){
-              const out=document.getElementById('admStaffResult');
-              const res=await admBusy(btn,()=>admPost('/api/admin/accounts',{username:admVal('admStaffUser'),password:document.getElementById('admStaffPass').value,fullName:admVal('admStaffName'),role:admVal('admStaffRole')}));
-              if(!admSucceeded(res)){out.innerHTML=admNote(admMsg(res,'Không tạo được tài khoản.'),'bad');return;}
-              out.innerHTML=admNote(admMsg(res,'Đã tạo tài khoản.'),'ok');
-              ['admStaffUser','admStaffName','admStaffPass'].forEach(id=>{document.getElementById(id).value='';});
-              admLoadStaff();
-            }
-
             /* ---------- Đổi mật khẩu của chính mình ---------- */
             function admOpenChangePassword(){
               admOpenModal('Đổi mật khẩu',`<div class='adm-grid'><label class='field full'>Mật khẩu hiện tại<input id='admPwOld' class='ctl' type='password' autocomplete='current-password'/></label>
@@ -5295,7 +5251,8 @@ public class BridgeServer {
         return session != null && now <= session.expiresAtMs;
     }
 
-    private static AdminSession requireRoles(HttpExchange exchange, String... allowedRoles) throws IOException {
+    /** Every staff endpoint is for the single ADMIN role; students never log in here. */
+    private static AdminSession requireAdmin(HttpExchange exchange) throws IOException {
         long now = System.currentTimeMillis();
         activeAdminSessions.entrySet().removeIf(e -> now > e.getValue().expiresAtMs);
         String token = extractBearerToken(exchange);
@@ -5310,18 +5267,9 @@ public class BridgeServer {
             return null;
         }
         session.expiresAtMs = now + ADMIN_SESSION_TTL_MS;
-        if (allowedRoles != null && allowedRoles.length > 0) {
-            boolean allowed = false;
-            for (String role : allowedRoles) {
-                if (role.equalsIgnoreCase(session.role)) {
-                    allowed = true;
-                    break;
-                }
-            }
-            if (!allowed) {
-                sendJson(exchange, 403, "{\"status\":\"error\",\"errorCode\":\"FORBIDDEN\",\"message\":\"Tài khoản (" + escapeJson(session.role) + ") không có quyền thực hiện thao tác này.\"}");
-                return null;
-            }
+        if (!DatabaseManager.ADMIN_ROLE.equals(session.role)) {
+            sendJson(exchange, 403, "{\"status\":\"error\",\"errorCode\":\"FORBIDDEN\",\"message\":\"Tài khoản (" + escapeJson(session.role) + ") không có quyền thực hiện thao tác này.\"}");
+            return null;
         }
         return session;
     }

@@ -469,7 +469,7 @@ public class BridgeRegressionTest {
             assertEquals("ACTIVE", DatabaseManager.getCardStatus(SID));
 
             r = insertChip(0);
-            assertTrue("revoked", DatabaseManager.revokeCard(SID, "lost", "admin", "CARD_ADMIN"));
+            assertTrue("revoked", DatabaseManager.revokeCard(SID, "lost", "admin", "ADMIN"));
             r.chip.pinTriesRemaining = 0;
             insert(r);
             assertEquals("REVOKED", DatabaseManager.getCardStatus(SID));
@@ -489,7 +489,7 @@ public class BridgeRegressionTest {
         check("PC station refuses to change a revoked chip", () -> {
             FakeReader r = insertChip(0);
             putProfile(r, INFO);
-            assertTrue("revoked", DatabaseManager.revokeCard(SID, "lost", "admin", "CARD_ADMIN"));
+            assertTrue("revoked", DatabaseManager.revokeCard(SID, "lost", "admin", "ADMIN"));
             assertHas(reader("CHANGE_PIN", "123456", "246810", ""), "\"success\":false", "thu hồi");
             assertHas(reader("READ", "123456", "", ""), "\"success\":true");
         });
@@ -639,7 +639,7 @@ public class BridgeRegressionTest {
             assertTrue("the shown signature is of the shown challenge", check.verify(bytes(jsonText(first, "signatureHex"))));
             assertTrue("new challenge each time", !jsonText(first, "challengeHex")
                     .equals(jsonText(reader("AUTH", "", "", ""), "challengeHex")));
-            assertTrue("revoked", DatabaseManager.revokeCard(SID, "lost", "admin", "CARD_ADMIN"));
+            assertTrue("revoked", DatabaseManager.revokeCard(SID, "lost", "admin", "ADMIN"));
             assertHas(reader("AUTH", "", "", ""), "\"success\":false", "thu hồi");
         });
         check("PC station rejects a copy that has the public key but not the private one", () -> {
@@ -671,16 +671,49 @@ public class BridgeRegressionTest {
             Method m = BridgeServer.class.getDeclaredMethod("buildPcLoaderHtml");
             m.setAccessible(true);
             String html = (String) m.invoke(null);
-            assertHas(html, "id='tab-manage'", "id='tab-issue'", "id='tab-audit'", "id='tab-staff'",
-                    "id='tab-btn-manage'", "id='tab-btn-staff'", "id='btnWebChangePw'",
+            assertHas(html, "id='tab-manage'", "id='tab-issue'", "id='tab-audit'",
+                    "id='tab-btn-manage'", "id='btnWebChangePw'",
                     "/api/admin/cards/issue", "/api/admin/cards/update", "/api/admin/cards/puk",
                     "/api/admin/cards/reissue", "/api/admin/cards/mount", "/api/cards/topup", "/api/cards/revoke",
-                    "/api/cards/detail", "/api/identity/verify-qr", "/api/audit-logs", "/api/admin/accounts",
+                    "/api/cards/detail", "/api/identity/verify-qr", "/api/audit-logs",
                     "/api/admin/change-password", "UNLOCK_WALLET");
-            assertHas(html, "if(role==='CARD_ADMIN') return ['cards','manage','issue','audit','chip'");
-            assertTrue("lecturers get no admin tab", html.contains("if(role==='LECTURER') return ['cards','attendance','monitor'];"));
-            assertTrue("card admins cannot open staff accounts",
-                    !html.contains("if(role==='CARD_ADMIN') return ['cards','manage','issue','audit','staff'"));
+            assertHas(html, "if(role==='ADMIN') return ['cards','manage','issue','audit','chip'");
+            for (String gone : new String[]{"SUPER_ADMIN", "CARD_ADMIN", "LECTURER", "LIBRARIAN", "admStaffRole",
+                    "tab-staff", "tab-btn-staff", "admLoadStaff", "admCreateStaff", "/api/admin/accounts", "'staff'"}) {
+                assertTrue("web console still knows " + gone, !html.contains(gone));
+            }
+        });
+        check("old staff roles become ADMIN or are removed, leaving only the admin role", () -> {
+            try (java.sql.Connection c = DatabaseManager.getConnection();
+                 java.sql.Statement st = c.createStatement()) {
+                st.executeUpdate("DELETE FROM admin_accounts WHERE username IN ('old_sa','old_ca','old_lec','old_lib')");
+                for (String[] acc : new String[][]{{"old_sa", "SUPER_ADMIN"}, {"old_ca", "CARD_ADMIN"},
+                        {"old_lec", "LECTURER"}, {"old_lib", "LIBRARIAN"}}) {
+                    st.executeUpdate("INSERT INTO admin_accounts (username, password_hash, salt, full_name, role) VALUES ('"
+                            + acc[0] + "', 'x', 'y', 'Old " + acc[1] + "', '" + acc[1] + "')");
+                }
+                Method seed = DatabaseManager.class.getDeclaredMethod("ensureStaffAccountsSeeded", java.sql.Connection.class);
+                seed.setAccessible(true);
+                seed.invoke(null, c);
+            }
+            assertEquals("ADMIN", staffRole("old_sa"));
+            assertEquals("ADMIN", staffRole("old_ca"));
+            assertEquals("ADMIN", staffRole("admin"));
+            assertEquals("", staffRole("old_lec"));
+            assertEquals("", staffRole("old_lib"));
+            String accounts = DatabaseManager.getAllAdminAccountsJson();
+            assertTrue("only admins listed", !accounts.matches("(?s).*\"role\":\"(?!ADMIN\").*"));
+        });
+        check("a new staff account is always an admin and a non-admin row cannot log in", () -> {
+            assertHas(DatabaseManager.createAdminAccount("new_adm", "secret1", "Người Mới", "admin", "ADMIN"),
+                    "\"created\":true", "\"role\":\"ADMIN\"");
+            assertEquals("ADMIN", staffRole("new_adm"));
+            assertTrue("new admin logs in", DatabaseManager.authenticateAdmin("new_adm", "secret1") != null);
+            try (java.sql.Connection c = DatabaseManager.getConnection();
+                 java.sql.Statement st = c.createStatement()) {
+                st.executeUpdate("UPDATE admin_accounts SET role = 'LECTURER' WHERE username = 'new_adm'");
+            }
+            assertTrue("a leftover non-admin role is refused", DatabaseManager.authenticateAdmin("new_adm", "secret1") == null);
         });
         check("two virtual cards with the same PIN and profile have different AES ciphertexts (salted)", () -> {
             newCard("123456", false);
@@ -982,8 +1015,8 @@ public class BridgeRegressionTest {
                     "APDU_BORROW_BOOK", "APDU_RETURN_BOOK"}) {
                 DatabaseManager.recordApduTransaction(SID, code, 0, "technical", "");
             }
-            DatabaseManager.insertAdminAuditLog("admin", "CARD_ADMIN", "ACTIVATE_CARD", SID, "technical");
-            DatabaseManager.insertAdminAuditLog("admin", "CARD_ADMIN", "LOAD_SCR", SID, "technical");
+            DatabaseManager.insertAdminAuditLog("admin", "ADMIN", "ACTIVATE_CARD", SID, "technical");
+            DatabaseManager.insertAdminAuditLog("admin", "ADMIN", "LOAD_SCR", SID, "technical");
             String logs = DatabaseManager.getAuditLogsJson(SID, 1);
             assertTrue("failed login listed in " + logs, logs.contains("RSA_AUTH_FAILED"));
             assertTrue("no technical rows", !DatabaseManager.getAuditLogsJson(SID, 50).contains("technical"));
@@ -993,10 +1026,10 @@ public class BridgeRegressionTest {
         check("one admin action on a card gives one audit row", () -> {
             walletCard(500000);
             clearAudit();
-            assertTrue("locked", DatabaseManager.lockCardByPuk(SID, "admin", "CARD_ADMIN"));
-            assertTrue("revoked", DatabaseManager.revokeCard(SID, "lost", "admin", "CARD_ADMIN"));
-            assertTrue("reissued", DatabaseManager.reissueCard(SID, "", "", "", "", "", "admin", "CARD_ADMIN") != null);
-            assertTrue("topped up", DatabaseManager.topUpCardWallet(SID, 1000, "", "admin", "CARD_ADMIN").ok);
+            assertTrue("locked", DatabaseManager.lockCardByPuk(SID, "admin", "ADMIN"));
+            assertTrue("revoked", DatabaseManager.revokeCard(SID, "lost", "admin", "ADMIN"));
+            assertTrue("reissued", DatabaseManager.reissueCard(SID, "", "", "", "", "", "admin", "ADMIN") != null);
+            assertTrue("topped up", DatabaseManager.topUpCardWallet(SID, 1000, "", "admin", "ADMIN").ok);
             String logs = DatabaseManager.getAuditLogsJson(SID, 50);
             assertEquals("4", String.valueOf(logs.split("\"actionType\"", -1).length - 1));
         });
@@ -1158,7 +1191,7 @@ public class BridgeRegressionTest {
             assertSw("9000", apdu("8010000006313233343536"));
             assertEquals(SID + "|Trần Thị Bình|01/01/2003|CT7D|CNTT", text(apdu("8021000000")));
             assertEquals("1", String.valueOf(DatabaseManager.getAuditLogsJson(SID, 50).split("UPDATE_CARD", -1).length - 1));
-            assertTrue("locked", DatabaseManager.lockCardByPuk(SID, "admin", "CARD_ADMIN"));
+            assertTrue("locked", DatabaseManager.lockCardByPuk(SID, "admin", "ADMIN"));
             assertHas(update("Lê Văn C", "CT7D", 90, "88888888"), "409|", "khóa");
             assertEquals("Trần Thị Bình|01/01/2003|CT7D|CNTT", profileRow());
         });
@@ -1180,7 +1213,7 @@ public class BridgeRegressionTest {
             assertSw("9000", apdu(SELECT_WALLET));
             assertSw("9000", apdu("8010000006313233343536"));
             assertHas(puk("88888888", "UNPLUG"), "400|");
-            assertTrue("revoked", DatabaseManager.revokeCard(SID, "lost", "admin", "CARD_ADMIN"));
+            assertTrue("revoked", DatabaseManager.revokeCard(SID, "lost", "admin", "ADMIN"));
             assertHas(puk("88888888", "UNBLOCK"), "409|", "thu hồi");
             assertHas(puk("88888888", "LOCK"), "409|");
         });
@@ -1375,7 +1408,7 @@ public class BridgeRegressionTest {
     private static String writeBlank(String sid) throws Exception {
         Method m = BridgeServer.class.getDeclaredMethod("writeBlankChip", String.class, String.class, String.class);
         m.setAccessible(true);
-        java.util.Map.Entry<?, ?> r = (java.util.Map.Entry<?, ?>) m.invoke(null, sid, "admin", "CARD_ADMIN");
+        java.util.Map.Entry<?, ?> r = (java.util.Map.Entry<?, ?>) m.invoke(null, sid, "admin", "ADMIN");
         return r.getKey() + "|" + r.getValue();
     }
 
@@ -1424,7 +1457,7 @@ public class BridgeRegressionTest {
                 String.class, String.class, String.class);
         m.setAccessible(true);
         DatabaseManager.TopUpResult r = (DatabaseManager.TopUpResult) m.invoke(null, SID, amount, "", walletPin,
-                "admin", "CARD_ADMIN");
+                "admin", "ADMIN");
         return r.httpStatus + "|" + (r.ok ? String.valueOf(r.balanceAfter) : r.errorCode);
     }
 
@@ -1538,7 +1571,7 @@ public class BridgeRegressionTest {
         Method m = BridgeServer.class.getDeclaredMethod("operateReaderCard", String.class, String.class, String.class,
                 String.class, String[].class, String.class, String.class);
         m.setAccessible(true);
-        return (String) m.invoke(null, action, pin, newPin, puk, profile, "admin", "CARD_ADMIN");
+        return (String) m.invoke(null, action, pin, newPin, puk, profile, "admin", "ADMIN");
     }
 
     private static String adminCard(String name, Class<?>[] types, Object... args) throws Exception {
@@ -1552,26 +1585,26 @@ public class BridgeRegressionTest {
     private static String issue(String name, String dob, long balance, String photo) throws Exception {
         return adminCard("issueCard", new Class<?>[]{String.class, String.class, String.class, String.class,
                 String.class, long.class, String.class, String.class, String.class},
-                SID, name, dob, "CT7C", "Công nghệ thông tin", balance, photo, "admin", "CARD_ADMIN");
+                SID, name, dob, "CT7C", "Công nghệ thông tin", balance, photo, "admin", "ADMIN");
     }
 
     /** POST /api/admin/cards/update for SID. */
     private static String update(String name, String className, int score, String puk) throws Exception {
         return adminCard("updateCardInfo", new Class<?>[]{String.class, String.class, String.class, String.class,
                 String.class, int.class, String.class, String.class, String.class, String.class},
-                SID, name, "01/01/2003", className, "CNTT", score, "", puk, "admin", "CARD_ADMIN");
+                SID, name, "01/01/2003", className, "CNTT", score, "", puk, "admin", "ADMIN");
     }
 
     /** POST /api/admin/cards/puk for SID. */
     private static String puk(String puk, String action) throws Exception {
         return adminCard("pukCardAction", new Class<?>[]{String.class, String.class, String.class, String.class,
-                String.class}, SID, puk, action, "admin", "CARD_ADMIN");
+                String.class}, SID, puk, action, "admin", "ADMIN");
     }
 
     /** POST /api/admin/cards/reissue. */
     private static String reissue(String sid) throws Exception {
         return adminCard("reissueCardOnReader", new Class<?>[]{String.class, String.class, String.class},
-                sid, "admin", "CARD_ADMIN");
+                sid, "admin", "ADMIN");
     }
 
     private static void assertSameKey(String modulusHex, String response) {
@@ -1638,6 +1671,16 @@ public class BridgeRegressionTest {
         Field f = BridgeServer.class.getDeclaredField(name);
         f.setAccessible(true);
         return f;
+    }
+
+    private static String staffRole(String username) throws Exception {
+        try (java.sql.Connection c = DatabaseManager.getConnection();
+             java.sql.PreparedStatement ps = c.prepareStatement("SELECT role FROM admin_accounts WHERE username = ?")) {
+            ps.setString(1, username);
+            try (java.sql.ResultSet rs = ps.executeQuery()) {
+                return rs.next() ? rs.getString(1) : "";
+            }
+        }
     }
 
     private static void assertTrue(String what, boolean ok) {

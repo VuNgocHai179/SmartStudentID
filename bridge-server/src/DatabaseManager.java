@@ -25,6 +25,9 @@ import java.util.List;
  */
 public class DatabaseManager {
 
+    /** The only staff role: admins manage cards on the web console; students use the app with their card. */
+    public static final String ADMIN_ROLE = "ADMIN";
+
     private static final File DB_FILE = new File("bridge-server/data/smartcard.db");
     private static final String JDBC_URL = "jdbc:sqlite:" + DB_FILE.getPath();
 
@@ -120,7 +123,7 @@ public class DatabaseManager {
                         + "password_hash VARCHAR(128) NOT NULL, "
                         + "salt VARCHAR(64) NOT NULL, "
                         + "full_name VARCHAR(100) NOT NULL, "
-                        + "role VARCHAR(50) DEFAULT 'SUPER_ADMIN', "
+                        + "role VARCHAR(50) DEFAULT 'ADMIN', "
                         + "created_at DATETIME DEFAULT CURRENT_TIMESTAMP, "
                         + "last_login DATETIME"
                         + ");");
@@ -477,11 +480,15 @@ public class DatabaseManager {
         // Temporarily keep only the primary admin account; remove previously-seeded role demo accounts.
         try (Statement st = conn.createStatement()) {
             st.executeUpdate("DELETE FROM admin_accounts WHERE LOWER(username) IN ('daotao', 'giangvien', 'thuthu')");
+            // Only two kinds of user remain: ADMIN on the web console and students in the app.
+            // Former admin roles become ADMIN; lecturer and librarian accounts have no role left.
+            st.executeUpdate("UPDATE admin_accounts SET role = 'ADMIN' WHERE UPPER(role) IN ('SUPER_ADMIN', 'CARD_ADMIN', 'ADMIN')");
+            st.executeUpdate("DELETE FROM admin_accounts WHERE role IS NULL OR role <> 'ADMIN'");
         }
         String sql = "INSERT OR IGNORE INTO admin_accounts (username, password_hash, salt, full_name, role) "
                 + "VALUES (?, ?, ?, ?, ?)";
         String[][] accounts = new String[][]{
-                {"admin", "admin123", "Quản trị viên Hệ thống", "SUPER_ADMIN"}
+                {"admin", "admin123", "Quản trị viên Hệ thống", ADMIN_ROLE}
         };
         try (PreparedStatement ps = conn.prepareStatement(sql)) {
             for (String[] acc : accounts) {
@@ -597,7 +604,7 @@ public class DatabaseManager {
                 ps.setString(2, hashPassword("admin123", saltAdmin));
                 ps.setString(3, saltAdmin);
                 ps.setString(4, "Quản trị viên Hệ thống");
-                ps.setString(5, "SUPER_ADMIN");
+                ps.setString(5, ADMIN_ROLE);
                 ps.executeUpdate();
 
                 System.out.println("[SQLite DB] Seeded default admin account (admin/admin123) with salted SHA-256");
@@ -1300,7 +1307,7 @@ public class DatabaseManager {
      * Soft-revokes a student card via revokeCard so historical records are never destroyed.
      */
     public static synchronized boolean deleteCard(String studentId) {
-        return revokeCard(studentId, "Thu hồi thẻ qua quản trị", "admin", "SUPER_ADMIN");
+        return revokeCard(studentId, "Thu hồi thẻ qua quản trị", "admin", ADMIN_ROLE);
     }
 
     /**
@@ -1507,7 +1514,7 @@ public class DatabaseManager {
             }
             int balanceAfter = (int) projected;
             String actor = (adminUsername != null && !adminUsername.isEmpty()) ? adminUsername : "admin";
-            String role = (adminRole != null && !adminRole.isEmpty()) ? adminRole : "CARD_ADMIN";
+            String role = (adminRole != null && !adminRole.isEmpty()) ? adminRole : ADMIN_ROLE;
             String txRef = generateBankTxRef(nowSec, amount);
             String cleanNote = (note != null && !note.trim().isEmpty())
                     ? note.trim()
@@ -2077,7 +2084,7 @@ public class DatabaseManager {
      */
     public static synchronized AdminUser authenticateAdmin(String username, String password) {
         if (username == null || password == null) return null;
-        String sql = "SELECT id, username, password_hash, salt, full_name, role, last_login FROM admin_accounts WHERE LOWER(username) = LOWER(?)";
+        String sql = "SELECT id, username, password_hash, salt, full_name, role, last_login FROM admin_accounts WHERE LOWER(username) = LOWER(?) AND role = '" + ADMIN_ROLE + "'";
         try (Connection conn = getConnection();
              PreparedStatement ps = conn.prepareStatement(sql)) {
             ps.setString(1, username.trim());
@@ -2147,12 +2154,12 @@ public class DatabaseManager {
     }
 
     public static synchronized String createAdminAccount(String username, String password,
-                                                         String fullName, String role,
+                                                         String fullName,
                                                          String actorUsername, String actorRole) {
         String u = username != null ? username.trim().toLowerCase(java.util.Locale.ROOT) : "";
         String p = password != null ? password : "";
         String name = fullName != null ? fullName.trim() : "";
-        String r = role != null ? role.trim().toUpperCase(java.util.Locale.ROOT) : "";
+        String r = ADMIN_ROLE;
 
         if (!u.matches("^[a-z0-9_.-]{3,32}$")) {
             return "{\"created\":false,\"message\":\"Tên đăng nhập phải dài 3-32 ký tự (chữ thường, số, ., _, -).\"}";
@@ -2162,9 +2169,6 @@ public class DatabaseManager {
         }
         if (name.length() < 2) {
             return "{\"created\":false,\"message\":\"Vui lòng nhập họ tên đầy đủ.\"}";
-        }
-        if (!"SUPER_ADMIN".equals(r) && !"CARD_ADMIN".equals(r) && !"LECTURER".equals(r) && !"LIBRARIAN".equals(r)) {
-            return "{\"created\":false,\"message\":\"Vai trò không hợp lệ (SUPER_ADMIN, CARD_ADMIN, LECTURER, LIBRARIAN).\"}";
         }
 
         try (Connection conn = getConnection()) {
