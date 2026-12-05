@@ -667,6 +667,21 @@ public class BridgeRegressionTest {
             assertHas((String) m.invoke(null), "id='tab-chip'", "/api/reader/card", "chipAction('CHANGE_PIN')",
                     "chipAction('WRITE')", "chipAction('UNBLOCK')", "chipAction('AUTH')");
         });
+        check("PC web console carries every admin function that left the app", () -> {
+            Method m = BridgeServer.class.getDeclaredMethod("buildPcLoaderHtml");
+            m.setAccessible(true);
+            String html = (String) m.invoke(null);
+            assertHas(html, "id='tab-manage'", "id='tab-issue'", "id='tab-audit'", "id='tab-staff'",
+                    "id='tab-btn-manage'", "id='tab-btn-staff'", "id='btnWebChangePw'",
+                    "/api/admin/cards/issue", "/api/admin/cards/update", "/api/admin/cards/puk",
+                    "/api/admin/cards/reissue", "/api/admin/cards/mount", "/api/cards/topup", "/api/cards/revoke",
+                    "/api/cards/detail", "/api/identity/verify-qr", "/api/audit-logs", "/api/admin/accounts",
+                    "/api/admin/change-password", "UNLOCK_WALLET");
+            assertHas(html, "if(role==='CARD_ADMIN') return ['cards','manage','issue','audit','chip'");
+            assertTrue("lecturers get no admin tab", html.contains("if(role==='LECTURER') return ['cards','attendance','monitor'];"));
+            assertTrue("card admins cannot open staff accounts",
+                    !html.contains("if(role==='CARD_ADMIN') return ['cards','manage','issue','audit','staff'"));
+        });
         check("two virtual cards with the same PIN and profile have different AES ciphertexts (salted)", () -> {
             newCard("123456", false);
             mount(SID, "SAME|Same Name|01/01/2003|CT7C|CNTT");
@@ -1074,6 +1089,133 @@ public class BridgeRegressionTest {
             assertEquals(INFO, new String(bytes(decryptedHex.substring(0, decryptedHex.length() - 4)), StandardCharsets.UTF_8));
         });
 
+        check("the web console issues a new card onto the virtual reader with its photo and opening balance", () -> {
+            newCard("123456", false);
+            exec("DELETE FROM cards WHERE student_id = '" + SID + "'");
+            clearAudit();
+            byte[] photo = new byte[700];
+            Arrays.fill(photo, (byte) 5);
+            String b64 = java.util.Base64.getEncoder().encodeToString(photo);
+            String info = SID + "|Nguyễn Văn An|15/08/2003|CT7C|Công nghệ thông tin";
+            assertHas(issue("Nguyễn Văn An", "15/08/2003", 120000, b64), "200|", "\"ok\":true");
+            assertEquals("Nguyễn Văn An|15/08/2003|CT7C|Công nghệ thông tin", profileRow());
+            assertEquals("123456|85|0|0|ACTIVE", row());
+            assertEquals("120000", balance());
+            assertEquals(b64, DatabaseManager.getCardAvatarBase64(SID));
+            assertEquals(SID, card.activeCardId);
+            assertTrue("issued card is not a blank any more", !card.ephemeralIssuance);
+            assertSw("9000", apdu(SELECT_CAMPUS));
+            assertSameKey(DatabaseManager.getCardPublicKey(SID).modulusHex, apdu("8013010000"));
+            assertSw("9000", apdu("8010000006313233343536"));
+            assertEquals(info, text(apdu("8021000000")));
+            assertSw("9000", apdu(SELECT_WALLET));
+            assertSw("9000", apdu("8010000006313233343536"));
+            assertEquals("0001D4C09000", apdu("8042000000"));
+            assertEquals("1", String.valueOf(DatabaseManager.getAuditLogsJson(SID, 50).split("ISSUE_CARD", -1).length - 1));
+        });
+        check("the web console refuses a bad or duplicate new card before it touches the reader", () -> {
+            newCard("123456", false);
+            String mounted = card.activeCardId;
+            assertHas(issue("Nguyễn Văn An", "15/08/2003", 0, ""), "409|", "đã tồn tại");
+            exec("DELETE FROM cards WHERE student_id = '" + SID + "'");
+            assertHas(issue("Nguyễn Văn An", "01/01/2020", 0, ""), "400|", "Ngày sinh");
+            assertHas(issue("Nguyễn Văn An", "31/02/2003", 0, ""), "400|", "Ngày sinh");
+            assertHas(issue("An 2", "15/08/2003", 0, ""), "400|", "Họ tên");
+            assertHas(issue("Nguyễn Văn An", "15/08/2003", 1500, ""), "400|", "bội số");
+            assertHas(issue("Nguyễn Văn An", "15/08/2003", 50_001_000, ""), "400|", "50.000.000");
+            String bigPhoto = java.util.Base64.getEncoder().encodeToString(new byte[8193]);
+            assertHas(issue("Nguyễn Văn An", "15/08/2003", 0, bigPhoto), "400|", "8 KB");
+            assertEquals("missing", row());
+            assertEquals(mounted, card.activeCardId);
+        });
+        check("the web console issues onto a blank PC/SC chip and gives it the opening balance", () -> {
+            newCard("123456", false);
+            exec("DELETE FROM cards WHERE student_id = '" + SID + "'");
+            String mounted = card.activeCardId;
+            FakeReader r = new FakeReader();
+            r.chip.activeCardId = "";
+            insert(r);
+            assertHas(issue("Nguyễn Văn An", "15/08/2003", 70000, ""), "200|");
+            assertEquals("70000", String.valueOf(r.chip.walletBalance));
+            assertEquals("70000", balance());
+            assertEquals(SID + "|Nguyễn Văn An|15/08/2003|CT7C|Công nghệ thông tin", r.chip.activeInfoUtf8);
+            assertEquals(SID, (String) call("readerStudentId"));
+            assertEquals(mounted, card.activeCardId);
+            assertHas(issue("Nguyễn Văn An", "15/08/2003", 0, ""), "409|");
+        });
+        check("the web console edits a card profile only with the right admin PUK", () -> {
+            newCard("123456", false);
+            mount(SID, INFO);
+            clearAudit();
+            assertHas(update("Trần Thị Bình", "CT7D", 90, "11111111"), "403|", "Còn 4 lần");
+            assertEquals("Test Student|01/01/2003|CT7C|CNTT", profileRow());
+            assertHas(update("Trần Thị Bình", "CT7D", 90, "1234"), "400|", "8 chữ số");
+            assertHas(update("Trần Thị Bình", "CT7D", 101, "88888888"), "400|", "rèn luyện");
+            assertHas(update("Trần Thị Bình", "CT7D", 90, "88888888"), "200|");
+            assertEquals("Trần Thị Bình|01/01/2003|CT7D|CNTT", profileRow());
+            assertEquals("123456|90|3|0|ACTIVE", row());
+            assertSw("9000", apdu(SELECT_CAMPUS));
+            assertSw("9000", apdu("8010000006313233343536"));
+            assertEquals(SID + "|Trần Thị Bình|01/01/2003|CT7D|CNTT", text(apdu("8021000000")));
+            assertEquals("1", String.valueOf(DatabaseManager.getAuditLogsJson(SID, 50).split("UPDATE_CARD", -1).length - 1));
+            assertTrue("locked", DatabaseManager.lockCardByPuk(SID, "admin", "CARD_ADMIN"));
+            assertHas(update("Lê Văn C", "CT7D", 90, "88888888"), "409|", "khóa");
+            assertEquals("Trần Thị Bình|01/01/2003|CT7D|CNTT", profileRow());
+        });
+        check("the web console locks and unblocks both applets with the admin PUK and the DB follows", () -> {
+            newCard("123456", false);
+            mount(SID, INFO);
+            assertHas(puk("12345678", "LOCK"), "403|", "Sai mã PUK");
+            assertEquals("123456|77|3|0|ACTIVE", row());
+            assertHas(puk("88888888", "LOCK"), "200|");
+            assertEquals("123456|77|3|1|PIN_LOCKED", row());
+            assertSw("9000", apdu(SELECT_CAMPUS));
+            assertTrue("campus PIN refused", !apdu("8010000006313233343536").endsWith("9000"));
+            assertSw("9000", apdu(SELECT_WALLET));
+            assertTrue("wallet PIN refused", !apdu("8010000006313233343536").endsWith("9000"));
+            assertHas(puk("88888888", "UNBLOCK"), "200|", "123456");
+            assertEquals("123456|77|3|0|ACTIVE", row());
+            assertSw("9000", apdu(SELECT_CAMPUS));
+            assertSw("9000", apdu("8010000006313233343536"));
+            assertSw("9000", apdu(SELECT_WALLET));
+            assertSw("9000", apdu("8010000006313233343536"));
+            assertHas(puk("88888888", "UNPLUG"), "400|");
+            assertTrue("revoked", DatabaseManager.revokeCard(SID, "lost", "admin", "CARD_ADMIN"));
+            assertHas(puk("88888888", "UNBLOCK"), "409|", "thu hồi");
+            assertHas(puk("88888888", "LOCK"), "409|");
+        });
+        check("the web console unlocks only the wallet and keeps the campus PIN", () -> {
+            newCard("123456", false);
+            mount(SID, INFO);
+            assertSw("9000", apdu(SELECT_CAMPUS));
+            assertSw("9000", apdu("8010000006313233343536"));
+            assertSw("9000", apdu("801100000E0631323334353606363534333231"));
+            assertSw("9000", apdu(SELECT_WALLET));
+            for (int i = 0; i < 3; i++) apdu("8010000006303030303030");
+            assertTrue("wallet locked", !apdu("8010000006313233343536").endsWith("9000"));
+            assertHas(puk("88888888", "UNLOCK_WALLET"), "200|", "PIN Ví về 123456");
+            assertSw("9000", apdu(SELECT_WALLET));
+            assertSw("9000", apdu("8010000006313233343536"));
+            assertSw("9000", apdu(SELECT_CAMPUS));
+            assertSw("9000", apdu("8010000006363534333231"));
+            assertEquals("123456|77|3|0|ACTIVE", row());
+        });
+        check("the web console reissues a virtual card with new keys and refuses an unknown student", () -> {
+            newCard("123456", false);
+            mount(SID, INFO);
+            String oldKey = String.valueOf(DatabaseManager.getCardPublicKey(SID) == null ? ""
+                    : DatabaseManager.getCardPublicKey(SID).modulusHex);
+            assertHas(reissue(SID), "200|", "\"written\":true", "cardSerial");
+            String newKey = DatabaseManager.getCardPublicKey(SID).modulusHex;
+            assertTrue("new key", !newKey.equalsIgnoreCase(oldKey));
+            mount(SID, INFO);
+            assertSw("9000", apdu(SELECT_CAMPUS));
+            assertSameKey(newKey, apdu("8013010000"));
+            assertSw("9000", apdu("8010000006313233343536"));
+            assertEquals(INFO, text(apdu("8021000000")));
+            assertHas(reissue("NOBODY"), "404|");
+        });
+
         System.out.println("total=" + (passed + failed) + " passed=" + passed + " failed=" + failed);
         System.exit(failed == 0 ? 0 : 1);
     }
@@ -1397,6 +1539,45 @@ public class BridgeRegressionTest {
                 String.class, String[].class, String.class, String.class);
         m.setAccessible(true);
         return (String) m.invoke(null, action, pin, newPin, puk, profile, "admin", "CARD_ADMIN");
+    }
+
+    private static String adminCard(String name, Class<?>[] types, Object... args) throws Exception {
+        Method m = BridgeServer.class.getDeclaredMethod(name, types);
+        m.setAccessible(true);
+        java.util.Map.Entry<?, ?> r = (java.util.Map.Entry<?, ?>) m.invoke(null, args);
+        return r.getKey() + "|" + r.getValue();
+    }
+
+    /** POST /api/admin/cards/issue for SID. */
+    private static String issue(String name, String dob, long balance, String photo) throws Exception {
+        return adminCard("issueCard", new Class<?>[]{String.class, String.class, String.class, String.class,
+                String.class, long.class, String.class, String.class, String.class},
+                SID, name, dob, "CT7C", "Công nghệ thông tin", balance, photo, "admin", "CARD_ADMIN");
+    }
+
+    /** POST /api/admin/cards/update for SID. */
+    private static String update(String name, String className, int score, String puk) throws Exception {
+        return adminCard("updateCardInfo", new Class<?>[]{String.class, String.class, String.class, String.class,
+                String.class, int.class, String.class, String.class, String.class, String.class},
+                SID, name, "01/01/2003", className, "CNTT", score, "", puk, "admin", "CARD_ADMIN");
+    }
+
+    /** POST /api/admin/cards/puk for SID. */
+    private static String puk(String puk, String action) throws Exception {
+        return adminCard("pukCardAction", new Class<?>[]{String.class, String.class, String.class, String.class,
+                String.class}, SID, puk, action, "admin", "CARD_ADMIN");
+    }
+
+    /** POST /api/admin/cards/reissue. */
+    private static String reissue(String sid) throws Exception {
+        return adminCard("reissueCardOnReader", new Class<?>[]{String.class, String.class, String.class},
+                sid, "admin", "CARD_ADMIN");
+    }
+
+    private static void assertSameKey(String modulusHex, String response) {
+        assertSw("9000", response);
+        assertEquals(new java.math.BigInteger(modulusHex, 16).toString(16),
+                new java.math.BigInteger(1, bytes(response.substring(0, response.length() - 4))).toString(16));
     }
 
     private static String jsonText(String json, String key) {

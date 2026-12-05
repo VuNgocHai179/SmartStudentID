@@ -648,6 +648,51 @@ public class BridgeServer {
                     escapeJson(r.txRef), escapeJson(r.message)));
         });
 
+        // 5e2. Card administration of the web console. The app has no admin screens any more.
+        server.createContext("/api/admin/cards/", exchange -> {
+            if (handleCorsAndPreflight(exchange)) return;
+            AdminSession staff = requireRoles(exchange, "SUPER_ADMIN", "CARD_ADMIN");
+            if (staff == null) return;
+            if (!"POST".equalsIgnoreCase(exchange.getRequestMethod())) {
+                sendJson(exchange, 405, "{\"error\":\"Method Not Allowed\"}");
+                return;
+            }
+            String body = readBody(exchange);
+            String sid = extractJsonString(body, "studentId").trim();
+            String fullName = extractJsonString(body, "fullName").trim();
+            String dob = extractJsonString(body, "dob").trim();
+            String className = extractJsonString(body, "className").trim();
+            String department = extractJsonString(body, "department").trim();
+            String avatar = extractJsonString(body, "avatarBase64");
+            String puk = extractJsonString(body, "puk").trim();
+            Map.Entry<Integer, String> result;
+            switch (exchange.getRequestURI().getPath()) {
+                case "/api/admin/cards/issue":
+                    result = issueCard(sid, fullName, dob, className, department,
+                            extractJsonLong(body, "initialBalance", 0L), avatar, staff.username, staff.role);
+                    break;
+                case "/api/admin/cards/update":
+                    result = updateCardInfo(sid, fullName, dob, className, department,
+                            extractJsonInt(body, "trainingScore", -1), avatar, puk, staff.username, staff.role);
+                    break;
+                case "/api/admin/cards/puk":
+                    result = pukCardAction(sid, puk, extractJsonString(body, "action").trim(), staff.username, staff.role);
+                    break;
+                case "/api/admin/cards/reissue":
+                    result = reissueCardOnReader(sid, staff.username, staff.role);
+                    break;
+                case "/api/admin/cards/mount": {
+                    String info = DatabaseManager.findCardInfoByStudentId(sid);
+                    result = info.isEmpty() ? adminCardResult(404, "Không tìm thấy hồ sơ sinh viên " + sid + ".")
+                            : mountCard(info.split("\\|", -1)[0], info, "", false, false);
+                    break;
+                }
+                default:
+                    result = Map.entry(404, "{\"error\":\"Endpoint not found\"}");
+            }
+            sendJson(exchange, result.getKey(), result.getValue());
+        });
+
         // 5f. Endpoint: Full card detail (card profile + wallet txns + loans + attendance + audit)
         server.createContext("/api/cards/detail", exchange -> {
             if (handleCorsAndPreflight(exchange)) return;
@@ -2358,36 +2403,19 @@ public class BridgeServer {
             return writeError(409, "Thẻ trên đầu đọc là của " + owner + ", không phải thẻ trắng. Hãy bấm Run trong JCIDE để có thẻ trắng.");
         }
 
-        if (extractSw(transmitAndTraceInspect(hexToBytes(SELECT_CAMPUS_HEX))) != 0x9000) {
-            return writeError(502, "Không chọn được SmartCampusApplet trên thẻ.");
-        }
-        byte[] defaultPin = DEFAULT_PIN.getBytes(StandardCharsets.UTF_8);
-        int sw = extractSw(cardCommand(0x10, 0x00, defaultPin));
-        if (sw != 0x9000) {
-            return writeError(409, (sw & 0xFFF0) == 0x63C0 || sw == 0x6983
-                    ? "Thẻ này đã đổi PIN nên không phải thẻ trắng. Hãy bấm Run trong JCIDE để có thẻ trắng."
-                    : "Không xác thực được PIN mặc định. " + readerSwMessage(sw));
-        }
-        sw = extractSw(cardCommand(0x20, 0x00, info.getBytes(StandardCharsets.UTF_8)));
-        if (sw != 0x9000) return writeError(502, "Chưa ghi được hồ sơ lên thẻ. " + readerSwMessage(sw));
-        sw = writeChipAvatar(DatabaseManager.getCardAvatarBase64(sid));
-        if (sw != 0x9000) return writeError(502, "Chưa ghi được ảnh lên thẻ. " + readerSwMessage(sw));
-        DatabaseManager.CardPublicKeyRecord campusKey = generateChipKey();
-        if (campusKey == null) return writeError(502, "Không tạo được khóa bảo mật cho thẻ.");
+        return writeOntoBlankCard(sid, info, actor, role);
+    }
 
-        DatabaseManager.CardPublicKeyRecord walletKey = null;
-        if (extractSw(transmitAndTraceInspect(hexToBytes(SELECT_WALLET_HEX))) == 0x9000
-                && extractSw(cardCommand(0x10, 0x00, defaultPin)) == 0x9000) {
-            walletKey = generateChipKey();
-        }
-        if (walletKey == null) {
-            return writeError(502, "Không tạo được khóa bảo mật cho ví. Hãy kiểm tra BankWalletApplet đã được cài trong JCIDE.");
-        }
-        String balanceError = setBalanceOfNewChip(campusKey.modulusHex, DatabaseManager.getCardWalletBalance(sid));
+    /** Writes the student onto the blank card on the reader, PC/SC or virtual, then registers its new keys. */
+    private static Map.Entry<Integer, String> writeOntoBlankCard(String sid, String info, String actor, String role) {
+        Personalised chip = personaliseBlankCard(info, DatabaseManager.getCardAvatarBase64(sid));
+        if (chip.error != null) return writeError(chip.status, chip.error);
+        String balanceError = setBalanceOfNewChip(chip.campusKey.modulusHex, DatabaseManager.getCardWalletBalance(sid));
         if (balanceError != null) return writeError(502, balanceError);
 
         String serial = DatabaseManager.reissueCard(sid, DatabaseManager.generateCardSerial(sid),
-                campusKey.modulusHex, campusKey.exponentHex, walletKey.modulusHex, walletKey.exponentHex, actor, role);
+                chip.campusKey.modulusHex, chip.campusKey.exponentHex,
+                chip.walletKey.modulusHex, chip.walletKey.exponentHex, actor, role);
         if (serial == null) return writeError(500, "Đã ghi thẻ nhưng máy chủ chưa lưu được. Hãy bấm ghi lại.");
         virtualCard.resetCardRuntimeStateForReissue(sid);
         tapEventId = System.currentTimeMillis();
@@ -2397,6 +2425,334 @@ public class BridgeServer {
 
     private static Map.Entry<Integer, String> writeError(int httpStatus, String message) {
         return Map.entry(httpStatus, "{\"written\":false,\"message\":\"" + escapeJson(message) + "\"}");
+    }
+
+    /** New keys and profile ciphertext of a card that was just personalised, or the HTTP status and reason it was not. */
+    private static final class Personalised {
+        final int status;
+        final String error;
+        final DatabaseManager.CardPublicKeyRecord campusKey;
+        final DatabaseManager.CardPublicKeyRecord walletKey;
+        final String cipherHex;
+
+        Personalised(int status, String error, DatabaseManager.CardPublicKeyRecord campusKey,
+                     DatabaseManager.CardPublicKeyRecord walletKey, String cipherHex) {
+            this.status = status;
+            this.error = error;
+            this.campusKey = campusKey;
+            this.walletKey = walletKey;
+            this.cipherHex = cipherHex;
+        }
+
+        static Personalised failed(int status, String error) {
+            return new Personalised(status, error, null, null, "");
+        }
+    }
+
+    /**
+     * Writes profile and photo to the blank card on the reader and gives both applets new key pairs, with the
+     * default PINs. Ends on the campus applet, so no PIN session stays open.
+     */
+    private static Personalised personaliseBlankCard(String info, String avatarBase64) {
+        boolean physical = cardReader.isAttached();
+        try {
+            if (extractSw(transmitAndTraceInspect(hexToBytes(SELECT_CAMPUS_HEX))) != 0x9000) {
+                return Personalised.failed(502, "Không chọn được SmartCampusApplet trên thẻ.");
+            }
+            byte[] defaultPin = DEFAULT_PIN.getBytes(StandardCharsets.UTF_8);
+            int sw = extractSw(cardCommand(0x10, 0x00, defaultPin));
+            if (sw != 0x9000) {
+                return Personalised.failed(409, (sw & 0xFFF0) == 0x63C0 || sw == 0x6983
+                        ? "Thẻ này đã đổi PIN nên không phải thẻ trắng. Hãy bấm Run trong JCIDE để có thẻ trắng."
+                        : "Không xác thực được PIN mặc định. " + readerSwMessage(sw));
+            }
+            sw = extractSw(cardCommand(0x20, 0x00, info.getBytes(StandardCharsets.UTF_8)));
+            if (sw != 0x9000) return Personalised.failed(502, "Chưa ghi được hồ sơ lên thẻ. " + readerSwMessage(sw));
+            byte[] cipher = cardCommand(0x21, 0x01, new byte[0]);
+            String cipherHex = extractSw(cipher) == 0x9000 ? bytesToHex(stripSw(cipher)) : "";
+            sw = writeChipAvatar(avatarBase64);
+            if (sw != 0x9000) return Personalised.failed(502, "Chưa ghi được ảnh lên thẻ. " + readerSwMessage(sw));
+            DatabaseManager.CardPublicKeyRecord campusKey = generateChipKey();
+            if (campusKey == null) return Personalised.failed(502, "Không tạo được khóa bảo mật cho thẻ.");
+
+            DatabaseManager.CardPublicKeyRecord walletKey = null;
+            if (extractSw(transmitAndTraceInspect(hexToBytes(SELECT_WALLET_HEX))) == 0x9000
+                    && extractSw(cardCommand(0x10, 0x00, defaultPin)) == 0x9000) {
+                walletKey = generateChipKey();
+            }
+            if (walletKey == null) {
+                return Personalised.failed(502, "Không tạo được khóa bảo mật cho ví. Hãy kiểm tra BankWalletApplet đã được cài trong JCIDE.");
+            }
+            return new Personalised(200, null, campusKey, walletKey, cipherHex);
+        } finally {
+            endCardSession(physical);
+        }
+    }
+
+    /** Selects the campus applet again, which ends any PIN or PUK session, unless the PC/SC card was lost meanwhile. */
+    private static void endCardSession(boolean physical) {
+        if (physical ? cardReader.isAttached() : isVirtualCardOnReader()) {
+            transmitAndTraceInspect(hexToBytes(SELECT_CAMPUS_HEX));
+        }
+    }
+
+    // ===== Card administration of the web console (moved here from the admin screens of the app) =====
+
+    private static final int MAX_AVATAR_BYTES = 8192;
+    private static final long MAX_WALLET_BALANCE = 50_000_000L;
+
+    /** Why this profile must not be written to a card, or null. */
+    static String cardProfileError(String sid, String fullName, String dob, String className, String department) {
+        if (!sid.matches("[a-zA-Z0-9_-]{4,20}")) return "Mã sinh viên gồm 4 đến 20 chữ cái, chữ số, dấu _ hoặc -.";
+        if (fullName.length() < 2 || fullName.matches("(?s).*[0-9|\\p{Cntrl}].*")) {
+            return "Họ tên không hợp lệ (tối thiểu 2 ký tự, không chứa số hoặc '|').";
+        }
+        if (!isValidStudentDob(dob)) return "Ngày sinh không hợp lệ (dd/MM/yyyy, độ tuổi 16-70).";
+        if (className.isEmpty() || className.matches("(?s).*[|;\\p{Cntrl}].*")) return "Tên lớp không hợp lệ.";
+        if (department.isEmpty() || department.matches("(?s).*[|\\p{Cntrl}].*")) return "Khoa / Viện không hợp lệ.";
+        int size = String.join("|", sid, fullName, dob, className, department).getBytes(StandardCharsets.UTF_8).length;
+        if (size > MAX_PROFILE_BYTES) {
+            return "Hồ sơ dài " + size + " byte, vượt giới hạn " + MAX_PROFILE_BYTES + " byte của thẻ.";
+        }
+        return null;
+    }
+
+    private static boolean isValidStudentDob(String dob) {
+        try {
+            java.time.LocalDate birth = java.time.LocalDate.parse(dob, java.time.format.DateTimeFormatter
+                    .ofPattern("dd/MM/uuuu").withResolverStyle(java.time.format.ResolverStyle.STRICT));
+            int age = java.time.Period.between(birth, java.time.LocalDate.now()).getYears();
+            return age >= 16 && age <= 70;
+        } catch (java.time.format.DateTimeParseException e) {
+            return false;
+        }
+    }
+
+    /** The photo sent as base64: empty for none, null when it is not base64 or does not fit on the card. */
+    private static byte[] decodeAvatar(String avatarBase64) {
+        if (avatarBase64 == null || avatarBase64.trim().isEmpty()) return new byte[0];
+        try {
+            byte[] avatar = Base64.getDecoder().decode(avatarBase64.trim());
+            return avatar.length <= MAX_AVATAR_BYTES ? avatar : null;
+        } catch (IllegalArgumentException e) {
+            return null;
+        }
+    }
+
+    private static Map.Entry<Integer, String> adminCardResult(int httpStatus, String message) {
+        return Map.entry(httpStatus, "{\"ok\":" + (httpStatus == 200) + ",\"message\":\"" + escapeJson(message) + "\"}");
+    }
+
+    private static String pukFailureMessage(int sw) {
+        if (sw == 0x6984) return "Mã PUK quản trị đã bị khóa vĩnh viễn do nhập sai 5 lần!";
+        if ((sw & 0xFFF0) == 0x63C0) return "Sai mã PUK quản trị! Còn " + (sw & 0x0F) + " lần thử trước khi khóa PUK.";
+        if (sw == 0x6300) return "Mã PUK quản trị không đúng.";
+        if (sw == 0x6985) return "Thẻ đã bị thu hồi, không thể thao tác bằng PUK.";
+        return "Thao tác PUK thất bại. " + readerSwMessage(sw);
+    }
+
+    /** Puts the card of this student on the reader, or says why it cannot be used. A PC/SC card must be theirs. */
+    private static String putStudentCardOnReader(String sid) {
+        if (!cardReader.isAttached() && virtualCardInserted && !virtualCard.ephemeralIssuance
+                && sid.equalsIgnoreCase(virtualCard.activeCardId)) {
+            return null;
+        }
+        String info = DatabaseManager.findCardInfoByStudentId(sid);
+        if (info.isEmpty()) return "Không tìm thấy hồ sơ sinh viên " + sid + ".";
+        Map.Entry<Integer, String> mounted = mountCard(info.split("\\|", -1)[0], info, "", false, false);
+        return mounted.getKey() == 200 ? null : extractJsonString(mounted.getValue(), "message");
+    }
+
+    /** Issues a new student card: the blank card on the reader (virtual when there is no PC/SC card) and the DB row. */
+    static synchronized Map.Entry<Integer, String> issueCard(String sid, String fullName, String dob, String className,
+                                                            String department, long initialBalance, String avatarBase64,
+                                                            String actor, String role) {
+        String error = cardProfileError(sid, fullName, dob, className, department);
+        if (error != null) return adminCardResult(400, error);
+        if (initialBalance < 0 || initialBalance > MAX_WALLET_BALANCE || initialBalance % 1000 != 0) {
+            return adminCardResult(400, "Số dư ban đầu phải từ 0 đến 50.000.000 đ và là bội số của 1.000 đ.");
+        }
+        if (decodeAvatar(avatarBase64) == null) return adminCardResult(400, "Ảnh thẻ không hợp lệ hoặc lớn hơn 8 KB.");
+        if (DatabaseManager.cardExists(sid)) {
+            return adminCardResult(409, "Mã sinh viên " + sid + " đã tồn tại trong hệ thống.");
+        }
+        String info = String.join("|", sid, fullName, dob, className, department);
+        Map.Entry<Integer, String> mounted = mountCard(sid, info, DEFAULT_PIN, true, false);
+        if (mounted.getKey() != 200) {
+            return adminCardResult(mounted.getKey(), extractJsonString(mounted.getValue(), "message"));
+        }
+        Personalised chip = personaliseBlankCard(info, avatarBase64);
+        if (chip.error != null) return adminCardResult(chip.status, chip.error);
+        String balanceError = setBalanceOfNewChip(chip.campusKey.modulusHex, (int) initialBalance);
+        if (balanceError != null) return adminCardResult(502, balanceError);
+
+        int saved = DatabaseManager.upsertCardAtomic(sid, fullName, dob, className, department, DEFAULT_PIN,
+                false, 85, 0, chip.campusKey.modulusHex, chip.campusKey.exponentHex, chip.cipherHex,
+                true, (int) initialBalance);
+        if (saved != 1) {
+            return adminCardResult(saved == 0 ? 409 : 500, saved == 0
+                    ? "Mã sinh viên " + sid + " đã tồn tại trong hệ thống."
+                    : "Đã ghi thẻ nhưng máy chủ chưa lưu được hồ sơ.");
+        }
+        DatabaseManager.updateWalletPublicKey(sid, chip.walletKey.modulusHex, chip.walletKey.exponentHex);
+        if (avatarBase64 != null && !avatarBase64.trim().isEmpty()) {
+            DatabaseManager.saveCardAvatarBase64(sid, avatarBase64.trim());
+        }
+        if (sid.equalsIgnoreCase(virtualCard.activeCardId)) {
+            virtualCard.ephemeralIssuance = false;
+            virtualCard.saveActiveKeyPairsToCache();
+            virtualCard.persistAvatarIfNeeded();
+            virtualCard.reloadWalletBalanceFromDatabase();
+            virtualCard.reloadAcademicStatusFromDatabase();
+        }
+        DatabaseManager.insertAdminAuditLog(actor, role, "ISSUE_CARD", sid,
+                "Phát hành thẻ mới: " + sid + " (" + fullName + ")");
+        tapEventId = System.currentTimeMillis();
+        return adminCardResult(200, "Đã phát hành thẻ cho " + fullName + " (" + sid + "). PIN mặc định: " + DEFAULT_PIN + ".");
+    }
+
+    /** Edits the profile on the student's card with the admin PUK, then in the DB. An empty photo keeps the old one. */
+    static synchronized Map.Entry<Integer, String> updateCardInfo(String sid, String fullName, String dob,
+                                                                 String className, String department, int trainingScore,
+                                                                 String avatarBase64, String puk, String actor, String role) {
+        String error = cardProfileError(sid, fullName, dob, className, department);
+        if (error != null) return adminCardResult(400, error);
+        if (trainingScore < 0 || trainingScore > 100) return adminCardResult(400, "Điểm rèn luyện phải từ 0 đến 100.");
+        if (puk == null || !puk.matches("[0-9]{8}")) return adminCardResult(400, "Mã PUK phải gồm đúng 8 chữ số.");
+        if (decodeAvatar(avatarBase64) == null) return adminCardResult(400, "Ảnh thẻ không hợp lệ hoặc lớn hơn 8 KB.");
+        String status = DatabaseManager.getCardStatus(sid);
+        if (status == null) return adminCardResult(404, "Không tìm thấy thẻ sinh viên " + sid + ".");
+        if ("REVOKED".equals(status)) return adminCardResult(409, "Thẻ đã bị thu hồi, không thể sửa hồ sơ.");
+        if (DatabaseManager.isCardLocked(sid)) {
+            return adminCardResult(409, "Thẻ đang bị khóa. Hãy mở khóa bằng PUK trước khi sửa hồ sơ.");
+        }
+        String mountError = putStudentCardOnReader(sid);
+        if (mountError != null) return adminCardResult(409, mountError);
+
+        boolean physical = cardReader.isAttached();
+        try {
+            if (extractSw(transmitAndTraceInspect(hexToBytes(SELECT_CAMPUS_HEX))) != 0x9000) {
+                return adminCardResult(502, "Không chọn được SmartCampusApplet trên thẻ.");
+            }
+            int sw = extractSw(cardCommand(0x12, 0x02, puk.getBytes(StandardCharsets.UTF_8)));
+            if (sw != 0x9000) return adminCardResult(403, pukFailureMessage(sw));
+            String info = String.join("|", sid, fullName, dob, className, department);
+            sw = extractSw(cardCommand(0x20, 0x00, info.getBytes(StandardCharsets.UTF_8)));
+            if (sw != 0x9000) return adminCardResult(502, "Chưa ghi được hồ sơ lên thẻ. " + readerSwMessage(sw));
+            byte[] cipher = cardCommand(0x21, 0x01, new byte[0]);
+            String cipherHex = extractSw(cipher) == 0x9000 ? bytesToHex(stripSw(cipher)) : "";
+
+            int[] flags = DatabaseManager.getCardAcademicFlags(sid);
+            int saved = DatabaseManager.upsertCardAtomic(sid, fullName, dob, className, department, "",
+                    false, trainingScore, flags != null ? flags[1] : 0, "", "", cipherHex, false);
+            if (saved != 1) return adminCardResult(500, "Đã ghi hồ sơ lên thẻ nhưng máy chủ chưa lưu được.");
+            if (sid.equalsIgnoreCase(virtualCard.activeCardId)) virtualCard.reloadAcademicStatusFromDatabase();
+
+            String photoNote = "";
+            if (avatarBase64 != null && !avatarBase64.trim().isEmpty()) {
+                sw = writeChipAvatar(avatarBase64);
+                if (sw == 0x9000) {
+                    DatabaseManager.saveCardAvatarBase64(sid, avatarBase64.trim());
+                } else {
+                    photoNote = " Chưa ghi được ảnh mới lên thẻ. " + readerSwMessage(sw);
+                }
+            }
+            DatabaseManager.insertAdminAuditLog(actor, role, "UPDATE_CARD", sid,
+                    "Cập nhật hồ sơ thẻ: " + sid + " (" + fullName + ")");
+            tapEventId = System.currentTimeMillis();
+            return adminCardResult(photoNote.isEmpty() ? 200 : 502, "Đã cập nhật hồ sơ thẻ " + sid + "." + photoNote);
+        } catch (Exception e) {
+            if (physical) dropPcscReader();
+            return adminCardResult(502, "Mất kết nối với thẻ. Hãy kiểm tra lại hồ sơ trên thẻ.");
+        } finally {
+            endCardSession(physical);
+        }
+    }
+
+    /**
+     * PUK action of the admin on the student's card. LOCK and UNBLOCK act on both applets and then the DB;
+     * UNLOCK_WALLET only resets the wallet PIN.
+     */
+    static synchronized Map.Entry<Integer, String> pukCardAction(String sid, String puk, String action,
+                                                                String actor, String role) {
+        boolean lock = "LOCK".equals(action);
+        boolean walletOnly = "UNLOCK_WALLET".equals(action);
+        if (!lock && !walletOnly && !"UNBLOCK".equals(action)) return adminCardResult(400, "Thao tác không hợp lệ.");
+        if (puk == null || !puk.matches("[0-9]{8}")) return adminCardResult(400, "Mã PUK phải gồm đúng 8 chữ số.");
+        String status = DatabaseManager.getCardStatus(sid);
+        if (status == null) return adminCardResult(404, "Không tìm thấy thẻ sinh viên " + sid + ".");
+        if ("REVOKED".equals(status)) {
+            return adminCardResult(409, "Thẻ đã bị thu hồi vĩnh viễn. Vui lòng dùng chức năng Cấp lại thẻ mới.");
+        }
+        if (walletOnly && "EXPIRED".equals(status)) return adminCardResult(409, "Thẻ đã hết hạn, không mở khóa ví.");
+        String mountError = putStudentCardOnReader(sid);
+        if (mountError != null) return adminCardResult(409, mountError);
+
+        boolean physical = cardReader.isAttached();
+        byte[] pukBytes = puk.getBytes(StandardCharsets.UTF_8);
+        String done = (lock ? "Đã khóa" : "Đã mở") + " thẻ sinh viên";
+        String walletHint = lock ? "" : " Vui lòng dùng 'Mở khóa riêng ví'.";
+        try {
+            if (walletOnly) {
+                if (extractSw(transmitAndTraceInspect(hexToBytes(SELECT_WALLET_HEX))) != 0x9000) {
+                    return adminCardResult(502, "Không đọc được ví trên thẻ.");
+                }
+                int sw = extractSw(cardCommand(0x12, 0x00, pukBytes));
+                if (sw != 0x9000) return adminCardResult(403, pukFailureMessage(sw));
+                return adminCardResult(200, "Đã mở khóa Ví riêng cho " + sid + " (PIN Ví về 123456; PIN Thẻ SV giữ nguyên).");
+            }
+            if (extractSw(transmitAndTraceInspect(hexToBytes(SELECT_CAMPUS_HEX))) != 0x9000) {
+                return adminCardResult(502, "Không chọn được SmartCampusApplet trên thẻ.");
+            }
+            int sw = extractSw(cardCommand(0x12, lock ? 0x01 : 0x00, pukBytes));
+            if (sw != 0x9000) return adminCardResult(403, pukFailureMessage(sw));
+            // From here the campus applet has changed, so the DB follows it whatever the wallet answers.
+            String walletError = null;
+            if (extractSw(transmitAndTraceInspect(hexToBytes(SELECT_WALLET_HEX))) != 0x9000) {
+                walletError = done + " nhưng không đọc được ví." + walletHint;
+            } else {
+                int walletSw = extractSw(cardCommand(0x12, lock ? 0x01 : 0x00, pukBytes));
+                if (walletSw != 0x9000) {
+                    walletError = done + " nhưng chưa " + (lock ? "khóa" : "mở") + " được ví: "
+                            + pukFailureMessage(walletSw) + walletHint;
+                }
+            }
+            boolean stored = syncPukLockState(sid, lock, actor, role);
+            if (walletError != null) return adminCardResult(502, walletError);
+            if (!stored) return adminCardResult(500, done + " và ví nhưng chưa lưu được trạng thái vào máy chủ.");
+            return adminCardResult(200, (lock ? "Đã khóa thẻ " : "Đã mở thẻ ") + sid + " bằng PUK quản trị."
+                    + (lock ? "" : " PIN được khôi phục về 123456."));
+        } catch (Exception e) {
+            if (physical) dropPcscReader();
+            return adminCardResult(502, "Mất kết nối với thẻ. Hãy đặt lại thẻ và kiểm tra trạng thái.");
+        } finally {
+            endCardSession(physical);
+        }
+    }
+
+    private static boolean syncPukLockState(String sid, boolean lock, String actor, String role) {
+        boolean ok;
+        if (lock) {
+            ok = DatabaseManager.lockCardByPuk(sid, actor, role);
+        } else {
+            ok = DatabaseManager.unblockCardByPuk(sid);
+            if (ok) {
+                DatabaseManager.insertAdminAuditLog(actor, role, "UNBLOCK_BY_PUK", sid, "Mở khóa thẻ bằng PUK: " + sid);
+            }
+        }
+        if (ok) virtualCard.syncCardLockStateFromServer(sid, lock, false);
+        return ok;
+    }
+
+    /** Re-issues the student onto a blank card: the PC/SC one on the reader, or else a new virtual card. */
+    static synchronized Map.Entry<Integer, String> reissueCardOnReader(String sid, String actor, String role) {
+        if (cardReader.isAttached()) return writeBlankChip(sid, actor, role);
+        String info = DatabaseManager.findCardInfoByStudentId(sid);
+        if (info.isEmpty()) return writeError(404, "Không tìm thấy hồ sơ sinh viên " + sid + ".");
+        String canonical = info.split("\\|", -1)[0];
+        Map.Entry<Integer, String> mounted = mountCard(canonical, info, DEFAULT_PIN, false, true);
+        if (mounted.getKey() != 200) return writeError(mounted.getKey(), extractJsonString(mounted.getValue(), "message"));
+        return writeOntoBlankCard(canonical, info, actor, role);
     }
 
     /** New key pair in the selected applet, or null when the chip does not give one. Needs the PIN of the applet. */
@@ -3038,7 +3394,7 @@ public class BridgeServer {
                 + "@media(max-width:1100px){.eeprom-applets-grid{grid-template-columns:minmax(0,1fr);}}"
                 + "@media(max-width:960px){.eeprom-summary-grid{grid-template-columns:repeat(2,minmax(0,1fr));}.eeprom-zones{grid-template-columns:minmax(0,1fr);}}"
                 + "@media(max-width:560px){.eeprom-summary-grid,.eeprom-kv-grid,.eeprom-metrics{grid-template-columns:minmax(0,1fr);}}"
-                + "</style></head><body>";
+                + adminPortalCss() + "</style></head><body>";
         String bodyPart = ""
                 + "<svg class='sprite' aria-hidden='true'>"
                 + "<symbol id='i-card' viewBox='0 0 24 24' fill='none' stroke='currentColor' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'><rect x='2.5' y='5' width='19' height='14' rx='2.5'/><path d='M6 10h4v4H6zM14 10h4M14 14h2.5'/></symbol>"
@@ -3078,6 +3434,10 @@ public class BridgeServer {
                 + "  <div class='brand'><div class='brand-ico'><svg class='ico' aria-hidden='true'><use href='#i-card'/></svg></div><div><div class='brand-title'>Smart Student ID</div><div class='brand-sub'>Trạm đầu đọc PC</div></div></div>"
                 + "  <nav class='tab-bar' aria-label='Chức năng'>"
                 + "    <button id='tab-btn-cards' class='tab-btn active' onclick=\"switchTab('cards')\"><svg class='ico' aria-hidden='true'><use href='#i-card'/></svg><span>Đầu đọc thẻ</span></button>"
+                + "    <button id='tab-btn-manage' class='tab-btn' onclick=\"switchTab('manage')\"><svg class='ico' aria-hidden='true'><use href='#i-list'/></svg><span>Quản lý thẻ</span></button>"
+                + "    <button id='tab-btn-issue' class='tab-btn' onclick=\"switchTab('issue')\"><svg class='ico' aria-hidden='true'><use href='#i-plus'/></svg><span>Phát hành thẻ</span></button>"
+                + "    <button id='tab-btn-audit' class='tab-btn' onclick=\"switchTab('audit')\"><svg class='ico' aria-hidden='true'><use href='#i-book'/></svg><span>Nhật ký quản trị</span></button>"
+                + "    <button id='tab-btn-staff' class='tab-btn' onclick=\"switchTab('staff')\"><svg class='ico' aria-hidden='true'><use href='#i-users'/></svg><span>Tài khoản cán bộ</span></button>"
                 + "    <button id='tab-btn-chip' class='tab-btn' onclick=\"switchTab('chip')\"><svg class='ico' aria-hidden='true'><use href='#i-lock'/></svg><span>Thẻ trên đầu đọc</span></button>"
                 + "    <button id='tab-btn-eeprom' class='tab-btn' onclick=\"switchTab('eeprom')\"><svg class='ico' aria-hidden='true'><use href='#i-eeprom'/></svg><span>Bộ nhớ chip</span></button>"
                 + "    <button id='tab-btn-kiosk' class='tab-btn' onclick=\"switchTab('kiosk')\"><svg class='ico' aria-hidden='true'><use href='#i-book'/></svg><span>Quầy thư viện</span><span id='tabBadgeKiosk' class='tab-badge'>0/5</span></button>"
@@ -3087,11 +3447,12 @@ public class BridgeServer {
                 + "  </nav>"
                 + "  <div class='staff-box'>"
                 + "    <div id='staffInfoPill' class='role-pill' style='display:none;'></div>"
+                + "    <button id='btnWebChangePw' class='icon-btn' style='display:none;' title='Đổi mật khẩu' aria-label='Đổi mật khẩu' onclick='admOpenChangePassword()'><svg class='ico' aria-hidden='true'><use href='#i-key'/></svg></button>"
                 + "    <button id='btnWebLogout' class='icon-btn' style='display:none;' title='Đăng xuất' aria-label='Đăng xuất' onclick='doStaffLogout()'><svg class='ico' aria-hidden='true'><use href='#i-out'/></svg></button>"
                 + "  </div>"
                 + "</aside>"
                 + "<main class='main-wrap'>"
-                + "<div class='reader-bar'><div id='topActiveCardBadge' class='top-pill none'>Đang đọc thẻ...</div></div>"
+                + "<div class='reader-bar'><div id='topActiveCardBadge' class='top-pill none'>Đang đọc thẻ...</div></div>" + adminPortalSections()
                 // TAB 1: ĐẦU ĐỌC & NẠP THẺ
                 + "<section id='tab-cards' class='tab-panel active'>"
                 + "  <div class='split'>"
@@ -3344,7 +3705,7 @@ public class BridgeServer {
                 + "  <div id='fsCountText' class='fs-count'></div>"
                 + "  <button class='btn-soft' onclick='closeFullscreenProjector()'>Thu nhỏ</button>"
                 + "</div>";
-        String scriptPart = "<script>"
+        String scriptPart = "<script>" + adminPortalScript()
                 + "let activeSession=null; let lastRenderedSlot=-1; let lastRenderedSid=-1; let serverClockOffsetSec=0; let cachedCards=[]; let blankChip=false; let writingCard=false;"
                 + "let staffToken=''; let staffProfile=null;"
                 + "let apduEntries=[]; let lastApduSeq=0; let apduPaused=false; let lastAesCipherHex=''; let apduPopupOpen=false;"
@@ -3353,7 +3714,7 @@ public class BridgeServer {
                 + "try{staffToken=sessionStorage.getItem('smartid_staff_token')||'';}catch(e){}"
                 + "function escHtml(s){return String(s??'').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/\"/g,'&quot;').replace(/'/g,'&#39;');}"
                 + "function clearStaffUiState(){"
-                + "  closeFullscreenProjector(); closeCellModal(); activeSession=null; lastRenderedSlot=-1; lastRenderedSid=-1; cachedCards=[];"
+                + "  admClearState(); closeFullscreenProjector(); closeCellModal(); activeSession=null; lastRenderedSlot=-1; lastRenderedSid=-1; cachedCards=[];"
                 + "  dbExplorerTables=[]; dbActiveTable=''; dbTableOffset=0; dbTableTotalRows=0; dbRenderedCols=[]; dbRenderedRows=[]; dbSqlRenderedCols=[]; dbSqlRenderedRows=[];"
                 + "  ['cardsListContainer','cardsTableBody','kioskBooksBody','projRosterBody','dbTableList','dbRawHead','dbRawBody','dbSchemaBody','dbSqlHead','dbSqlBody'].forEach(id=>{const el=document.getElementById(id);if(el)el.innerHTML='';});"
                 + "  const ddl=document.getElementById('dbDdlBox'); if(ddl)ddl.textContent='';"
@@ -3413,7 +3774,8 @@ public class BridgeServer {
                 + "function getAllowedTabs(role){"
                 + "  if(role==='LECTURER') return ['cards','attendance','monitor'];"
                 + "  if(role==='LIBRARIAN') return ['cards','kiosk','monitor'];"
-                + "  if(role==='SUPER_ADMIN'||role==='CARD_ADMIN') return ['cards','chip','eeprom','kiosk','attendance','database','monitor'];"
+                + "  if(role==='SUPER_ADMIN') return ['cards','manage','issue','audit','staff','chip','eeprom','kiosk','attendance','database','monitor'];"
+                + "  if(role==='CARD_ADMIN') return ['cards','manage','issue','audit','chip','eeprom','kiosk','attendance','database','monitor'];"
                 + "  return ['cards','monitor'];"
                 + "}"
                 + "function applyStaffUi(){"
@@ -3422,14 +3784,14 @@ public class BridgeServer {
                 + "  const btnOut=document.getElementById('btnWebLogout');"
                 + "  if(!staffToken||!staffProfile){"
                 + "    clearStaffUiState();"
-                + "    modal.style.display='flex'; pill.style.display='none'; btnOut.style.display='none';"
+                + "    modal.style.display='flex'; pill.style.display='none'; btnOut.style.display='none'; document.getElementById('btnWebChangePw').style.display='none';"
                 + "    return;"
                 + "  }"
                 + "  modal.style.display='none';"
                 + "  pill.style.display='block'; pill.innerHTML=`${escHtml(staffProfile.fullName)}<small>${escHtml(roleLabel(staffProfile.role))}</small>`;"
-                + "  btnOut.style.display='inline-block';"
+                + "  btnOut.style.display='inline-block'; document.getElementById('btnWebChangePw').style.display='inline-block';"
                 + "  const allowed=getAllowedTabs(staffProfile.role);"
-                + "  ['cards','chip','eeprom','kiosk','attendance','database'].forEach(t=>{"
+                + "  ['cards','manage','issue','audit','staff','chip','eeprom','kiosk','attendance','database'].forEach(t=>{"
                 + "    const b=document.getElementById('tab-btn-'+t);"
                 + "    if(b) b.style.display=allowed.includes(t)?'flex':'none';"
                 + "  });"
@@ -3480,7 +3842,7 @@ public class BridgeServer {
                 + "  applyStaffUi();"
                 + "}"
                 + "function switchTab(name){"
-                + "  const valid=['cards','chip','eeprom','kiosk','attendance','database'];"
+                + "  const valid=['cards','manage','issue','audit','staff','chip','eeprom','kiosk','attendance','database'];"
                 + "  const allowed=staffProfile?getAllowedTabs(staffProfile.role):['cards'];"
                 + "  const target=(valid.includes(name)&&allowed.includes(name))?name:(allowed.find(t=>valid.includes(t))||'cards');"
                 + "  valid.forEach(t=>{"
@@ -3491,6 +3853,10 @@ public class BridgeServer {
                 + "  try{localStorage.setItem('smartid_pc_tab_v2',target);}catch(e){}"
                 + "  if(target==='database'&&staffToken) refreshDbExplorer(true);"
                 + "  if(target==='eeprom'&&staffToken) loadChipDump(false);"
+                + "  if(target==='manage'&&staffToken) admLoadCards();"
+                + "  if(target==='issue'&&staffToken) admInitIssueForm();"
+                + "  if(target==='audit'&&staffToken) admLoadAudit();"
+                + "  if(target==='staff'&&staffToken) admLoadStaff();"
                 + "}"
                 + "async function loadCourses(){"
                 + "  try{"
@@ -4466,6 +4832,436 @@ public class BridgeServer {
                 + "setInterval(pollApduMonitor, 700);"
                 + "</script></body></html>";
         return headPart + bodyPart + scriptPart + scriptPart2;
+    }
+
+
+    // Card administration of the web console (moved here from the Android app).
+    private static String adminPortalCss() {
+        return """
+            .adm-stats{grid-template-columns:repeat(5,1fr);}
+            .adm-st{display:inline-block;padding:2px 9px;border-radius:999px;font-size:12px;font-weight:600;white-space:nowrap;}
+            .adm-st-ok{background:var(--ok-50);color:var(--ok);}
+            .adm-st-warn{background:#fef3c7;color:#b45309;}
+            .adm-st-bad{background:var(--bad-50);color:var(--bad);}
+            .adm-st-wait{background:var(--soft);color:var(--ink-3);}
+            .adm-empty{text-align:center;color:var(--ink-3);padding:22px 10px;}
+            .adm-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px 16px;margin-bottom:12px;}
+            .adm-grid .full{grid-column:1/-1;}
+            .adm-kv{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px 18px;margin:4px 0 16px;}
+            .adm-kv .lbl{margin:0 0 3px;font-weight:500;color:var(--ink-3);}
+            .adm-v{font-size:14px;font-weight:600;color:var(--ink);overflow-wrap:anywhere;}
+            .adm-actions{display:flex;flex-wrap:wrap;gap:8px;padding:12px 0;border-top:1px solid var(--line);border-bottom:1px solid var(--line);margin-bottom:14px;}
+            .adm-action:empty{display:none;}
+            .adm-action{border:1px solid var(--line);background:var(--bg);border-radius:12px;padding:16px;margin-bottom:16px;}
+            .adm-action h4{margin:0 0 10px;font-size:15px;}
+            .adm-act-row{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-top:12px;}
+            .adm-presets{display:flex;flex-wrap:wrap;gap:8px;margin:8px 0 12px;}
+            .adm-note{font-size:13px;padding:9px 12px;border-radius:8px;margin-top:10px;}
+            .adm-note.ok{background:var(--ok-50);color:var(--ok);}
+            .adm-note.bad{background:var(--bad-50);color:var(--bad);}
+            .adm-note.info{background:var(--brand-50);color:var(--brand-d);}
+            .adm-sec{font-size:14px;font-weight:700;margin:16px 0 8px;}
+            .adm-modal{position:fixed;inset:0;background:rgba(15,23,42,.45);display:none;align-items:flex-start;justify-content:center;padding:40px 16px;z-index:1200;overflow:auto;}
+            .adm-modal-card{background:#fff;border-radius:16px;width:100%;max-width:860px;padding:22px 24px;box-shadow:0 20px 50px rgba(15,23,42,.25);}
+            .adm-modal-head{display:flex;justify-content:space-between;align-items:center;gap:12px;margin-bottom:14px;}
+            .adm-toast{position:fixed;right:20px;bottom:20px;max-width:420px;padding:12px 16px;border-radius:10px;font-size:13.5px;font-weight:600;box-shadow:0 10px 30px rgba(15,23,42,.2);opacity:0;transform:translateY(10px);transition:all .2s;pointer-events:none;z-index:1300;}
+            .adm-toast.show{opacity:1;transform:none;}
+            .adm-toast.ok{background:#065f46;color:#fff;}
+            .adm-toast.bad{background:#991b1b;color:#fff;}
+            .adm-issue{display:grid;grid-template-columns:minmax(0,1fr) 220px;gap:20px;align-items:start;}
+            .adm-avatar{width:160px;height:160px;border-radius:14px;border:1px solid var(--line);background:var(--soft);object-fit:cover;display:block;margin-bottom:10px;}
+            .adm-avatar-sm{width:72px;height:72px;border-radius:12px;}
+            .adm-qr{width:100%;min-height:90px;border-radius:8px;border:1px solid var(--line-2);padding:10px;font-family:var(--mono);font-size:12px;}
+            @media(max-width:900px){.adm-stats{grid-template-columns:repeat(2,1fr);}.adm-kv{grid-template-columns:repeat(2,minmax(0,1fr));}.adm-issue{grid-template-columns:minmax(0,1fr);}}
+            @media(max-width:560px){.adm-grid,.adm-kv{grid-template-columns:minmax(0,1fr);}}
+            """;
+    }
+
+    private static String adminPortalSections() {
+        return """
+            <svg class='sprite' aria-hidden='true'>
+            <symbol id='i-users' viewBox='0 0 24 24' fill='none' stroke='currentColor' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'><circle cx='9' cy='8' r='3.5'/><path d='M2.5 20c0-3.6 2.9-6 6.5-6s6.5 2.4 6.5 6'/><path d='M16 4.6a3.5 3.5 0 0 1 0 6.8M21.5 20c0-2.8-1.6-4.9-4-5.7'/></symbol>
+            <symbol id='i-plus' viewBox='0 0 24 24' fill='none' stroke='currentColor' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'><rect x='3' y='3' width='18' height='18' rx='4'/><path d='M12 8v8M8 12h8'/></symbol>
+            <symbol id='i-list' viewBox='0 0 24 24' fill='none' stroke='currentColor' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'><path d='M9 6h11M9 12h11M9 18h11'/><circle cx='4.5' cy='6' r='1'/><circle cx='4.5' cy='12' r='1'/><circle cx='4.5' cy='18' r='1'/></symbol>
+            <symbol id='i-key' viewBox='0 0 24 24' fill='none' stroke='currentColor' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'><circle cx='8' cy='15' r='4'/><path d='M11 12l9-9M17 6l3 3M15 8l2 2'/></symbol>
+            </svg>
+            <section id='tab-manage' class='tab-panel'>
+              <div class='panel-card'>
+                <div class='panel-head'>
+                  <div><h2 class='panel-title'>Quản lý thẻ sinh viên</h2><div class='panel-sub'>Xem, nạp tiền, sửa thông tin, khóa/mở khóa bằng PUK, cấp lại và thu hồi thẻ</div></div>
+                  <div class='row'><button class='btn-soft btn-sm' onclick='admOpenQrVerify()'>Xác thực QR định danh</button><button class='btn-primary btn-sm' onclick="switchTab('issue')">Phát hành thẻ mới</button></div>
+                </div>
+                <div class='stats adm-stats'>
+                  <div class='stat-card'><div class='stat-lbl'>Tổng số thẻ</div><div class='stat-val' id='admCountALL'>-</div></div>
+                  <div class='stat-card'><div class='stat-lbl'>Hoạt động</div><div class='stat-val' id='admCountACTIVE'>-</div></div>
+                  <div class='stat-card'><div class='stat-lbl'>Khóa PIN</div><div class='stat-val' id='admCountPIN_LOCKED'>-</div></div>
+                  <div class='stat-card'><div class='stat-lbl'>Thu hồi</div><div class='stat-val' id='admCountREVOKED'>-</div></div>
+                  <div class='stat-card'><div class='stat-lbl'>Hết hạn</div><div class='stat-val' id='admCountEXPIRED'>-</div></div>
+                </div>
+                <div class='toolbar'>
+                  <label class='field' style='flex:1 1 260px;'>Tìm kiếm<input id='admSearch' class='ctl' placeholder='MSSV, họ tên, lớp, khoa, serial' oninput='admRenderCards()'/></label>
+                  <label class='field' style='width:180px;'>Trạng thái<select id='admFilter' class='ctl' onchange='admRenderCards()'><option value=''>Tất cả</option><option value='ACTIVE'>Hoạt động</option><option value='PIN_LOCKED'>Khóa PIN</option><option value='REVOKED'>Thu hồi</option><option value='EXPIRED'>Hết hạn</option></select></label>
+                  <button class='btn-soft' onclick='admLoadCards()'>Làm mới</button>
+                </div>
+                <div class='table-wrap'><table><thead><tr><th>MSSV</th><th>Họ tên</th><th>Lớp / Khoa</th><th class='num'>Số dư ví</th><th>Trạng thái</th><th></th></tr></thead>
+                <tbody id='admCardsBody'></tbody></table></div>
+              </div>
+            </section>
+            <section id='tab-issue' class='tab-panel'>
+              <div class='panel-card'>
+                <div class='panel-head'><div><h2 class='panel-title'>Phát hành thẻ mới</h2><div class='panel-sub'>Thẻ được ghi lên thẻ trắng trên đầu đọc PC/SC, hoặc lên thẻ ảo khi không có đầu đọc. PIN mặc định 123456.</div></div></div>
+                <div class='adm-issue'>
+                  <div>
+                    <div class='adm-grid'>
+                      <label class='field'>Mã sinh viên<input id='admIssueSid' class='ctl' maxlength='20' placeholder='VD: CT060101'/></label>
+                      <label class='field'>Họ và tên<input id='admIssueName' class='ctl' maxlength='60' oninput='admIssuePlaceholder()'/></label>
+                      <label class='field'>Ngày sinh (dd/MM/yyyy)<input id='admIssueDob' class='ctl' maxlength='10' placeholder='01/09/2004'/></label>
+                      <label class='field'>Lớp<input id='admIssueClass' class='ctl' maxlength='30' placeholder='CT6A'/></label>
+                      <label class='field'>Khoa<select id='admIssueDept' class='ctl'></select></label>
+                      <label class='field'>Số dư ban đầu (đ)<input id='admIssueBalance' class='ctl' type='number' min='0' max='50000000' step='1000' value='0'/></label>
+                    </div>
+                    <div class='adm-act-row'><button id='admIssueBtn' class='btn-primary' onclick='admDoIssue(this)'>Phát hành thẻ</button><button class='btn-soft' onclick='admResetIssue()'>Nhập lại</button></div>
+                    <div id='admIssueResult'></div>
+                  </div>
+                  <div>
+                    <div class='lbl'>Ảnh thẻ</div>
+                    <img id='admIssueAvatar' class='adm-avatar' alt='Ảnh thẻ'/>
+                    <input id='admIssueFile' type='file' accept='image/*' onchange='admPickIssueAvatar(this)'/>
+                    <div id='admIssueAvatarHint' class='panel-sub'>Ảnh được thu nhỏ thành WebP tối đa 8 KB. Không chọn ảnh thì dùng ảnh chữ cái tên.</div>
+                  </div>
+                </div>
+              </div>
+            </section>
+            <section id='tab-audit' class='tab-panel'>
+              <div class='panel-card'>
+                <div class='panel-head'><div><h2 class='panel-title'>Nhật ký quản trị</h2><div class='panel-sub'>Hoạt động của cán bộ và của thẻ sinh viên</div></div></div>
+                <div class='toolbar'>
+                  <label class='field' style='flex:1 1 220px;'>Mã sinh viên<input id='admAuditSid' class='ctl' placeholder='Để trống = tất cả'/></label>
+                  <label class='field' style='width:140px;'>Số dòng<select id='admAuditLimit' class='ctl'><option>50</option><option>100</option><option>200</option></select></label>
+                  <button class='btn-primary' onclick='admLoadAudit()'>Xem nhật ký</button>
+                </div>
+                <div class='table-wrap'><table><thead><tr><th>Thời gian</th><th>Người thực hiện</th><th>MSSV</th><th>Hoạt động</th><th>Chi tiết</th></tr></thead>
+                <tbody id='admAuditBody'></tbody></table></div>
+              </div>
+            </section>
+            <section id='tab-staff' class='tab-panel'>
+              <div class='split'>
+                <div class='panel-card'>
+                  <div class='panel-head'><div><h2 class='panel-title'>Tài khoản cán bộ</h2><div class='panel-sub'>Người được đăng nhập trạm quản trị</div></div><button class='btn-soft btn-sm' onclick='admLoadStaff()'>Làm mới</button></div>
+                  <div class='table-wrap'><table><thead><tr><th>Tên đăng nhập</th><th>Họ tên</th><th>Vai trò</th><th>Đăng nhập gần nhất</th></tr></thead>
+                  <tbody id='admStaffBody'></tbody></table></div>
+                </div>
+                <div class='panel-card'>
+                  <div class='panel-head'><div><h2 class='panel-title'>Tạo tài khoản</h2><div class='panel-sub'>Mật khẩu tối thiểu 6 ký tự</div></div></div>
+                  <div class='adm-grid'>
+                    <label class='field full'>Tên đăng nhập<input id='admStaffUser' class='ctl' maxlength='32' placeholder='chữ thường, số, . _ -'/></label>
+                    <label class='field full'>Họ tên<input id='admStaffName' class='ctl' maxlength='60'/></label>
+                    <label class='field full'>Mật khẩu<input id='admStaffPass' class='ctl' type='password'/></label>
+                    <label class='field full'>Vai trò<select id='admStaffRole' class='ctl'><option value='CARD_ADMIN'>Quản lý thẻ</option><option value='LECTURER'>Giảng viên</option><option value='LIBRARIAN'>Thủ thư</option><option value='SUPER_ADMIN'>Quản trị hệ thống</option></select></label>
+                  </div>
+                  <button class='btn-primary' onclick='admCreateStaff(this)'>Tạo tài khoản</button>
+                  <div id='admStaffResult'></div>
+                </div>
+              </div>
+            </section>
+            <div id='admModal' class='adm-modal' onclick='if(event.target===this)admCloseModal()'>
+              <div class='adm-modal-card' role='dialog' aria-modal='true' aria-labelledby='admModalTitle'>
+                <div class='adm-modal-head'><h3 id='admModalTitle' class='panel-title'></h3><button class='btn-soft btn-sm' onclick='admCloseModal()'>Đóng</button></div>
+                <div id='admModalBody'></div>
+              </div>
+            </div>
+            <div id='admToast' class='adm-toast'></div>
+            """;
+    }
+
+    private static String adminPortalScript() {
+        return """
+            const ADM_DEPTS=['An toàn thông tin','Công nghệ thông tin','Điện tử viễn thông','Kỹ thuật phần mềm','Khoa học máy tính'];
+            const ADM_REASONS=['Mất thẻ','Hỏng chip vật lý','Thôi học / Tốt nghiệp','Nghi ngờ giả mạo / Khác'];
+            const ADM_STATUS={ACTIVE:['Hoạt động','adm-st-ok'],PIN_LOCKED:['Khóa PIN','adm-st-warn'],REVOKED:['Thu hồi','adm-st-bad'],EXPIRED:['Hết hạn','adm-st-wait']};
+            const ADM_ACTIONS={ADMIN_LOGIN:'Đăng nhập quản trị',ADMIN_LOGOUT:'Đăng xuất quản trị',CHANGE_ADMIN_PASSWORD:'Đổi mật khẩu quản trị',CREATE_ADMIN_ACCOUNT:'Tạo tài khoản cán bộ',ISSUE_CARD:'Phát hành thẻ',UPDATE_CARD:'Cập nhật thông tin thẻ',UPSERT_CARD:'Cập nhật thông tin thẻ',RSA_AUTH_FAILED:'Đăng nhập thẻ thất bại',REISSUE_CARD:'Cấp lại thẻ',REISSUE:'Cấp lại thẻ',REVOKE_CARD:'Thu hồi thẻ',LOCK_BY_PUK:'Khóa thẻ bằng PUK',UNBLOCK_BY_PUK:'Mở khóa bằng PUK',STUDENT_PIN_CHANGED:'Sinh viên đổi PIN',VERIFY_IDENTITY_QR:'Xác thực QR định danh',ADMIN_TOPUP:'Nạp tiền tại quầy',WALLET_CREDIT:'Nạp tiền vào ví',WALLET_DEBIT:'Thanh toán bằng ví',BORROW_BOOK:'Mượn sách',RETURN_BOOK:'Trả sách',OPEN_ATT_SESSION:'Mở phiên điểm danh',CLOSE_ATT_SESSION:'Đóng phiên điểm danh'};
+            const ADM_MAX_BALANCE=50000000;
+            let admCards=[]; let admDetail=null; let admIssueAvatarB64=''; let admIssueHasPhoto=false; let admEditAvatarB64='';
+            function admMoney(n){return Number(n||0).toLocaleString('vi-VN')+' đ';}
+            function admTime(s){if(!s||s<=0)return '--';const d=new Date(s*1000);const p=n=>String(n).padStart(2,'0');return p(d.getDate())+'/'+p(d.getMonth()+1)+'/'+d.getFullYear()+' '+p(d.getHours())+':'+p(d.getMinutes());}
+            function admStatus(st){const s=ADM_STATUS[st]||[st||'--','adm-st-wait'];return `<span class='adm-st ${s[1]}'>${escHtml(s[0])}</span>`;}
+            function admActionLabel(a){if(!a)return 'Hoạt động khác';return ADM_ACTIONS[a]||(a.startsWith('ATTENDANCE_')?'Điểm danh':a);}
+            function admActorRole(r){return r==='CARD'?'Thẻ sinh viên':roleLabel(r);}
+            function admList(d,key){return Array.isArray(d)?d:((d&&Array.isArray(d[key]))?d[key]:[]);}
+            async function admJson(url,opts){
+              let r; try{r=await authFetch(url,opts);}catch(e){return {ok:false,status:0,data:{message:'Không kết nối được máy chủ.'}};}
+              let d={}; try{d=await r.json();}catch(e){}
+              return {ok:r.ok,status:r.status,data:d||{}};
+            }
+            function admPost(url,body){return admJson(url,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});}
+            function admMsg(res,fallback){const d=res.data||{};return d.message||d.error||(res.ok?(fallback||'Xong.'):('Lỗi máy chủ (HTTP '+res.status+').'));}
+            function admSucceeded(res){const d=res.data||{};return res.ok&&d.ok!==false&&d.created!==false&&d.changed!==false;}
+            function admNote(text,kind){return `<div class='adm-note ${kind}'>${escHtml(text)}</div>`;}
+            function admToast(text,ok){const t=document.getElementById('admToast');if(!t)return;t.textContent=text;t.className='adm-toast '+(ok?'ok':'bad')+' show';clearTimeout(admToast.timer);admToast.timer=setTimeout(()=>t.classList.remove('show'),5000);}
+            async function admBusy(btn,fn){const old=btn?btn.textContent:'';if(btn){btn.disabled=true;btn.textContent='Đang xử lý...';}try{return await fn();}finally{if(btn){btn.disabled=false;btn.textContent=old;}}}
+            function admVal(id){const el=document.getElementById(id);return el?String(el.value||'').trim():'';}
+            function admOpenModal(title,html){document.getElementById('admModalTitle').textContent=title;document.getElementById('admModalBody').innerHTML=html;document.getElementById('admModal').style.display='flex';}
+            function admCloseModal(){const m=document.getElementById('admModal');if(m)m.style.display='none';admDetail=null;}
+            function admClearState(){admCards=[];admCloseModal();['admCardsBody','admAuditBody','admStaffBody','admIssueResult','admStaffResult'].forEach(id=>{const el=document.getElementById(id);if(el)el.innerHTML='';});}
+            function admDeptOptions(selected){const list=ADM_DEPTS.slice();if(selected&&!list.includes(selected))list.push(selected);return list.map(d=>`<option ${d===selected?'selected':''}>${escHtml(d)}</option>`).join('');}
+            function admValidDob(s){
+              const m=/^([0-9]{2})[/]([0-9]{2})[/]([0-9]{4})$/.exec(s);if(!m)return false;
+              const d=+m[1],mo=+m[2],y=+m[3];const dt=new Date(y,mo-1,d);
+              return dt.getFullYear()===y&&dt.getMonth()===mo-1&&dt.getDate()===d;
+            }
+
+            /* ---------- Danh sách thẻ ---------- */
+            async function admLoadCards(){
+              const res=await admJson('/api/cards');
+              if(!res.ok){admToast(admMsg(res),false);return;}
+              admCards=admList(res.data,'cards');admRenderCards();
+            }
+            function admRenderCards(){
+              const body=document.getElementById('admCardsBody');if(!body)return;
+              const q=admVal('admSearch').toLowerCase();const f=admVal('admFilter');
+              const counts={ALL:admCards.length,ACTIVE:0,PIN_LOCKED:0,REVOKED:0,EXPIRED:0};
+              admCards.forEach(c=>{if(counts[c.cardStatus]!==undefined)counts[c.cardStatus]++;});
+              Object.keys(counts).forEach(k=>{const el=document.getElementById('admCount'+k);if(el)el.textContent=counts[k];});
+              const rows=admCards.filter(c=>(!f||c.cardStatus===f)&&(!q||[c.studentId,c.fullName,c.className,c.department,c.cardSerial].some(v=>String(v||'').toLowerCase().includes(q))));
+              if(!rows.length){body.innerHTML=`<tr><td colspan='6' class='adm-empty'>${admCards.length?'Không có thẻ nào khớp bộ lọc.':'Chưa có thẻ nào được phát hành.'}</td></tr>`;return;}
+              body.innerHTML=rows.map(c=>`<tr><td class='nw'><span class='code-pill'>${escHtml(c.studentId)}</span></td><td>${escHtml(c.fullName)}<div class='cell-sub'>${escHtml(c.dob)}</div></td><td>${escHtml(c.className)}<div class='cell-sub'>${escHtml(c.department)}</div></td><td class='num nw'>${admMoney(c.walletBalance)}</td><td>${admStatus(c.cardStatus)}</td><td class='nw'><button class='btn-soft btn-sm' data-sid='${escHtml(c.studentId)}' onclick='admOpenCard(this.dataset.sid)'>Chi tiết</button></td></tr>`).join('');
+            }
+
+            /* ---------- Chi tiết thẻ ---------- */
+            async function admOpenCard(sid){
+              const res=await admJson('/api/cards/detail?studentId='+encodeURIComponent(sid));
+              if(!res.ok||!res.data.card){admToast(admMsg(res,'Không tải được thông tin thẻ.'),false);return;}
+              admDetail=res.data;admRenderDetail();
+            }
+            function admRenderDetail(){
+              const c=admDetail.card;const st=c.cardStatus;const revoked=st==='REVOKED';const expired=st==='EXPIRED';
+              const kv=(k,v)=>`<div><div class='lbl'>${k}</div><div class='adm-v'>${v}</div></div>`;
+              const acts=[];
+              if(!revoked&&!expired)acts.push(`<button class='btn-primary btn-sm' onclick='admShowTopup()'>Nạp tiền</button>`);
+              if(!revoked)acts.push(`<button class='btn-soft btn-sm' onclick='admShowEdit()'>Sửa thông tin</button>`);
+              if(!revoked)acts.push(`<button class='btn-soft btn-sm' onclick='admShowPuk()'>Khóa / mở khóa bằng PUK</button>`);
+              acts.push(`<button class='btn-soft btn-sm' onclick='admMountCard(this)'>Đặt thẻ lên đầu đọc ảo</button>`);
+              acts.push(`<button class='btn-soft btn-sm' onclick='admShowReissue()'>Cấp lại thẻ</button>`);
+              if(!revoked)acts.push(`<button class='btn-danger btn-sm' onclick='admShowRevoke()'>Thu hồi thẻ</button>`);
+              const tx=admList(admDetail.walletTransactions).slice(0,10);
+              const logs=admList(admDetail.auditLogs).slice(0,10);
+              const txHtml=tx.length?tx.map(t=>`<tr><td class='nw'>${admTime(t.timestampSeconds)}</td><td>${escHtml(t.description||t.txType)}</td><td class='num nw'>${(t.balanceAfter>=t.balanceBefore?'+':'-')+admMoney(Math.abs(t.amount))}</td><td class='num nw'>${admMoney(t.balanceAfter)}</td></tr>`).join(''):`<tr><td colspan='4' class='adm-empty'>Chưa có giao dịch.</td></tr>`;
+              const logHtml=logs.length?logs.map(l=>`<tr><td class='nw'>${admTime(l.timestampSeconds)}</td><td>${escHtml(admActionLabel(l.actionType))}<div class='cell-sub'>${escHtml(l.description)}</div></td><td>${escHtml(l.actor)}<div class='cell-sub'>${escHtml(admActorRole(l.actorRole))}</div></td></tr>`).join(''):`<tr><td colspan='3' class='adm-empty'>Chưa có hoạt động.</td></tr>`;
+              const html=`<div class='adm-kv'>${kv('Mã sinh viên',escHtml(c.studentId))}${kv('Họ tên',escHtml(c.fullName))}${kv('Ngày sinh',escHtml(c.dob))}${kv('Lớp',escHtml(c.className))}${kv('Khoa',escHtml(c.department))}${kv('Trạng thái',admStatus(st))}${kv('Số dư ví',admMoney(c.walletBalance))}${kv('Điểm rèn luyện',c.trainingScore)}${kv('Số buổi điểm danh',c.attendanceCount)}${kv('Serial thẻ',escHtml(c.cardSerial||'--'))}${kv('Ngày phát hành',admTime(c.issuedAt))}${kv('Hết hạn',admTime(c.expiresAt))}</div>`
+                +(revoked&&c.revokeReason?admNote('Lý do thu hồi: '+c.revokeReason,'bad'):'')
+                +(c.mustChangePin?admNote('Sinh viên chưa đổi PIN mặc định.','info'):'')
+                +`<div class='adm-actions'>${acts.join('')}</div><div id='admAction' class='adm-action'></div>`
+                +`<div class='adm-sec'>Giao dịch ví gần đây</div><div class='table-wrap'><table><thead><tr><th>Thời gian</th><th>Nội dung</th><th class='num'>Số tiền</th><th class='num'>Số dư sau</th></tr></thead><tbody>${txHtml}</tbody></table></div>`
+                +`<div class='adm-sec'>Nhật ký thẻ</div><div class='table-wrap'><table><thead><tr><th>Thời gian</th><th>Hoạt động</th><th>Người thực hiện</th></tr></thead><tbody>${logHtml}</tbody></table></div>`;
+              admOpenModal('Thẻ '+c.studentId+' – '+c.fullName,html);
+            }
+            function admSetAction(html){const el=document.getElementById('admAction');if(el){el.innerHTML=html;el.scrollIntoView({block:'nearest'});}}
+            function admActionMsg(text,ok){const el=document.getElementById('admActionMsg');if(el)el.innerHTML=admNote(text,ok?'ok':'bad');return false;}
+            async function admAfter(res,okMsg){
+              if(!admSucceeded(res)){admActionMsg(admMsg(res,'Thao tác thất bại.'),false);return false;}
+              const sid=admDetail?admDetail.card.studentId:'';
+              admToast((res.data&&res.data.message)||okMsg,true);
+              await admLoadCards();if(sid)await admOpenCard(sid);return true;
+            }
+            function admShowTopup(){
+              const c=admDetail.card;
+              admSetAction(`<h4>Nạp tiền vào ví</h4><div class='panel-sub'>Số dư hiện tại: ${admMoney(c.walletBalance)} · tối đa ${admMoney(ADM_MAX_BALANCE)}</div>
+              <div class='adm-presets'>${[50000,100000,200000,500000].map(v=>`<button class='btn-soft btn-sm' onclick="document.getElementById('admTopAmount').value=${v}">${admMoney(v)}</button>`).join('')}</div>
+              <div class='adm-grid'><label class='field'>Số tiền (đ)<input id='admTopAmount' class='ctl' type='number' min='1000' step='1000'/></label>
+              <label class='field'>PIN Ví (chỉ cần khi thẻ thật trên đầu đọc PC/SC)<input id='admTopPin' class='ctl' type='password' inputmode='numeric' maxlength='6'/></label>
+              <label class='field full'>Ghi chú<input id='admTopNote' class='ctl' maxlength='120' value='Nạp tiền mặt tại quầy quản trị'/></label></div>
+              <div class='adm-act-row'><button class='btn-primary' onclick='admDoTopup(this)'>Xác nhận nạp</button></div><div id='admActionMsg'></div>`);
+            }
+            async function admDoTopup(btn){
+              const c=admDetail.card;const amount=Number(admVal('admTopAmount'));const pin=admVal('admTopPin');
+              if(!(Number.isInteger(amount)&&amount>=1000&&amount<=ADM_MAX_BALANCE&&amount%1000===0))return admActionMsg('Số tiền phải từ 1.000 đến 50.000.000 đ và là bội số của 1.000.',false);
+              if(Number(c.walletBalance||0)+amount>ADM_MAX_BALANCE)return admActionMsg('Số dư sau khi nạp sẽ vượt quá '+admMoney(ADM_MAX_BALANCE)+'.',false);
+              if(pin&&!/^[0-9]{6}$/.test(pin))return admActionMsg('PIN Ví gồm đúng 6 chữ số.',false);
+              const res=await admBusy(btn,()=>admPost('/api/cards/topup',{studentId:c.studentId,amount:amount,note:admVal('admTopNote'),walletPin:pin}));
+              await admAfter(res,'Đã nạp '+admMoney(amount)+' cho '+c.studentId+'.');
+            }
+            function admShowEdit(){
+              const c=admDetail.card;admEditAvatarB64='';
+              admSetAction(`<h4>Sửa thông tin thẻ</h4><div class='panel-sub'>Thông tin được ghi lại lên chip bằng phiên quản trị PUK. Thẻ phải đang ở trên đầu đọc (thẻ ảo được tự đặt lên).</div>
+              <div class='adm-grid' style='margin-top:12px;'><label class='field'>Họ và tên<input id='admEditName' class='ctl' maxlength='60' value='${escHtml(c.fullName)}'/></label>
+              <label class='field'>Ngày sinh (dd/MM/yyyy)<input id='admEditDob' class='ctl' maxlength='10' value='${escHtml(c.dob)}'/></label>
+              <label class='field'>Lớp<input id='admEditClass' class='ctl' maxlength='30' value='${escHtml(c.className)}'/></label>
+              <label class='field'>Khoa<select id='admEditDept' class='ctl'>${admDeptOptions(c.department)}</select></label>
+              <label class='field'>Điểm rèn luyện (0-100)<input id='admEditScore' class='ctl' type='number' min='0' max='100' value='${Number(c.trainingScore||0)}'/></label>
+              <label class='field'>Mã PUK quản trị (8 số)<input id='admEditPuk' class='ctl' type='password' inputmode='numeric' maxlength='8'/></label>
+              <label class='field full'>Ảnh thẻ mới (không bắt buộc)<input type='file' accept='image/*' onchange='admPickEditAvatar(this)'/></label></div>
+              <img id='admEditAvatar' class='adm-avatar adm-avatar-sm' alt='' style='display:none;'/>
+              <div class='adm-act-row'><button class='btn-primary' onclick='admDoEdit(this)'>Lưu thay đổi</button></div><div id='admActionMsg'></div>`);
+            }
+            async function admPickEditAvatar(input){
+              admEditAvatarB64='';const f=input.files&&input.files[0];if(!f)return;
+              try{const r=await admEncodeAvatar(await admLoadImage(f));admEditAvatarB64=r.b64;const img=document.getElementById('admEditAvatar');img.src=r.dataUrl;img.style.display='block';}
+              catch(e){admActionMsg('Không đọc được ảnh đã chọn.',false);}
+            }
+            async function admDoEdit(btn){
+              const c=admDetail.card;const name=admVal('admEditName');const dob=admVal('admEditDob');const score=Number(admVal('admEditScore'));const puk=admVal('admEditPuk');
+              if(name.length<2)return admActionMsg('Vui lòng nhập họ tên.',false);
+              if(!admValidDob(dob))return admActionMsg('Ngày sinh phải có dạng dd/MM/yyyy.',false);
+              if(!(Number.isInteger(score)&&score>=0&&score<=100))return admActionMsg('Điểm rèn luyện phải từ 0 đến 100.',false);
+              if(!/^[0-9]{8}$/.test(puk))return admActionMsg('Mã PUK gồm đúng 8 chữ số.',false);
+              const res=await admBusy(btn,()=>admPost('/api/admin/cards/update',{studentId:c.studentId,fullName:name,dob:dob,className:admVal('admEditClass'),department:admVal('admEditDept'),trainingScore:score,avatarBase64:admEditAvatarB64,puk:puk}));
+              await admAfter(res,'Đã cập nhật thông tin thẻ '+c.studentId+'.');
+            }
+            function admShowPuk(){
+              const c=admDetail.card;const expired=c.cardStatus==='EXPIRED';
+              admSetAction(`<h4>Khóa / mở khóa bằng PUK</h4><div class='panel-sub'>Mở khóa thẻ đưa PIN Thẻ SV và PIN Ví về 123456. "Mở khóa riêng ví" chỉ mở ví, giữ nguyên PIN Thẻ SV.</div>
+              <div class='adm-grid' style='margin-top:12px;'><label class='field'>Mã PUK quản trị (8 số)<input id='admPukValue' class='ctl' type='password' inputmode='numeric' maxlength='8'/></label></div>
+              <div class='adm-act-row'><button class='btn-danger' onclick="admDoPuk(this,'LOCK')">Khóa thẻ</button><button class='btn-primary' onclick="admDoPuk(this,'UNBLOCK')">Mở khóa thẻ</button>${expired?'':`<button class='btn-soft' onclick="admDoPuk(this,'UNLOCK_WALLET')">Mở khóa riêng ví</button>`}</div><div id='admActionMsg'></div>`);
+            }
+            async function admDoPuk(btn,action){
+              const c=admDetail.card;const puk=admVal('admPukValue');
+              if(!/^[0-9]{8}$/.test(puk))return admActionMsg('Mã PUK gồm đúng 8 chữ số.',false);
+              if(action==='LOCK'&&!confirm('Khóa thẻ '+c.studentId+'? Sinh viên sẽ không dùng được thẻ cho đến khi mở khóa.'))return;
+              const res=await admBusy(btn,()=>admPost('/api/admin/cards/puk',{studentId:c.studentId,puk:puk,action:action}));
+              await admAfter(res,'Đã thực hiện.');
+            }
+            async function admMountCard(btn){
+              const c=admDetail.card;
+              const res=await admBusy(btn,()=>admPost('/api/admin/cards/mount',{studentId:c.studentId}));
+              if(admSucceeded(res))admToast(admMsg(res,'Đã đặt thẻ '+c.studentId+' lên đầu đọc.'),true);else admToast(admMsg(res),false);
+            }
+            function admShowReissue(){
+              const c=admDetail.card;
+              admSetAction(`<h4>Cấp lại thẻ</h4><div class='panel-sub'>Ghi hồ sơ của ${escHtml(c.studentId)} lên thẻ trắng đang ở trên đầu đọc PC/SC (hoặc thẻ ảo mới). Serial và khóa RSA được tạo mới; số dư và lịch sử được giữ nguyên. Thẻ cũ không còn dùng được.</div>
+              <div class='adm-act-row'><button class='btn-primary' onclick='admDoReissue(this)'>Cấp lại thẻ</button></div><div id='admActionMsg'></div>`);
+            }
+            async function admDoReissue(btn){
+              const c=admDetail.card;
+              if(!confirm('Cấp lại thẻ cho '+c.studentId+'? Thẻ cũ sẽ bị vô hiệu.'))return;
+              const res=await admBusy(btn,()=>admPost('/api/admin/cards/reissue',{studentId:c.studentId}));
+              await admAfter(res,'Đã cấp lại thẻ cho '+c.studentId+'.');
+            }
+            function admShowRevoke(){
+              admSetAction(`<h4>Thu hồi thẻ</h4><div class='panel-sub'>Thẻ bị thu hồi không dùng được để đăng nhập, thanh toán hay điểm danh.</div>
+              <div class='adm-grid' style='margin-top:12px;'><label class='field'>Lý do<select id='admRevokeReason' class='ctl'>${ADM_REASONS.map(r=>`<option>${escHtml(r)}</option>`).join('')}</select></label></div>
+              <div class='adm-act-row'><button class='btn-danger' onclick='admDoRevoke(this)'>Xác nhận thu hồi</button></div><div id='admActionMsg'></div>`);
+            }
+            async function admDoRevoke(btn){
+              const c=admDetail.card;const reason=admVal('admRevokeReason');
+              if(!confirm('Thu hồi thẻ '+c.studentId+' với lý do "'+reason+'"?'))return;
+              const res=await admBusy(btn,()=>admPost('/api/cards/revoke',{studentId:c.studentId,reason:reason}));
+              await admAfter(res,'Đã thu hồi thẻ '+c.studentId+'.');
+            }
+
+            /* ---------- Xác thực QR ---------- */
+            function admOpenQrVerify(){
+              admOpenModal('Xác thực QR định danh',`<div class='panel-sub'>Dán nội dung mã QR định danh (dạng SSID2|...) do ứng dụng sinh viên hiển thị. Mã có hiệu lực 120 giây.</div>
+              <textarea id='admQrPayload' class='adm-qr' style='margin-top:10px;'></textarea>
+              <div class='adm-act-row'><button class='btn-primary' onclick='admDoVerifyQr(this)'>Xác thực</button></div><div id='admQrResult'></div>`);
+            }
+            async function admDoVerifyQr(btn){
+              const payload=admVal('admQrPayload');const out=document.getElementById('admQrResult');
+              if(!payload){out.innerHTML=admNote('Vui lòng dán nội dung mã QR.','bad');return;}
+              const res=await admBusy(btn,()=>admPost('/api/identity/verify-qr',{qrPayload:payload}));
+              const d=res.data||{};
+              const who=d.studentId?`<div class='adm-kv' style='margin-top:12px;'><div><div class='lbl'>Mã sinh viên</div><div class='adm-v'>${escHtml(d.studentId)}</div></div><div><div class='lbl'>Họ tên</div><div class='adm-v'>${escHtml(d.fullName||'--')}</div></div><div><div class='lbl'>Lớp / Khoa</div><div class='adm-v'>${escHtml((d.className||'--')+' · '+(d.department||'--'))}</div></div></div>`:'';
+              out.innerHTML=admNote(d.valid?(d.message||'Mã QR hợp lệ, đúng chủ thẻ.'):admMsg(res,'Mã QR không hợp lệ.'),d.valid?'ok':'bad')+who;
+            }
+
+            /* ---------- Phát hành thẻ ---------- */
+            function admInitials(name){const w=String(name||'').trim().split(' ').filter(Boolean);if(!w.length)return '?';return ((w.length>1?w[0][0]:'')+w[w.length-1][0]).toUpperCase();}
+            function admPlaceholderCanvas(name){
+              const cv=document.createElement('canvas');cv.width=160;cv.height=160;const g=cv.getContext('2d');
+              g.fillStyle='#1d4ed8';g.fillRect(0,0,160,160);g.fillStyle='#fff';g.font='600 60px system-ui,sans-serif';g.textAlign='center';g.textBaseline='middle';g.fillText(admInitials(name),80,84);
+              return cv;
+            }
+            function admLoadImage(file){return new Promise((ok,bad)=>{const u=URL.createObjectURL(file);const i=new Image();i.onload=()=>{URL.revokeObjectURL(u);ok(i);};i.onerror=()=>{URL.revokeObjectURL(u);bad(new Error('image'));};i.src=u;});}
+            function admB64Bytes(b64){const pad=b64.endsWith('==')?2:(b64.endsWith('=')?1:0);return Math.floor(b64.length*3/4)-pad;}
+            async function admEncodeAvatar(src){
+              const sw=src.naturalWidth||src.width,sh=src.naturalHeight||src.height;const side=Math.min(sw,sh);
+              for(const size of [192,160,128,96,72,56]){
+                const cv=document.createElement('canvas');cv.width=size;cv.height=size;const g=cv.getContext('2d');
+                g.fillStyle='#fff';g.fillRect(0,0,size,size);g.drawImage(src,(sw-side)/2,(sh-side)/2,side,side,0,0,size,size);
+                for(const q of [0.85,0.7,0.55,0.4,0.3]){
+                  let url=cv.toDataURL('image/webp',q);if(!url.startsWith('data:image/webp'))url=cv.toDataURL('image/jpeg',q);
+                  const b64=url.split(',')[1]||'';
+                  if(b64&&admB64Bytes(b64)<=8192)return {b64:b64,dataUrl:url};
+                }
+              }
+              throw new Error('Ảnh quá lớn');
+            }
+            async function admIssuePlaceholder(){
+              if(admIssueHasPhoto)return;
+              const r=await admEncodeAvatar(admPlaceholderCanvas(admVal('admIssueName')));
+              admIssueAvatarB64=r.b64;const img=document.getElementById('admIssueAvatar');if(img)img.src=r.dataUrl;
+            }
+            async function admPickIssueAvatar(input){
+              const f=input.files&&input.files[0];const hint=document.getElementById('admIssueAvatarHint');
+              if(!f){admIssueHasPhoto=false;admIssuePlaceholder();return;}
+              try{const r=await admEncodeAvatar(await admLoadImage(f));admIssueHasPhoto=true;admIssueAvatarB64=r.b64;document.getElementById('admIssueAvatar').src=r.dataUrl;hint.textContent='Ảnh đã nén: '+admB64Bytes(r.b64).toLocaleString('vi-VN')+' byte.';}
+              catch(e){admIssueHasPhoto=false;input.value='';hint.textContent='Không đọc được ảnh, đang dùng ảnh chữ cái tên.';admIssuePlaceholder();}
+            }
+            function admResetIssue(){
+              ['admIssueSid','admIssueName','admIssueDob','admIssueClass'].forEach(id=>{document.getElementById(id).value='';});
+              document.getElementById('admIssueBalance').value='0';document.getElementById('admIssueFile').value='';
+              document.getElementById('admIssueResult').innerHTML='';admIssueHasPhoto=false;admIssuePlaceholder();
+            }
+            function admInitIssueForm(){const sel=document.getElementById('admIssueDept');if(sel&&!sel.options.length)sel.innerHTML=admDeptOptions('');if(!admIssueAvatarB64)admIssuePlaceholder();}
+            async function admDoIssue(btn){
+              const out=document.getElementById('admIssueResult');const bad=t=>{out.innerHTML=admNote(t,'bad');};
+              const sid=admVal('admIssueSid');const name=admVal('admIssueName');const dob=admVal('admIssueDob');const cls=admVal('admIssueClass');const bal=Number(admVal('admIssueBalance')||'0');
+              if(!/^[A-Za-z0-9_-]{4,20}$/.test(sid))return bad('Mã sinh viên dài 4-20 ký tự (chữ, số, _ hoặc -).');
+              if(name.length<2)return bad('Vui lòng nhập họ tên.');
+              if(!admValidDob(dob))return bad('Ngày sinh phải có dạng dd/MM/yyyy.');
+              if(!cls)return bad('Vui lòng nhập lớp.');
+              if(!(Number.isInteger(bal)&&bal>=0&&bal<=ADM_MAX_BALANCE&&bal%1000===0))return bad('Số dư ban đầu từ 0 đến 50.000.000 đ và là bội số của 1.000.');
+              if(!admIssueAvatarB64)await admIssuePlaceholder();
+              out.innerHTML=admNote('Đang ghi thẻ, vui lòng giữ thẻ trên đầu đọc...','info');
+              const res=await admBusy(btn,()=>admPost('/api/admin/cards/issue',{studentId:sid,fullName:name,dob:dob,className:cls,department:admVal('admIssueDept'),initialBalance:bal,avatarBase64:admIssueAvatarB64}));
+              if(!admSucceeded(res))return bad(admMsg(res,'Phát hành thẻ thất bại.'));
+              out.innerHTML=admNote(admMsg(res,'Đã phát hành thẻ '+sid+'. PIN mặc định 123456, sinh viên phải đổi PIN ở lần đăng nhập đầu.'),'ok');
+              admToast('Đã phát hành thẻ '+sid+'.',true);admLoadCards();
+            }
+
+            /* ---------- Nhật ký ---------- */
+            async function admLoadAudit(){
+              const body=document.getElementById('admAuditBody');if(!body)return;
+              const sid=admVal('admAuditSid');const limit=admVal('admAuditLimit')||'50';
+              const res=await admJson('/api/audit-logs?limit='+encodeURIComponent(limit)+(sid?'&studentId='+encodeURIComponent(sid):''));
+              if(!res.ok){body.innerHTML=`<tr><td colspan='5' class='adm-empty'>${escHtml(admMsg(res))}</td></tr>`;return;}
+              const logs=admList(res.data,'logs');
+              if(!logs.length){body.innerHTML=`<tr><td colspan='5' class='adm-empty'>Chưa có hoạt động nào.</td></tr>`;return;}
+              body.innerHTML=logs.map(l=>`<tr><td class='nw'>${admTime(l.timestampSeconds)}</td><td>${escHtml(l.actor)}<div class='cell-sub'>${escHtml(admActorRole(l.actorRole))}</div></td><td class='nw'>${l.studentId?`<span class='code-pill'>${escHtml(l.studentId)}</span>`:'--'}</td><td>${escHtml(admActionLabel(l.actionType))}</td><td>${escHtml(l.description)}</td></tr>`).join('');
+            }
+
+            /* ---------- Tài khoản cán bộ ---------- */
+            async function admLoadStaff(){
+              const body=document.getElementById('admStaffBody');if(!body)return;
+              const res=await admJson('/api/admin/accounts');
+              if(!res.ok){body.innerHTML=`<tr><td colspan='4' class='adm-empty'>${escHtml(admMsg(res))}</td></tr>`;return;}
+              const list=admList(res.data,'accounts');
+              body.innerHTML=list.length?list.map(a=>`<tr><td class='nw'><span class='code-pill'>${escHtml(a.username)}</span></td><td>${escHtml(a.fullName)}</td><td>${escHtml(roleLabel(a.role))}</td><td class='nw'>${escHtml(a.lastLogin||'--')}</td></tr>`).join(''):`<tr><td colspan='4' class='adm-empty'>Chưa có tài khoản.</td></tr>`;
+            }
+            async function admCreateStaff(btn){
+              const out=document.getElementById('admStaffResult');
+              const res=await admBusy(btn,()=>admPost('/api/admin/accounts',{username:admVal('admStaffUser'),password:document.getElementById('admStaffPass').value,fullName:admVal('admStaffName'),role:admVal('admStaffRole')}));
+              if(!admSucceeded(res)){out.innerHTML=admNote(admMsg(res,'Không tạo được tài khoản.'),'bad');return;}
+              out.innerHTML=admNote(admMsg(res,'Đã tạo tài khoản.'),'ok');
+              ['admStaffUser','admStaffName','admStaffPass'].forEach(id=>{document.getElementById(id).value='';});
+              admLoadStaff();
+            }
+
+            /* ---------- Đổi mật khẩu của chính mình ---------- */
+            function admOpenChangePassword(){
+              admOpenModal('Đổi mật khẩu',`<div class='adm-grid'><label class='field full'>Mật khẩu hiện tại<input id='admPwOld' class='ctl' type='password' autocomplete='current-password'/></label>
+              <label class='field'>Mật khẩu mới (tối thiểu 6 ký tự)<input id='admPwNew' class='ctl' type='password' autocomplete='new-password'/></label>
+              <label class='field'>Nhập lại mật khẩu mới<input id='admPwNew2' class='ctl' type='password' autocomplete='new-password'/></label></div>
+              <div class='adm-act-row'><button class='btn-primary' onclick='admDoChangePassword(this)'>Đổi mật khẩu</button></div><div id='admPwResult'></div>`);
+            }
+            async function admDoChangePassword(btn){
+              const out=document.getElementById('admPwResult');
+              const oldPw=document.getElementById('admPwOld').value;const pw=document.getElementById('admPwNew').value;const pw2=document.getElementById('admPwNew2').value;
+              if(pw.length<6){out.innerHTML=admNote('Mật khẩu mới phải có ít nhất 6 ký tự.','bad');return;}
+              if(pw!==pw2){out.innerHTML=admNote('Hai lần nhập mật khẩu mới không khớp.','bad');return;}
+              const res=await admBusy(btn,()=>admPost('/api/admin/change-password',{oldPassword:oldPw,newPassword:pw}));
+              out.innerHTML=admNote(admMsg(res,'Đổi mật khẩu thành công.'),admSucceeded(res)?'ok':'bad');
+            }
+            """;
     }
 
     private static boolean handleCorsAndPreflight(HttpExchange exchange) throws IOException {
