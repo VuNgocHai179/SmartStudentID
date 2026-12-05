@@ -22,6 +22,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.function.Supplier;
 
 /** Only a card answers a command: a lost one is not sent again, and an empty or missing reader is reported. */
 public class ApduClientTransportTest {
@@ -30,6 +31,7 @@ public class ApduClientTransportTest {
     private final ApduClient client = ApduClient.getInstance();
     private ServerSocket server;
     private final String[] knownBridges = ApduClient.candidateBaseUrls;
+    private final Supplier<String> realSearch = ApduClient.bridgeSearch;
     private volatile String dropRequestsContaining;
     private volatile boolean readerEmpty;
     private volatile String statusJson = "{}";
@@ -39,6 +41,7 @@ public class ApduClientTransportTest {
     @Before
     public void startBridge() throws Exception {
         ApduClient.candidateBaseUrls = new String[0]; // a real bridge may be running on this PC
+        ApduClient.bridgeSearch = () -> null;
         server = new ServerSocket(0, 50, InetAddress.getByName("127.0.0.1"));
         Thread t = new Thread(this::serve);
         t.setDaemon(true);
@@ -50,6 +53,7 @@ public class ApduClientTransportTest {
     public void stopBridge() throws Exception {
         server.close();
         ApduClient.candidateBaseUrls = knownBridges;
+        ApduClient.bridgeSearch = realSearch;
     }
 
     @Test
@@ -103,6 +107,50 @@ public class ApduClientTransportTest {
             assertEquals(CardResponse.NO_READER_MESSAGE, resp.connectionError());
             assertFalse("the command did not run", resp.isResultUnknown());
         }
+    }
+
+    @Test
+    public void bridgeAtANewAddressIsFoundByEveryKindOfRequest() throws Exception {
+        String bridge = client.getServerBaseUrl();
+        ServerSocket closed = new ServerSocket(0, 1, InetAddress.getByName("127.0.0.1"));
+        String oldAddress = "http://127.0.0.1:" + closed.getLocalPort();
+        closed.close();
+        ApduClient.bridgeSearch = () -> bridge;
+
+        client.setServerBaseUrl(oldAddress);
+        assertTrue(client.selectCampusApplet().isSuccess());
+        assertEquals(bridge, client.getServerBaseUrl());
+
+        client.setServerBaseUrl(oldAddress);
+        assertTrue(client.postJsonWithResult("/api/cards", "{}").isOk());
+        assertEquals(bridge, client.getServerBaseUrl());
+
+        client.setServerBaseUrl(oldAddress);
+        assertEquals(1, client.fetchBridgeApiVersion());
+        assertEquals(bridge, client.getServerBaseUrl());
+
+        client.setServerBaseUrl(oldAddress);
+        client.precheckAttendance("CT070301", 1, "OTP", "", "123456");
+        assertEquals(bridge, client.getServerBaseUrl());
+
+        client.setServerBaseUrl(oldAddress);
+        client.authenticateAdmin("admin", "secret");
+        assertEquals(bridge, client.getServerBaseUrl());
+    }
+
+    @Test
+    public void lostCheckInIsNotSentAgainToTheSamePcAtAnotherAddress() {
+        statusJson = "{\"applets\":[\"SmartCampusApplet\"]}";
+        String sameBridge = client.getServerBaseUrl().replace("127.0.0.1", "localhost");
+        ApduClient.bridgeSearch = () -> sameBridge;
+        dropRequestsContaining = "CT070301";
+
+        client.submitVerifiedAttendanceCheckIn("CT070301", 1, "OTP", "", "123456", 1, 1, "");
+
+        long sent = requestsContaining("CT070301");
+        dropRequestsContaining = null;
+        assertFalse(sameBridge.equals(client.getServerBaseUrl()));
+        assertEquals(1, sent);
     }
 
     @Test

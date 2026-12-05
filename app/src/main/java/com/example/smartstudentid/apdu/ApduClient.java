@@ -25,27 +25,28 @@ import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
+import java.util.function.Supplier;
 
 /**
  * Client responsible for transmitting APDU frames to the card on the PC Bridge Server's reader,
  * synchronizing relational records with the PC SQLite Database (`smartcard.db`),
- * auto-discovering the active bridge server endpoint (USB cable `127.0.0.1` vs Wi-Fi LAN `192.168.0.101`),
+ * auto-discovering the active bridge server endpoint (USB cable, emulator, or a search of the phone's Wi-Fi or hotspot),
  * and managing reusable byte buffers to prevent memory churn (OPT-05).
  */
 public class ApduClient {
 
     private static ApduClient instance;
 
-    // Supported Bridge Server endpoints:
+    // Bridge Server endpoints with a fixed address:
     // 1. USB cable with ADB reverse (127.0.0.1:8080)
-    // 2. Wi-Fi Local Area Network (192.168.0.101:8080)
-    // 3. Android Studio Emulator loopback (10.0.2.2:8080)
+    // 2. Android Studio Emulator loopback (10.0.2.2:8080)
+    // On a Wi-Fi or hotspot the PC's address varies, so bridgeSearch looks for it.
     // Not final so that tests can keep away from a real bridge on this PC.
     static String[] candidateBaseUrls = new String[]{
             "http://127.0.0.1:8080",
-            "http://192.168.0.101:8080",
             "http://10.0.2.2:8080"
     };
+    static Supplier<String> bridgeSearch = new BridgeFinder()::find;
 
     private volatile String serverBaseUrl = "http://127.0.0.1:8080";
     private volatile String adminAuthToken = "";
@@ -282,11 +283,22 @@ public class ApduClient {
             bridge = candidateBaseUrls[i];
             resp = tryTransmitApdu(bridge, cmdHex, frame, startNs);
         }
+        if (resp == null && (bridge = searchLocalNetwork()) != null) {
+            resp = tryTransmitApdu(bridge, cmdHex, frame, startNs);
+        }
         if (resp != null) {
             serverBaseUrl = bridge;
             cardSession = resp.getSw() == ApduCommands.SW_NO_CARD ? null : bridge;
         }
         return resp;
+    }
+
+    /**
+     * Looks for a bridge after the known ones failed. Returns null when the current one is running after all: it
+     * refused the request or its answer was lost, and the same PC must not get the request again at another address.
+     */
+    private String searchLocalNetwork() {
+        return BridgeFinder.isBridge(serverBaseUrl) ? null : bridgeSearch.get();
     }
 
     private static int apduReadTimeoutMs(byte[] frame) {
@@ -735,6 +747,14 @@ public class ApduClient {
                 return res;
             }
         }
+        String found = searchLocalNetwork();
+        if (found != null) {
+            res = tryPostAttendanceCheckIn(found + path, jsonBody);
+            if (res != null) {
+                this.serverBaseUrl = found;
+                return res;
+            }
+        }
         return AttendanceCheckInResult.error("OFFLINE",
                 "Không kết nối được máy chủ điểm danh. Vui lòng kết nối mạng của phòng học rồi thử lại.");
     }
@@ -748,8 +768,11 @@ public class ApduClient {
             conn.setReadTimeout(4000);
             conn.setRequestProperty("Content-Type", "application/json; charset=utf-8");
             conn.setDoOutput(true);
+            byte[] payload = jsonBody.getBytes(StandardCharsets.UTF_8);
+            // Streaming mode stops HttpURLConnection from resending the body by itself.
+            conn.setFixedLengthStreamingMode(payload.length);
             try (OutputStream os = conn.getOutputStream()) {
-                os.write(jsonBody.getBytes(StandardCharsets.UTF_8));
+                os.write(payload);
             }
 
             int responseCode = conn.getResponseCode();
@@ -846,6 +869,14 @@ public class ApduClient {
             }
         }
 
+        String found = searchLocalNetwork();
+        if (found != null) {
+            res = tryPostAdminAuth(found + "/api/auth/admin-login", jsonBody);
+            if (res != null) {
+                this.serverBaseUrl = found;
+                return res;
+            }
+        }
         return new AdminAuthResult(false, "Không kết nối được máy chủ. Vui lòng kiểm tra mạng rồi thử lại.");
     }
 
@@ -1044,6 +1075,14 @@ public class ApduClient {
                 return res;
             }
         }
+        String found = searchLocalNetwork();
+        if (found != null) {
+            res = tryHttpWithResult(method, found + path, jsonBody);
+            if (res != null) {
+                this.serverBaseUrl = found;
+                return res;
+            }
+        }
         return new HttpJsonResult(0, NO_SERVER_JSON);
     }
 
@@ -1109,6 +1148,14 @@ public class ApduClient {
             res = tryGet(candidate + path);
             if (res != null) {
                 this.serverBaseUrl = candidate;
+                return res;
+            }
+        }
+        String found = searchLocalNetwork();
+        if (found != null) {
+            res = tryGet(found + path);
+            if (res != null) {
+                this.serverBaseUrl = found;
                 return res;
             }
         }
