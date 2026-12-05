@@ -28,8 +28,6 @@ import com.example.smartstudentid.security.CardPin;
 import com.example.smartstudentid.security.EncryptedCacheManager;
 import com.example.smartstudentid.security.PinSessionManager;
 import com.example.smartstudentid.security.RsaCardVerifier;
-import com.example.smartstudentid.ui.admin.AdminDashboardActivity;
-import com.example.smartstudentid.ui.admin.AdminLoginActivity;
 import com.example.smartstudentid.ui.student.StudentMainActivity;
 
 import java.nio.charset.StandardCharsets;
@@ -148,7 +146,6 @@ public class LoginPinActivity extends BaseSecureActivity {
         tvLoginFeedback = findViewById(R.id.tvLoginFeedback);
         btnPrimaryLogin = findViewById(R.id.btnPrimaryLogin);
         btnLogoutSavedCard = findViewById(R.id.btnLogoutSavedCard);
-        Button btnOpenAdminDashboard = findViewById(R.id.btnOpenAdminDashboard);
 
         btnPrimaryLogin.setOnClickListener(v -> showPinEntryPopup());
         // A card already on the reader when the app opens gives no tap event.
@@ -165,9 +162,6 @@ public class LoginPinActivity extends BaseSecureActivity {
             refreshSessionUiState();
             hideMainFeedback();
         });
-
-        btnOpenAdminDashboard.setOnClickListener(v ->
-                startActivity(new Intent(this, AdminLoginActivity.class)));
     }
 
     private StudentCardRecord getActiveInsertedCardRecord() {

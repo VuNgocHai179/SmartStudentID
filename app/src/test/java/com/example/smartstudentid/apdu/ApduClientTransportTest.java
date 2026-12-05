@@ -131,12 +131,7 @@ public class ApduClientTransportTest {
 
         client.setServerBaseUrl(oldAddress);
         client.precheckAttendance("CT070301", 1, "OTP", "", "123456");
-        assertEquals(bridge, client.getServerBaseUrl());
-
-        client.setServerBaseUrl(oldAddress);
-        client.authenticateAdmin("admin", "secret");
-        assertEquals(bridge, client.getServerBaseUrl());
-    }
+        assertEquals(bridge, client.getServerBaseUrl());    }
 
     @Test
     public void lostCheckInIsNotSentAgainToTheSamePcAtAnotherAddress() {

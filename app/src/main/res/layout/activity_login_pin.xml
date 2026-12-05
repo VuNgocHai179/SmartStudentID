@@ -243,18 +243,5 @@
             </LinearLayout>
         </com.google.android.material.card.MaterialCardView>
 
-        <!-- Subtle secondary action for Admin portal -->
-        <com.google.android.material.button.MaterialButton
-            android:id="@+id/btnOpenAdminDashboard"
-            style="@style/Widget.SmartID.Button.Soft"
-            android:layout_width="wrap_content"
-            android:layout_height="42dp"
-            android:layout_marginTop="22dp"
-            android:paddingStart="20dp"
-            android:paddingEnd="20dp"
-            android:text="Chế độ Quản trị"
-            android:textSize="13sp"
-            app:icon="@drawable/ic_person" />
-
     </LinearLayout>
 </ScrollView>

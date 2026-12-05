@@ -49,7 +49,6 @@ public class ApduClient {
     static Supplier<String> bridgeSearch = new BridgeFinder()::find;
 
     private volatile String serverBaseUrl = "http://127.0.0.1:8080";
-    private volatile String adminAuthToken = "";
     private volatile String activeSelectedAidHex = "";
     // The bridge whose card answered the last SELECT, or null when there is no card session.
     // Every other command goes only there, because PIN state and balance belong to that one card.
@@ -80,18 +79,6 @@ public class ApduClient {
 
     public String getServerBaseUrl() {
         return serverBaseUrl;
-    }
-
-    public void setAdminAuthToken(String token) {
-        this.adminAuthToken = token != null ? token.trim() : "";
-    }
-
-    public String getAdminAuthToken() {
-        return adminAuthToken;
-    }
-
-    public void clearAdminAuthToken() {
-        this.adminAuthToken = "";
     }
 
     /**
@@ -420,24 +407,6 @@ public class ApduClient {
         return postJsonWithResult("/api/activate-card", json);
     }
 
-    public HttpJsonResult activateVirtualCardForNewIssue(String studentId, String pipeDelimitedInfo, String pin) {
-        activeSelectedAidHex = "";
-        transientWalletPin = null;
-        autoWalletPinSyncBlocked = false;
-        String json = String.format("{\"studentId\":\"%s\",\"studentInfo\":\"%s\",\"pin\":\"%s\",\"prepareNewCard\":true}",
-                escapeJsonString(studentId), escapeJsonString(pipeDelimitedInfo), escapeJsonString(pin));
-        return postJsonWithResult("/api/activate-card", json);
-    }
-
-    public HttpJsonResult activateBlankCardForReissue(String studentId, String pipeDelimitedInfo, String pin) {
-        activeSelectedAidHex = "";
-        transientWalletPin = null;
-        autoWalletPinSyncBlocked = false;
-        String json = String.format("{\"studentId\":\"%s\",\"studentInfo\":\"%s\",\"pin\":\"%s\",\"freshBlankCard\":true}",
-                escapeJsonString(studentId), escapeJsonString(pipeDelimitedInfo), escapeJsonString(pin));
-        return postJsonWithResult("/api/activate-card", json);
-    }
-
     // =========================================================================
     // RELATIONAL SQLITE SERVER SYNC API (`smartcard.db` on BridgeServer)
     // =========================================================================
@@ -445,59 +414,6 @@ public class ApduClient {
     public void syncCardToServerDb(StudentCardRecord card) {
         if (card == null) return;
         postJsonSilently("/api/cards", gson.toJson(card));
-    }
-
-    public HttpJsonResult syncCardToServerDbWithResult(StudentCardRecord card) {
-        return syncCardToServerDbWithResult(card, false);
-    }
-
-    public HttpJsonResult syncCardToServerDbWithResult(StudentCardRecord card, boolean createOnly) {
-        return syncCardToServerDbWithResult(card, createOnly, card != null ? card.getWalletBalance() : 0);
-    }
-
-    public HttpJsonResult syncCardToServerDbWithResult(StudentCardRecord card, boolean createOnly, int initialBalance) {
-        if (card == null) return new HttpJsonResult(400, "{\"message\":\"Dữ liệu thẻ không hợp lệ\"}");
-        JsonObject payload = gson.toJsonTree(card).getAsJsonObject();
-        if (createOnly) {
-            payload.addProperty("createOnly", true);
-            payload.addProperty("initialBalance", Math.max(0, initialBalance));
-        }
-        return postJsonWithResult("/api/cards", payload.toString());
-    }
-
-    /** @param walletPin the student's wallet PIN, needed only when their card is on the server's reader */
-    public HttpJsonResult topUpCardOnServer(String studentId, int amount, String note, String walletPin) {
-        JsonObject obj = new JsonObject();
-        obj.addProperty("studentId", studentId != null ? studentId : "");
-        obj.addProperty("amount", amount);
-        obj.addProperty("note", note != null ? note : "");
-        obj.addProperty("walletPin", walletPin != null ? walletPin : "");
-        return postJsonWithResult("/api/cards/topup", obj.toString());
-    }
-
-    public HttpJsonResult revokeCardOnServer(String studentId, String reason) {
-        JsonObject obj = new JsonObject();
-        obj.addProperty("studentId", studentId != null ? studentId : "");
-        obj.addProperty("reason", reason != null ? reason : "");
-        return postJsonWithResult("/api/cards/revoke", obj.toString());
-    }
-
-    public HttpJsonResult reissueCardOnServer(String studentId, String campusModHex, String campusExpHex,
-                                              String walletModHex, String walletExpHex) {
-        JsonObject obj = new JsonObject();
-        obj.addProperty("studentId", studentId != null ? studentId : "");
-        obj.addProperty("publicKeyModulusHex", campusModHex != null ? campusModHex : "");
-        obj.addProperty("publicKeyExponentHex", campusExpHex != null ? campusExpHex : "");
-        obj.addProperty("walletPublicKeyModulusHex", walletModHex != null ? walletModHex : "");
-        obj.addProperty("walletPublicKeyExponentHex", walletExpHex != null ? walletExpHex : "");
-        return postJsonWithResult("/api/cards/reissue", obj.toString());
-    }
-
-    public HttpJsonResult syncPukLockStateOnServer(String studentId, boolean locked) {
-        JsonObject obj = new JsonObject();
-        obj.addProperty("studentId", studentId != null ? studentId : "");
-        obj.addProperty("locked", locked);
-        return postJsonWithResult("/api/cards/lock-state", obj.toString());
     }
 
     public List<StudentCardRecord> fetchCardsFromServerDb() {
@@ -514,42 +430,6 @@ public class ApduClient {
     public void syncUnblockCardOnServerDb(String studentId) {
         String json = String.format("{\"studentId\":\"%s\"}", escapeJsonString(studentId));
         postJsonSilently("/api/cards/unblock", json);
-    }
-
-    /**
-     * Sends the admin PUK to lock (P1=01) or unblock/reset (P1=00) the active card (INS 0x12).
-     */
-    public CardResponse sendPukAdminAction(String puk, boolean lock) {
-        return sendApdu(ApduCommands.CLA_SMART_STUDENT,
-                ApduCommands.INS_UNBLOCK_CARD_PUK,
-                lock ? ApduCommands.P1_PUK_LOCK : ApduCommands.P1_PUK_UNBLOCK,
-                (byte) 0x00,
-                puk != null ? puk.getBytes(StandardCharsets.UTF_8) : new byte[0]);
-    }
-
-    /**
-     * Opens a transient PUK-authorized admin session (INS 0x12 P1=0x02) on SmartCampusApplet
-     * without knowing or resetting the student's PIN.
-     */
-    public CardResponse openPukAdminSession(String puk) {
-        return sendApdu(ApduCommands.CLA_SMART_STUDENT,
-                ApduCommands.INS_UNBLOCK_CARD_PUK,
-                ApduCommands.P1_PUK_ADMIN_SESSION,
-                (byte) 0x00,
-                puk != null ? puk.getBytes(StandardCharsets.UTF_8) : new byte[0]);
-    }
-
-    /**
-     * Unlocks only BankWalletApplet using the Admin PUK without resetting SmartCampusApplet PIN.
-     */
-    public CardResponse unlockWalletOnlyWithPuk(String puk) {
-        CardResponse selWallet = selectWalletApplet();
-        if (!selWallet.isSuccess()) {
-            return selWallet;
-        }
-        CardResponse walletResp = sendPukAdminAction(puk, false);
-        selectCampusApplet();
-        return walletResp;
     }
 
     public HttpJsonResult fetchCardPinStatus(String studentId) {
@@ -834,154 +714,6 @@ public class ApduClient {
     // ADMIN AUTHENTICATION API (`admin_accounts` table in `smartcard.db`)
     // =========================================================================
 
-    public static class AdminAuthResult {
-        public boolean success;
-        public String message;
-        public String token;
-        public String username;
-        public String fullName;
-        public String role;
-        public String lastLogin;
-
-        public AdminAuthResult(boolean success, String message) {
-            this.success = success;
-            this.message = message;
-        }
-    }
-
-    /**
-     * Authenticates an administrator directly against the relational database on BridgeServer.
-     * The server compares salted SHA-256 hashes stored in `admin_accounts`.
-     */
-    public AdminAuthResult authenticateAdmin(String username, String password) {
-        String jsonBody = String.format("{\"username\":\"%s\",\"password\":\"%s\"}",
-                escapeJsonString(username), escapeJsonString(password));
-
-        AdminAuthResult res = tryPostAdminAuth(serverBaseUrl + "/api/auth/admin-login", jsonBody);
-        if (res != null) return res;
-
-        for (String candidate : candidateBaseUrls) {
-            if (candidate.equalsIgnoreCase(serverBaseUrl)) continue;
-            res = tryPostAdminAuth(candidate + "/api/auth/admin-login", jsonBody);
-            if (res != null) {
-                this.serverBaseUrl = candidate;
-                return res;
-            }
-        }
-
-        String found = searchLocalNetwork();
-        if (found != null) {
-            res = tryPostAdminAuth(found + "/api/auth/admin-login", jsonBody);
-            if (res != null) {
-                this.serverBaseUrl = found;
-                return res;
-            }
-        }
-        return new AdminAuthResult(false, "Không kết nối được máy chủ. Vui lòng kiểm tra mạng rồi thử lại.");
-    }
-
-    private AdminAuthResult tryPostAdminAuth(String fullUrl, String jsonBody) {
-        try {
-            URL url = new URL(fullUrl);
-            HttpURLConnection conn = (HttpURLConnection) url.openConnection();
-            conn.setRequestMethod("POST");
-            conn.setConnectTimeout(2500);
-            conn.setReadTimeout(4000);
-            conn.setRequestProperty("Content-Type", "application/json; charset=utf-8");
-            conn.setDoOutput(true);
-            try (OutputStream os = conn.getOutputStream()) {
-                os.write(jsonBody.getBytes(StandardCharsets.UTF_8));
-            }
-
-            int responseCode = conn.getResponseCode();
-            InputStream is = (responseCode >= 200 && responseCode < 300)
-                    ? conn.getInputStream()
-                    : conn.getErrorStream();
-
-            if (is == null) return null;
-            String respStr = new String(StreamUtils.readFully(is), StandardCharsets.UTF_8);
-
-            JsonObject root = JsonParser.parseString(respStr).getAsJsonObject();
-            String status = root.has("status") ? root.get("status").getAsString() : "";
-            String message = root.has("message") ? root.get("message").getAsString() : "";
-
-            if (responseCode == 200 && "success".equalsIgnoreCase(status)) {
-                AdminAuthResult ok = new AdminAuthResult(true, message);
-                if (root.has("token")) ok.token = root.get("token").getAsString();
-                if (root.has("admin") && root.get("admin").isJsonObject()) {
-                    JsonObject adm = root.getAsJsonObject("admin");
-                    if (adm.has("username")) ok.username = adm.get("username").getAsString();
-                    if (adm.has("fullName")) ok.fullName = adm.get("fullName").getAsString();
-                    if (adm.has("role")) ok.role = adm.get("role").getAsString();
-                    if (adm.has("lastLogin")) ok.lastLogin = adm.get("lastLogin").getAsString();
-                }
-                return ok;
-            } else {
-                return new AdminAuthResult(false, !message.isEmpty() ? message : "Tài khoản hoặc mật khẩu không đúng");
-            }
-        } catch (Exception e) {
-            return null; // Network unreachable on this candidate URL, try next candidate
-        }
-    }
-
-    public void logoutAdmin() {
-        String token = this.adminAuthToken;
-        if (token != null && !token.isEmpty()) {
-            postJsonWithResult("/api/auth/admin-logout", "{}");
-        }
-        this.adminAuthToken = "";
-    }
-
-    public HttpJsonResult fetchAdminAccounts() {
-        return getJsonWithResult("/api/admin/accounts");
-    }
-
-    public HttpJsonResult createAdminAccount(String username, String password, String fullName, String role) {
-        JsonObject obj = new JsonObject();
-        obj.addProperty("username", username != null ? username : "");
-        obj.addProperty("password", password != null ? password : "");
-        obj.addProperty("fullName", fullName != null ? fullName : "");
-        obj.addProperty("role", role != null ? role : "");
-        return postJsonWithResult("/api/admin/accounts", obj.toString());
-    }
-
-    public HttpJsonResult changeAdminPassword(String oldPassword, String newPassword) {
-        JsonObject obj = new JsonObject();
-        obj.addProperty("oldPassword", oldPassword != null ? oldPassword : "");
-        obj.addProperty("newPassword", newPassword != null ? newPassword : "");
-        return postJsonWithResult("/api/admin/change-password", obj.toString());
-    }
-
-    public HttpJsonResult fetchAuditLogs(String studentId, int limit) {
-        StringBuilder path = new StringBuilder("/api/audit-logs?limit=").append(limit > 0 ? limit : 50);
-        if (studentId != null && !studentId.trim().isEmpty()) {
-            try {
-                path.append("&studentId=").append(URLEncoder.encode(studentId.trim(), "UTF-8"));
-            } catch (Exception ignored) {
-            }
-        }
-        return getJsonWithResult(path.toString());
-    }
-
-    public HttpJsonResult fetchCardsWithResult() {
-        return getJsonWithResult("/api/cards");
-    }
-
-    public HttpJsonResult fetchCardDetail(String studentId) {
-        String encoded = "";
-        try {
-            encoded = studentId != null ? URLEncoder.encode(studentId.trim(), "UTF-8") : "";
-        } catch (Exception ignored) {
-        }
-        return getJsonWithResult("/api/cards/detail?studentId=" + encoded);
-    }
-
-    public HttpJsonResult verifyIdentityQrOnServer(String qrPayload) {
-        JsonObject obj = new JsonObject();
-        obj.addProperty("qrPayload", qrPayload != null ? qrPayload : "");
-        return postJsonWithResult("/api/identity/verify-qr", obj.toString());
-    }
-
     public String fetchActiveReaderStudentId() {
         String resp = getJsonSilently("/api/status");
         if (resp != null && !resp.isEmpty()) {
@@ -994,16 +726,6 @@ public class ApduClient {
             }
         }
         return "";
-    }
-
-    public List<StudentCardRecord> parseCardsList(String jsonBody) {
-        if (jsonBody == null || jsonBody.trim().isEmpty()) return null;
-        try {
-            Type type = new TypeToken<ArrayList<StudentCardRecord>>() {}.getType();
-            return gson.fromJson(jsonBody, type);
-        } catch (Exception e) {
-            return null;
-        }
     }
 
     public static class HttpJsonResult {
@@ -1098,10 +820,6 @@ public class ApduClient {
             conn.setRequestMethod(method);
             conn.setConnectTimeout(2200);
             conn.setReadTimeout("GET".equals(method) ? 4000 : 15000);
-            String token = this.adminAuthToken;
-            if (token != null && !token.isEmpty()) {
-                conn.setRequestProperty("Authorization", "Bearer " + token);
-            }
             if (jsonBody != null && ("POST".equals(method) || "PUT".equals(method))) {
                 conn.setRequestProperty("Content-Type", "application/json; charset=utf-8");
                 conn.setDoOutput(true);
@@ -1169,10 +887,6 @@ public class ApduClient {
             conn.setRequestMethod("GET");
             conn.setConnectTimeout(2000);
             conn.setReadTimeout(3500);
-            String token = this.adminAuthToken;
-            if (token != null && !token.isEmpty()) {
-                conn.setRequestProperty("Authorization", "Bearer " + token);
-            }
             if (conn.getResponseCode() == 200) {
                 try (InputStream is = conn.getInputStream()) {
                     return new String(StreamUtils.readFully(is), StandardCharsets.UTF_8);

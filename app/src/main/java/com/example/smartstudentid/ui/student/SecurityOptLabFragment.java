@@ -328,7 +328,7 @@ public class SecurityOptLabFragment extends Fragment {
             if (selectedFundingSource != null && (selectedFundingSource.contains("Quầy")
                     || selectedFundingSource.contains("Tài vụ"))) {
                 Toast.makeText(requireContext(),
-                        "Nạp tiền mặt tại quầy chỉ được thực hiện bởi Quản trị viên trên cổng Admin.",
+                        "Nạp tiền mặt tại quầy chỉ được thực hiện bởi Quản trị viên trên trang quản trị web của máy chủ (cổng 8080).",
                         Toast.LENGTH_LONG).show();
                 return;
             }
