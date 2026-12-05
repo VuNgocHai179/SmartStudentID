@@ -976,6 +976,10 @@ public class BridgeRegressionTest {
             mHtml.setAccessible(true);
             String html = (String) mHtml.invoke(null);
             assertTrue("has tab-eeprom", html.contains("id='tab-eeprom'") && html.contains("id='tab-btn-eeprom'") && html.contains("/api/chip/dump"));
+            assertHas(html, "class='enc-flow'", "Mã hóa AES-128 CBC", "function cipherByFieldHtml(c)");
+            for (String gone : new String[]{"memoryMapHtml", "storedProfileHtml", "eepromVirtualHost", "Bản đồ bộ nhớ"}) {
+                assertTrue("chip tab still has the old split view " + gone, !html.contains(gone));
+            }
         });
 
         check("chip memory view gets the exact profile bytes the card encrypted, only with the PIN", () -> {
