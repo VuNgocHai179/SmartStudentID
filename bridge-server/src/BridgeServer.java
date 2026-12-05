@@ -1793,31 +1793,6 @@ public class BridgeServer {
             sendJson(exchange, 200, resp);
         });
 
-        // 11. Endpoint: List or Create Staff/Admin accounts in SQLite DB (admin only)
-        server.createContext("/api/admin/accounts", exchange -> {
-            if (handleCorsAndPreflight(exchange)) return;
-            if (!"/api/admin/accounts".equals(exchange.getRequestURI().getPath())) {
-                sendJson(exchange, 404, "{\"error\":\"Endpoint not found\"}");
-                return;
-            }
-            AdminSession staff = requireAdmin(exchange);
-            if (staff == null) return;
-            if ("GET".equalsIgnoreCase(exchange.getRequestMethod())) {
-                sendJson(exchange, 200, DatabaseManager.getAllAdminAccountsJson());
-            } else if ("POST".equalsIgnoreCase(exchange.getRequestMethod())) {
-                String body = readBody(exchange);
-                String username = extractJsonString(body, "username");
-                String password = extractJsonString(body, "password");
-                String fullName = extractJsonString(body, "fullName");
-                String resultJson = DatabaseManager.createAdminAccount(
-                        username, password, fullName, staff.username, staff.role);
-                int status = resultJson.contains("\"created\":true") ? 200 : 400;
-                sendJson(exchange, status, resultJson);
-            } else {
-                sendJson(exchange, 405, "{\"error\":\"Method Not Allowed\"}");
-            }
-        });
-
         // 11b. Endpoint: Change authenticated staff member's own password
         server.createContext("/api/admin/change-password", exchange -> {
             if (handleCorsAndPreflight(exchange)) return;

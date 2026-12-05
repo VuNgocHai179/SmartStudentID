@@ -2153,56 +2153,6 @@ public class DatabaseManager {
         return sb.toString();
     }
 
-    public static synchronized String createAdminAccount(String username, String password,
-                                                         String fullName,
-                                                         String actorUsername, String actorRole) {
-        String u = username != null ? username.trim().toLowerCase(java.util.Locale.ROOT) : "";
-        String p = password != null ? password : "";
-        String name = fullName != null ? fullName.trim() : "";
-        String r = ADMIN_ROLE;
-
-        if (!u.matches("^[a-z0-9_.-]{3,32}$")) {
-            return "{\"created\":false,\"message\":\"Tên đăng nhập phải dài 3-32 ký tự (chữ thường, số, ., _, -).\"}";
-        }
-        if (p.length() < 6) {
-            return "{\"created\":false,\"message\":\"Mật khẩu phải có ít nhất 6 ký tự.\"}";
-        }
-        if (name.length() < 2) {
-            return "{\"created\":false,\"message\":\"Vui lòng nhập họ tên đầy đủ.\"}";
-        }
-
-        try (Connection conn = getConnection()) {
-            try (PreparedStatement chk = conn.prepareStatement("SELECT 1 FROM admin_accounts WHERE username = ?")) {
-                chk.setString(1, u);
-                try (ResultSet rs = chk.executeQuery()) {
-                    if (rs.next()) {
-                        return "{\"created\":false,\"message\":\"Tên đăng nhập đã tồn tại.\"}";
-                    }
-                }
-            }
-
-            conn.setAutoCommit(false);
-            String salt = generateSalt();
-            String hash = hashPassword(p, salt);
-            try (PreparedStatement ins = conn.prepareStatement(
-                    "INSERT INTO admin_accounts (username, password_hash, salt, full_name, role) VALUES (?, ?, ?, ?, ?)")) {
-                ins.setString(1, u);
-                ins.setString(2, hash);
-                ins.setString(3, salt);
-                ins.setString(4, name);
-                ins.setString(5, r);
-                ins.executeUpdate();
-            }
-            insertAdminAuditLogInternal(conn, actorUsername, actorRole, "CREATE_ADMIN_ACCOUNT", "",
-                    "Tạo tài khoản nhân sự: " + u + " (" + r + ")");
-            conn.commit();
-            return "{\"created\":true,\"username\":\"" + esc(u) + "\",\"role\":\"" + esc(r) + "\"}";
-        } catch (Exception e) {
-            System.err.println("[SQLite DB] Error creating admin account: " + e.getMessage());
-            return "{\"created\":false,\"message\":\"Không tạo được tài khoản. Vui lòng thử lại.\"}";
-        }
-    }
-
     public static synchronized String changeAdminPassword(String username, String oldPassword, String newPassword) {
         String u = username != null ? username.trim() : "";
         if (u.isEmpty() || oldPassword == null || newPassword == null || newPassword.length() < 6) {

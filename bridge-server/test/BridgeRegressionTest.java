@@ -704,11 +704,35 @@ public class BridgeRegressionTest {
             String accounts = DatabaseManager.getAllAdminAccountsJson();
             assertTrue("only admins listed", !accounts.matches("(?s).*\"role\":\"(?!ADMIN\").*"));
         });
-        check("a new staff account is always an admin and a non-admin row cannot log in", () -> {
-            assertHas(DatabaseManager.createAdminAccount("new_adm", "secret1", "Người Mới", "admin", "ADMIN"),
-                    "\"created\":true", "\"role\":\"ADMIN\"");
-            assertEquals("ADMIN", staffRole("new_adm"));
-            assertTrue("new admin logs in", DatabaseManager.authenticateAdmin("new_adm", "secret1") != null);
+        check("staff accounts can no longer be created from the web console or the API", () -> {
+            for (Method m : DatabaseManager.class.getDeclaredMethods()) {
+                assertTrue("DatabaseManager still creates staff accounts", !m.getName().equals("createAdminAccount"));
+            }
+            // The route string lives in BridgeServer's constant pool when the endpoint is registered.
+            try (java.io.InputStream in = BridgeServer.class.getResourceAsStream("BridgeServer.class")) {
+                String pool = new String(in.readAllBytes(), java.nio.charset.StandardCharsets.ISO_8859_1);
+                assertTrue("bridge still serves /api/admin/accounts", !pool.contains("/api/admin/accounts"));
+                assertTrue("sanity: other routes are still visible", pool.contains("/api/admin/change-password"));
+            }
+        });
+        check("an admin row logs in and a non-admin row cannot", () -> {
+            try (java.sql.Connection c = DatabaseManager.getConnection();
+                 java.sql.Statement st = c.createStatement()) {
+                st.executeUpdate("DELETE FROM admin_accounts WHERE username = 'new_adm'");
+            }
+            java.lang.reflect.Method salt = DatabaseManager.class.getDeclaredMethod("generateSalt");
+            java.lang.reflect.Method hash = DatabaseManager.class.getDeclaredMethod("hashPassword", String.class, String.class);
+            salt.setAccessible(true);
+            hash.setAccessible(true);
+            String s = (String) salt.invoke(null);
+            try (java.sql.Connection c = DatabaseManager.getConnection();
+                 java.sql.PreparedStatement ps = c.prepareStatement(
+                         "INSERT INTO admin_accounts (username, password_hash, salt, full_name, role) VALUES ('new_adm', ?, ?, 'Người Mới', 'ADMIN')")) {
+                ps.setString(1, (String) hash.invoke(null, "secret1", s));
+                ps.setString(2, s);
+                ps.executeUpdate();
+            }
+            assertTrue("admin logs in", DatabaseManager.authenticateAdmin("new_adm", "secret1") != null);
             try (java.sql.Connection c = DatabaseManager.getConnection();
                  java.sql.Statement st = c.createStatement()) {
                 st.executeUpdate("UPDATE admin_accounts SET role = 'LECTURER' WHERE username = 'new_adm'");
