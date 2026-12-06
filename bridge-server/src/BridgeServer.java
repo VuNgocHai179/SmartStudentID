@@ -81,14 +81,17 @@ public class BridgeServer {
 
     private static final long ADMIN_SESSION_TTL_MS = 8L * 3600L * 1000L;
     private static final ConcurrentHashMap<String, AdminSession> activeAdminSessions = new ConcurrentHashMap<>();
+    /** Bearer token of a student whose card passed the RSA challenge of /api/auth/verify-challenge -> student id and expiry. */
+    private static final long STUDENT_SESSION_TTL_MS = 2L * 3600L * 1000L;
+    private static final ConcurrentHashMap<String, Map.Entry<String, Long>> studentSessions = new ConcurrentHashMap<>();
     private static final ConcurrentHashMap<String, Long> consumedIdentityQrNonces = new ConcurrentHashMap<>();
     private static final ConcurrentHashMap<String, Long> consumedPinChangeProofs = new ConcurrentHashMap<>();
     private static final ConcurrentHashMap<String, AuthChallenge> pendingAuthChallenges = new ConcurrentHashMap<>();
     private static final SecureRandom SECURE_RANDOM = new SecureRandom();
     private static final int CARD_PIN_LENGTH = 6;
     private static final String CARD_PIN_PATTERN = "[0-9]{" + CARD_PIN_LENGTH + "}";
-    /** Largest profile INS 0x20 stores: 256 bytes of ciphertext less one AES padding block. */
-    private static final int MAX_PROFILE_BYTES = 240;
+    /** Largest profile INS 0x20 stores: a 16-byte IV and the padded profile must fit 256 bytes, so 239. */
+    private static final int MAX_PROFILE_BYTES = 239;
     private static final String SELECT_CAMPUS_HEX = "00A404000AA00000006203010C060100";
     private static final String SELECT_WALLET_HEX = "00A404000AA00000006203010C070100";
     /** PIN of both applets on a new chip. */
@@ -153,6 +156,8 @@ public class BridgeServer {
         final String fullName;
         final String role;
         volatile long expiresAtMs;
+        /** Opened with the default password: only change-password, /api/auth/me and logout are allowed. */
+        volatile boolean mustChangePassword;
 
         AdminSession(String token, String username, String fullName, String role, long expiresAtMs) {
             this.token = token;
@@ -180,7 +185,20 @@ public class BridgeServer {
         startJcideMonitorThread();
 
         HttpServer server = HttpServer.create(new InetSocketAddress("0.0.0.0", PORT), 0);
+        registerEndpoints(server);
+        server.setExecutor(java.util.concurrent.Executors.newFixedThreadPool(8));
+        server.start();
+        System.out.println("==================================================================");
+        System.out.println(" SMART STUDENT ID - PC BRIDGE & SQLITE DB SERVER ON PORT " + PORT);
+        System.out.println(" Web Loader & SQLite UI : http://localhost:8080");
+        System.out.println(" SQLite Database File   : bridge-server/data/smartcard.db");
+        System.out.println(" Active Card Reader     : " + readerName());
+        System.out.println("==================================================================");
+        Thread.currentThread().join();
+    }
 
+    /** Every HTTP endpoint of the bridge. Tests register them on a server of their own. */
+    static void registerEndpoints(HttpServer server) {
         // 0. Web Console at http://localhost:8080 for loading .scr files & inspecting SQLite DB
         server.createContext("/", exchange -> {
             if (!"/".equals(exchange.getRequestURI().getPath())) {
@@ -205,7 +223,7 @@ public class BridgeServer {
                     isCardOnReader(),
                     escapeJson(readerName()),
                     escapeJson(readerStudentId()),
-                    escapeJson(readerStudentInfo()),
+                    escapeJson(hasValidAdminSession(exchange) ? readerStudentInfo() : publicReaderStudentInfo(readerStudentInfo())),
                     isVirtualCardOnReader() ? virtualCard.pinTriesRemaining : -1,
                     tapEventId,
                     libraryEventId
@@ -227,7 +245,11 @@ public class BridgeServer {
             String scriptContent = extractJsonString(body, "scriptContent");
 
             if (!fileName.isEmpty() && scriptContent.isEmpty()) {
-                File f = new File(SCRIPTS_DIR, fileName);
+                File f = scriptFileIn(SCRIPTS_DIR, fileName);
+                if (f == null) {
+                    sendJson(exchange, 400, "{\"errorCode\":\"BAD_SCRIPT_PATH\",\"message\":\"Chỉ nạp được script trong thư mục scripts.\"}");
+                    return;
+                }
                 if (f.exists()) {
                     scriptContent = Files.readString(f.toPath(), StandardCharsets.UTF_8);
                 }
@@ -266,6 +288,21 @@ public class BridgeServer {
             String body = readBody(exchange);
             String cmdHex = extractJsonString(body, "apdu");
             byte[] cmdBytes = hexToBytes(cmdHex);
+            if (isIssuerOnlyApdu(cmdBytes)) {
+                sendJson(exchange, 403, "{\"errorCode\":\"ISSUER_ONLY\",\"message\":\"Lệnh này chỉ được thực hiện tại quầy quản trị.\"}");
+                return;
+            }
+            // Before login only the card challenge may be run; every other command needs the session of the
+            // student whose card is on the reader (or an admin session)
+            if (!isPreLoginApdu(cmdBytes) && !hasValidAdminSession(exchange)) {
+                String owner = readerStudentId();
+                // A blank or unregistered card has no owner to match, so only the admin console may write to it
+                if (owner.isEmpty()) {
+                    sendJson(exchange, 403, "{\"errorCode\":\"CARD_NOT_ISSUED\",\"message\":\"Thẻ trên đầu đọc chưa được phát hành cho sinh viên nào.\"}");
+                    return;
+                }
+                if (requireViewer(exchange, owner) == null) return;
+            }
 
             long startNs = System.nanoTime();
             byte[] fullResp = transmitForPhone(cmdBytes);
@@ -285,7 +322,7 @@ public class BridgeServer {
             recordApduTrace("PHONE", cmdBytes, dataBytes, sw, elapsedMs);
             String respJson = String.format(
                     "{\"command\":\"%s\",\"data\":\"%s\",\"sw\":\"%04X\",\"timeMs\":%d,\"reader\":\"%s\"}",
-                    bytesToHex(cmdBytes), bytesToHex(dataBytes), sw, elapsedMs, escapeJson(readerName())
+                    traceCommandHex(cmdBytes).replace(" ", ""), bytesToHex(dataBytes), sw, elapsedMs, escapeJson(readerName())
             );
             sendJson(exchange, 200, respJson);
         });
@@ -931,6 +968,9 @@ public class BridgeServer {
             }
             if ("GET".equalsIgnoreCase(exchange.getRequestMethod())) {
                 String studentIdFilter = getQueryParam(exchange.getRequestURI().getQuery(), "studentId");
+                String viewer = requireViewer(exchange, studentIdFilter);
+                if (viewer == null) return;
+                if (!viewer.isEmpty()) studentIdFilter = viewer;
                 sendJson(exchange, 200, DatabaseManager.getAttendanceJsonByStudent(studentIdFilter.isEmpty() ? null : studentIdFilter));
             } else if ("POST".equalsIgnoreCase(exchange.getRequestMethod())) {
                 sendJson(exchange, 400, "{\"ok\":false,\"errorCode\":\"USE_VERIFIED_CHECKIN\",\"message\":\"Vui lòng sử dụng /api/attendance/checkin gắn với phiên điểm danh đang mở.\"}");
@@ -1067,7 +1107,6 @@ public class BridgeServer {
             byte[] bytes = svg.getBytes(StandardCharsets.UTF_8);
             exchange.getResponseHeaders().set("Content-Type", "image/svg+xml; charset=utf-8");
             exchange.getResponseHeaders().set("Cache-Control", "no-store, no-cache, must-revalidate");
-            exchange.getResponseHeaders().set("Access-Control-Allow-Origin", "*");
             exchange.sendResponseHeaders(200, bytes.length);
             try (OutputStream os = exchange.getResponseBody()) {
                 os.write(bytes);
@@ -1086,8 +1125,10 @@ public class BridgeServer {
                 return;
             }
             String studentId = getQueryParam(exchange.getRequestURI().getQuery(), "studentId");
+            String viewer = requireViewer(exchange, studentId);
+            if (viewer == null) return;
             if (studentId.isEmpty()) {
-                studentId = readerStudentId();
+                studentId = viewer.isEmpty() ? readerStudentId() : viewer;
             }
             long nowSec = System.currentTimeMillis() / 1000L;
             List<DatabaseManager.AttendanceSession> active = DatabaseManager.getActiveSessionsForStudent(studentId);
@@ -1141,8 +1182,10 @@ public class BridgeServer {
             String method = extractJsonString(body, "method");
             String qrPayload = extractJsonString(body, "qrPayload");
             String otpCode = extractJsonString(body, "otpCode");
+            String viewer = requireViewer(exchange, studentId);
+            if (viewer == null) return;
             if (studentId.isEmpty()) {
-                studentId = readerStudentId();
+                studentId = viewer.isEmpty() ? readerStudentId() : viewer;
             }
 
             long nowSec = System.currentTimeMillis() / 1000L;
@@ -1213,7 +1256,7 @@ public class BridgeServer {
 
             byte[] canonicalPayload = buildCanonicalAttendancePayload(
                     v.session.id, (int) timestampSeconds, (int) v.resolvedTimeSlot);
-            boolean rsaVerified = verifyAttendanceSignatureOnServer(studentId, canonicalPayload, sigHex);
+            boolean rsaVerified = verifyAttendanceSignatureOnServer(studentId, 0x31, 0x01, canonicalPayload, sigHex);
             if (!rsaVerified) {
                 sendJson(exchange, 403, "{\"ok\":false,\"errorCode\":\"INVALID_RSA_SIGNATURE\",\"message\":\"Không xác nhận được thẻ sinh viên. Vui lòng đăng nhập lại bằng thẻ.\"}");
                 return;
@@ -1250,7 +1293,9 @@ public class BridgeServer {
         server.createContext("/api/books", exchange -> {
             if (handleCorsAndPreflight(exchange)) return;
             if ("GET".equalsIgnoreCase(exchange.getRequestMethod())) {
-                sendJson(exchange, 200, DatabaseManager.getAllBooksJson());
+                String viewer = requireViewer(exchange, "");
+                if (viewer == null) return;
+                sendJson(exchange, 200, DatabaseManager.getBooksJson(viewer.isEmpty() ? null : viewer));
             } else if ("POST".equalsIgnoreCase(exchange.getRequestMethod())) {
                 String body = readBody(exchange);
                 int bookCode = extractJsonInt(body, "bookCode", 0x0102);
@@ -1262,6 +1307,9 @@ public class BridgeServer {
                 String sigHex = extractJsonString(body, "rsaSignatureHex");
 
                 String targetSid = studentId.isEmpty() ? readerStudentId() : studentId;
+                String viewer = requireViewer(exchange, targetSid);
+                if (viewer == null) return;
+                if (targetSid.isEmpty()) targetSid = viewer;
                 String cardStatus = DatabaseManager.getCardStatus(targetSid);
                 if (cardStatus == null) {
                     sendJson(exchange, 404, "{\"saved\":false,\"errorCode\":\"CARD_NOT_FOUND\",\"message\":\"Không tìm thấy thẻ sinh viên.\"}");
@@ -1281,8 +1329,20 @@ public class BridgeServer {
                         (byte) ((ts >> 8) & 0xFF),
                         (byte) (ts & 0xFF)
                 };
-                if (!verifyAttendanceSignatureOnServer(targetSid, bookPayload, sigHex)) {
+                // A borrow receipt is signed as 31 02, a return as 32 01: a borrow signature cannot mark the book returned
+                if (!verifyAttendanceSignatureOnServer(targetSid, borrowed ? 0x31 : 0x32, borrowed ? 0x02 : 0x01,
+                        bookPayload, sigHex)) {
                     sendJson(exchange, 403, "{\"saved\":false,\"verifiedByServer\":false,\"errorCode\":\"INVALID_RSA_SIGNATURE\",\"message\":\"Không xác nhận được thẻ cho giao dịch thư viện.\"}");
+                    return;
+                }
+
+                // A receipt is accepted only while fresh and only if it is newer than the last one stored for the
+                // book, so an old return receipt cannot be sent again to clear a later loan
+                String staleReason = bookReceiptRejection(ts, System.currentTimeMillis() / 1000L,
+                        DatabaseManager.getBookLoanTimestamp(bookCode));
+                if (staleReason != null) {
+                    sendJson(exchange, 409, "{\"saved\":false,\"errorCode\":\"" + staleReason
+                            + "\",\"message\":\"Biên nhận thư viện đã cũ hoặc đã dùng rồi.\"}");
                     return;
                 }
 
@@ -1513,7 +1573,8 @@ public class BridgeServer {
 
             String sigHex = bytesToHex(sigBytes);
             // 4. Verify RSA-1024 signature on server
-            boolean rsaVerified = verifyAttendanceSignatureOnServer(activeStudentId, payload, sigHex);
+            boolean rsaVerified = verifyAttendanceSignatureOnServer(activeStudentId,
+                    isBorrow ? 0x31 : 0x32, isBorrow ? 0x02 : 0x01, payload, sigHex);
             if (!rsaVerified) {
                 sendJson(exchange, 200, buildKioskErrorJson(action, book, activeStudentId, "RSA_INVALID",
                         "Chữ ký RSA-1024 từ thẻ không hợp lệ, giao dịch bị từ chối.", apduTrace));
@@ -1566,6 +1627,9 @@ public class BridgeServer {
                 if (query != null && query.startsWith("studentId=")) {
                     studentIdFilter = query.substring("studentId=".length());
                 }
+                String viewer = requireViewer(exchange, studentIdFilter != null ? studentIdFilter : "");
+                if (viewer == null) return;
+                if (!viewer.isEmpty()) studentIdFilter = viewer;
                 sendJson(exchange, 200, DatabaseManager.getWalletTransactionsJsonByStudent(studentIdFilter));
             } else if ("POST".equalsIgnoreCase(exchange.getRequestMethod())) {
                 String body = readBody(exchange);
@@ -1739,18 +1803,31 @@ public class BridgeServer {
                     return;
                 }
 
+                String throttleKey = adminLoginThrottleKey(exchange, username);
+                long retryAfterMs = adminLoginRetryAfterMs(throttleKey, System.currentTimeMillis());
+                if (retryAfterMs > 0) {
+                    long retrySec = (retryAfterMs + 999) / 1000;
+                    exchange.getResponseHeaders().set("Retry-After", String.valueOf(retrySec));
+                    sendJson(exchange, 429, "{\"status\":\"error\",\"errorCode\":\"TOO_MANY_ATTEMPTS\",\"retryAfterSec\":" + retrySec
+                            + ",\"message\":\"Sai mật khẩu quá nhiều lần. Thử lại sau " + retrySec + " giây.\"}");
+                    return;
+                }
                 DatabaseManager.AdminUser admin = DatabaseManager.authenticateAdmin(username.trim(), password);
                 if (admin != null) {
+                    clearAdminLoginFailures(throttleKey);
                     String token = java.util.UUID.randomUUID().toString();
                     long expiresAt = System.currentTimeMillis() + ADMIN_SESSION_TTL_MS;
-                    activeAdminSessions.put(token, new AdminSession(token, admin.username, admin.fullName, admin.role, expiresAt));
+                    AdminSession session = new AdminSession(token, admin.username, admin.fullName, admin.role, expiresAt);
+                    session.mustChangePassword = admin.mustChangePassword;
+                    activeAdminSessions.put(token, session);
                     String resp = String.format(
                             "{\"status\":\"success\",\"message\":\"Đăng nhập quản trị viên thành công\","
-                                    + "\"token\":\"%s\",\"expiresAt\":%d,\"admin\":{\"id\":%d,\"username\":\"%s\",\"fullName\":\"%s\",\"role\":\"%s\",\"lastLogin\":\"%s\"}}",
-                            token, expiresAt, admin.id, escapeJson(admin.username), escapeJson(admin.fullName), escapeJson(admin.role), escapeJson(admin.lastLogin)
+                                    + "\"token\":\"%s\",\"expiresAt\":%d,\"mustChangePassword\":%b,\"admin\":{\"id\":%d,\"username\":\"%s\",\"fullName\":\"%s\",\"role\":\"%s\",\"lastLogin\":\"%s\"}}",
+                            token, expiresAt, admin.mustChangePassword, admin.id, escapeJson(admin.username), escapeJson(admin.fullName), escapeJson(admin.role), escapeJson(admin.lastLogin)
                     );
                     sendJson(exchange, 200, resp);
                 } else {
+                    recordAdminLoginFailure(throttleKey, System.currentTimeMillis());
                     sendJson(exchange, 401, "{\"status\":\"error\",\"message\":\"Tên đăng nhập hoặc mật khẩu quản trị viên không chính xác\"}");
                 }
             } catch (Exception e) {
@@ -1760,6 +1837,18 @@ public class BridgeServer {
         });
 
         // 10b. Endpoint: Admin Logout (invalidate Bearer token)
+        // Ends the student session the phone holds, so a token kept after logout stops working at once
+        server.createContext("/api/auth/student-logout", exchange -> {
+            if (handleCorsAndPreflight(exchange)) return;
+            if (!"POST".equalsIgnoreCase(exchange.getRequestMethod())) {
+                sendJson(exchange, 405, "{\"error\":\"Method Not Allowed\"}");
+                return;
+            }
+            String token = extractBearerToken(exchange);
+            if (token != null) studentSessions.remove(token);
+            sendJson(exchange, 200, "{\"loggedOut\":true}");
+        });
+
         server.createContext("/api/auth/admin-logout", exchange -> {
             if (handleCorsAndPreflight(exchange)) return;
             if (!"POST".equalsIgnoreCase(exchange.getRequestMethod())) {
@@ -1787,8 +1876,9 @@ public class BridgeServer {
             AdminSession staff = requireAdmin(exchange);
             if (staff == null) return;
             String resp = String.format(
-                    "{\"authenticated\":true,\"username\":\"%s\",\"fullName\":\"%s\",\"role\":\"%s\",\"expiresAt\":%d}",
-                    escapeJson(staff.username), escapeJson(staff.fullName), escapeJson(staff.role), staff.expiresAtMs
+                    "{\"authenticated\":true,\"username\":\"%s\",\"fullName\":\"%s\",\"role\":\"%s\",\"expiresAt\":%d,\"mustChangePassword\":%b}",
+                    escapeJson(staff.username), escapeJson(staff.fullName), escapeJson(staff.role), staff.expiresAtMs,
+                    staff.mustChangePassword
             );
             sendJson(exchange, 200, resp);
         });
@@ -1806,7 +1896,9 @@ public class BridgeServer {
             String oldPassword = extractJsonString(body, "oldPassword");
             String newPassword = extractJsonString(body, "newPassword");
             String resultJson = DatabaseManager.changeAdminPassword(staff.username, oldPassword, newPassword);
-            int status = resultJson.contains("\"changed\":true") ? 200 : 400;
+            boolean changed = resultJson.contains("\"changed\":true");
+            if (changed) staff.mustChangePassword = false;
+            int status = changed ? 200 : 400;
             sendJson(exchange, status, resultJson);
         });
 
@@ -1928,9 +2020,9 @@ public class BridgeServer {
 
             sendJson(exchange, 200, String.format(
                     "{\"verified\":true,\"authMode\":\"SERVER_ID_DB\",\"studentId\":\"%s\","
-                            + "\"publicKeyModulusHex\":\"%s\","
+                            + "\"publicKeyModulusHex\":\"%s\",\"studentToken\":\"%s\","
                             + "\"message\":\"Xác thực thẻ thành công!\"}",
-                    escapeJson(ch.studentId), escapeJson(modHex)));
+                    escapeJson(ch.studentId), escapeJson(modHex), newStudentSession(ch.studentId)));
         });
 
         // 14. Flow 3: Asymmetric RSA-1024 Public-Key Encryption (Side A encrypts with K_pub from ID DB)
@@ -2020,16 +2112,6 @@ public class BridgeServer {
                 sendJson(exchange, 500, "{\"ok\":false,\"errorCode\":\"ENCRYPT_ERROR\",\"message\":\"Lỗi mã hóa RSA-1024: " + escapeJson(e.getMessage()) + "\"}");
             }
         });
-
-        server.setExecutor(java.util.concurrent.Executors.newFixedThreadPool(8));
-        server.start();
-        System.out.println("==================================================================");
-        System.out.println(" SMART STUDENT ID - PC BRIDGE & SQLITE DB SERVER ON PORT " + PORT);
-        System.out.println(" Web Loader & SQLite UI : http://localhost:8080");
-        System.out.println(" SQLite Database File   : bridge-server/data/smartcard.db");
-        System.out.println(" Active Card Reader     : " + readerName());
-        System.out.println("==================================================================");
-        Thread.currentThread().join();
     }
 
     private static boolean isVirtualCardOnReader() {
@@ -2171,7 +2253,7 @@ public class BridgeServer {
                 sw = ((resp[resp.length - 2] & 0xFF) << 8) | (resp[resp.length - 1] & 0xFF);
                 data = Arrays.copyOf(resp, resp.length - 2);
             }
-            logs.add(String.format(">> %s  ==>  << %s (SW=%04X)", bytesToHex(cmdBytes), bytesToHex(data), sw));
+            logs.add(String.format(">> %s  ==>  << %s (SW=%04X)", traceCommandHex(cmdBytes).replace(" ", ""), bytesToHex(data), sw));
         }
         return logs;
     }
@@ -2323,9 +2405,14 @@ public class BridgeServer {
             int after = before + amount;
             long ts = System.currentTimeMillis() / 1000L;
 
+            CreditApproval approval = approveCredit(c -> cardReader.transmit(new CommandAPDU(c)).getBytes(),
+                    amount, (int) ts);
+            if (approval.data == null) {
+                return topUpError(502, "CHIP_REFUSED",
+                        "Ví trên thẻ không nhận khóa phát hành của máy chủ, số dư không đổi. " + readerSwMessage(approval.sw), sid);
+            }
             creditSent = true;
-            ResponseAPDU credit = cardReader.transmit(new CommandAPDU(0x80, 0x40, 0, 0,
-                    ByteBuffer.allocate(8).putInt(amount).putInt((int) ts).array(), 256));
+            ResponseAPDU credit = cardReader.transmit(new CommandAPDU(0x80, 0x40, 0, 0, approval.data, 256));
             if (credit.getSW() != 0x9000 && credit.getSW() != 0x6F00) {
                 return topUpError(502, "CHIP_REFUSED",
                         "Thẻ từ chối nạp tiền, số dư không đổi.", sid);
@@ -2391,10 +2478,14 @@ public class BridgeServer {
                 chip.campusKey.modulusHex, chip.campusKey.exponentHex,
                 chip.walletKey.modulusHex, chip.walletKey.exponentHex, actor, role);
         if (serial == null) return writeError(500, "Đã ghi thẻ nhưng máy chủ chưa lưu được. Hãy bấm ghi lại.");
+        // The new card has a new PUK; the virtual card takes the one in the DB
+        String puk = chip.puk != null ? chip.puk : DatabaseManager.newPuk();
+        if (!DatabaseManager.setCardPuk(sid, puk)) return writeError(500, "Đã ghi thẻ nhưng máy chủ chưa lưu được mã PUK. Hãy bấm ghi lại.");
+        pendingChipPuk = null;
         virtualCard.resetCardRuntimeStateForReissue(sid);
         tapEventId = System.currentTimeMillis();
         return Map.entry(200, "{\"written\":true,\"studentId\":\"" + escapeJson(sid)
-                + "\",\"cardSerial\":\"" + escapeJson(serial) + "\"}");
+                + "\",\"cardSerial\":\"" + escapeJson(serial) + "\",\"puk\":\"" + puk + "\"}");
     }
 
     private static Map.Entry<Integer, String> writeError(int httpStatus, String message) {
@@ -2408,24 +2499,28 @@ public class BridgeServer {
         final DatabaseManager.CardPublicKeyRecord campusKey;
         final DatabaseManager.CardPublicKeyRecord walletKey;
         final String cipherHex;
+        /** PUK written to both applets of a PC/SC chip; null for the virtual card, whose PUK is the one in the DB. */
+        final String puk;
 
         Personalised(int status, String error, DatabaseManager.CardPublicKeyRecord campusKey,
-                     DatabaseManager.CardPublicKeyRecord walletKey, String cipherHex) {
+                     DatabaseManager.CardPublicKeyRecord walletKey, String cipherHex, String puk) {
             this.status = status;
             this.error = error;
             this.campusKey = campusKey;
             this.walletKey = walletKey;
             this.cipherHex = cipherHex;
+            this.puk = puk;
         }
 
         static Personalised failed(int status, String error) {
-            return new Personalised(status, error, null, null, "");
+            return new Personalised(status, error, null, null, "", null);
         }
     }
 
     /**
      * Writes profile and photo to the blank card on the reader and gives both applets new key pairs, with the
-     * default PINs. Ends on the campus applet, so no PIN session stays open.
+     * default PINs. A PC/SC chip also gets its own random PUK in both applets, and the wallet gets the issuer key
+     * that must sign every top-up. Ends on the campus applet, so no PIN session stays open.
      */
     private static Personalised personaliseBlankCard(String info, String avatarBase64) {
         boolean physical = cardReader.isAttached();
@@ -2439,6 +2534,16 @@ public class BridgeServer {
                 return Personalised.failed(409, (sw & 0xFFF0) == 0x63C0 || sw == 0x6983
                         ? "Thẻ này đã đổi PIN nên không phải thẻ trắng. Hãy bấm Run trong JCIDE để có thẻ trắng."
                         : "Không xác thực được PIN mặc định. " + readerSwMessage(sw));
+            }
+            if (physical && pendingChipPuk == null) pendingChipPuk = DatabaseManager.newPuk();
+            String puk = physical ? pendingChipPuk : null;
+            if (puk != null) {
+                sw = writeChipPuk(puk, false);
+                if (sw != 0x9000) {
+                    return Personalised.failed(sw == 0x6985 ? 409 : 502, sw == 0x6985
+                            ? "Thẻ này đã có mã PUK nên không phải thẻ trắng. Hãy bấm Run trong JCIDE để có thẻ trắng."
+                            : "Chưa ghi được mã PUK lên thẻ. " + readerSwMessage(sw));
+                }
             }
             sw = extractSw(cardCommand(0x20, 0x00, info.getBytes(StandardCharsets.UTF_8)));
             if (sw != 0x9000) return Personalised.failed(502, "Chưa ghi được hồ sơ lên thẻ. " + readerSwMessage(sw));
@@ -2457,10 +2562,39 @@ public class BridgeServer {
             if (walletKey == null) {
                 return Personalised.failed(502, "Không tạo được khóa bảo mật cho ví. Hãy kiểm tra BankWalletApplet đã được cài trong JCIDE.");
             }
-            return new Personalised(200, null, campusKey, walletKey, cipherHex);
+            if (puk != null) {
+                sw = writeChipPuk(puk, true);
+                if (sw != 0x9000) return Personalised.failed(502, "Chưa ghi được mã PUK lên ví. " + readerSwMessage(sw));
+            }
+            try {
+                sw = installIssuerKey(BridgeServer::transmitAndTraceInspect);
+            } catch (CardException e) {
+                sw = 0x6F00;
+            }
+            if (sw != 0x9000) return Personalised.failed(502, "Chưa ghi được khóa phát hành lên ví. " + readerSwMessage(sw));
+            return new Personalised(200, null, campusKey, walletKey, cipherHex, puk);
         } finally {
             endCardSession(physical);
         }
+    }
+
+    /**
+     * PUK drawn for the PC/SC chip being written, kept until the DB has it. When the write is cut off after the
+     * chip took it, writing the same chip again finds it there instead of locking the chip out.
+     */
+    private static String pendingChipPuk;
+
+    /**
+     * Writes the PUK to the selected applet, whose PIN is verified. A chip that already holds a PUK (6985) is
+     * accepted only when that PUK is this one, which the PUK check proves: an admin session on the campus applet,
+     * an unblock to the default PIN, which a blank wallet already has, on the wallet. Returns 9000 or the status word.
+     */
+    private static int writeChipPuk(String puk, boolean wallet) {
+        byte[] data = puk.getBytes(StandardCharsets.UTF_8);
+        int sw = extractSw(cardCommand(0x16, 0x00, data));
+        if (sw != 0x6985) return sw;
+        if (extractSw(cardCommand(0x12, wallet ? 0x00 : 0x02, data)) != 0x9000) return 0x6985;
+        return wallet ? extractSw(cardCommand(0x10, 0x00, DEFAULT_PIN.getBytes(StandardCharsets.UTF_8))) : 0x9000;
     }
 
     /** Selects the campus applet again, which ends any PIN or PUK session, unless the PC/SC card was lost meanwhile. */
@@ -2521,7 +2655,7 @@ public class BridgeServer {
         if (sw == 0x6984) return "Mã PUK quản trị đã bị khóa vĩnh viễn do nhập sai 5 lần!";
         if ((sw & 0xFFF0) == 0x63C0) return "Sai mã PUK quản trị! Còn " + (sw & 0x0F) + " lần thử trước khi khóa PUK.";
         if (sw == 0x6300) return "Mã PUK quản trị không đúng.";
-        if (sw == 0x6985) return "Thẻ đã bị thu hồi, không thể thao tác bằng PUK.";
+        if (sw == 0x6985) return "Thẻ đã bị thu hồi hoặc chưa được cá nhân hóa mã PUK, không thể thao tác bằng PUK.";
         return "Thao tác PUK thất bại. " + readerSwMessage(sw);
     }
 
@@ -2568,6 +2702,11 @@ public class BridgeServer {
                     ? "Mã sinh viên " + sid + " đã tồn tại trong hệ thống."
                     : "Đã ghi thẻ nhưng máy chủ chưa lưu được hồ sơ.");
         }
+        String puk = chip.puk != null ? chip.puk : DatabaseManager.newPuk();
+        if (!DatabaseManager.setCardPuk(sid, puk)) {
+            return adminCardResult(500, "Đã ghi thẻ nhưng máy chủ chưa lưu được mã PUK.");
+        }
+        pendingChipPuk = null;
         DatabaseManager.updateWalletPublicKey(sid, chip.walletKey.modulusHex, chip.walletKey.exponentHex);
         if (avatarBase64 != null && !avatarBase64.trim().isEmpty()) {
             DatabaseManager.saveCardAvatarBase64(sid, avatarBase64.trim());
@@ -2582,7 +2721,7 @@ public class BridgeServer {
         DatabaseManager.insertAdminAuditLog(actor, role, "ISSUE_CARD", sid,
                 "Phát hành thẻ mới: " + sid + " (" + fullName + ")");
         tapEventId = System.currentTimeMillis();
-        return adminCardResult(200, "Đã phát hành thẻ cho " + fullName + " (" + sid + "). PIN mặc định: " + DEFAULT_PIN + ".");
+        return adminCardResult(200, "Đã phát hành thẻ cho " + fullName + " (" + sid + "). PIN mặc định: " + DEFAULT_PIN + ". Mã PUK của thẻ: " + puk + " (lưu lại để mở khóa thẻ).");
     }
 
     /** Edits the profile on the student's card with the admin PUK, then in the DB. An empty photo keeps the old one. */
@@ -2729,6 +2868,102 @@ public class BridgeServer {
         return writeOntoBlankCard(canonical, info, actor, role);
     }
 
+    // ===== Issuer key: the wallet adds money only for a top-up the issuer signed =====
+
+    private static final File ISSUER_KEY_FILE = new File("bridge-server/data/issuer-rsa.properties");
+    private static KeyPair issuerKeyPair;
+
+    /** Sends one APDU and returns the response with its status word. */
+    interface ApduSender {
+        byte[] send(byte[] command) throws CardException;
+    }
+
+    /** Data of a top-up the issuer approved (amount, time, signature), or the status word of the step that failed. */
+    static final class CreditApproval {
+        final int sw;
+        final byte[] data;
+
+        CreditApproval(int sw, byte[] data) {
+            this.sw = sw;
+            this.data = data;
+        }
+    }
+
+    /** RSA-1024 key of the issuer, made on first use and kept in bridge-server/data so cards issued earlier still accept it. */
+    static synchronized KeyPair issuerKey() {
+        if (issuerKeyPair != null) return issuerKeyPair;
+        try {
+            if (ISSUER_KEY_FILE.isFile()) {
+                Properties props = new Properties();
+                props.load(new StringReader(new String(Files.readAllBytes(ISSUER_KEY_FILE.toPath()), StandardCharsets.UTF_8)));
+                KeyFactory kf = KeyFactory.getInstance("RSA");
+                PrivateKey priv = kf.generatePrivate(new PKCS8EncodedKeySpec(
+                        Base64.getDecoder().decode(props.getProperty("private", ""))));
+                PublicKey pub = kf.generatePublic(new X509EncodedKeySpec(
+                        Base64.getDecoder().decode(props.getProperty("public", ""))));
+                issuerKeyPair = new KeyPair(pub, priv);
+                return issuerKeyPair;
+            }
+            KeyPairGenerator kpg = KeyPairGenerator.getInstance("RSA");
+            kpg.initialize(1024);
+            KeyPair kp = kpg.generateKeyPair();
+            Properties props = new Properties();
+            props.setProperty("public", Base64.getEncoder().encodeToString(kp.getPublic().getEncoded()));
+            props.setProperty("private", Base64.getEncoder().encodeToString(kp.getPrivate().getEncoded()));
+            StringWriter out = new StringWriter();
+            props.store(out, "Issuer RSA key that signs wallet top-ups. Keep this file secret.");
+            File dir = ISSUER_KEY_FILE.getParentFile();
+            if (dir != null && !dir.exists() && !dir.mkdirs()) throw new IOException("cannot create " + dir);
+            Files.write(ISSUER_KEY_FILE.toPath(), out.toString().getBytes(StandardCharsets.UTF_8));
+            issuerKeyPair = kp;
+            return kp;
+        } catch (Exception e) {
+            throw new IllegalStateException("Issuer key unavailable: " + e.getMessage(), e);
+        }
+    }
+
+    /**
+     * Gives the wallet applet, selected and with its PIN verified, the issuer public key once (INS 16 P1=01/02).
+     * A wallet that already has one answers 6985 and keeps it. Returns 9000 or the status word that failed.
+     */
+    private static int installIssuerKey(ApduSender tx) throws CardException {
+        RSAPublicKey pub = (RSAPublicKey) issuerKey().getPublic();
+        byte[] mod = tx.send(new CommandAPDU(0x80, 0x16, 0x01, 0x00, extractRsaModulusBytes(pub)).getBytes());
+        int sw = extractSw(mod);
+        if (sw != 0x9000 && sw != 0x6985) return sw;
+        byte[] exp = tx.send(new CommandAPDU(0x80, 0x16, 0x02, 0x00, pub.getPublicExponent().toByteArray()).getBytes());
+        sw = extractSw(exp);
+        return sw == 0x9000 || sw == 0x6985 ? 0x9000 : sw;
+    }
+
+    /**
+     * Gets a fresh challenge from the wallet (INS 43) and signs challenge || amount || time with the issuer key.
+     * The wallet must be selected with its PIN verified. A wallet issued without the issuer key gets it first.
+     */
+    static CreditApproval approveCredit(ApduSender tx, int amount, int ts) throws CardException {
+        byte[] challengeCmd = new CommandAPDU(0x80, 0x43, 0x00, 0x00, 8).getBytes();
+        byte[] challenge = tx.send(challengeCmd);
+        if (extractSw(challenge) == 0x6985) {
+            int sw = installIssuerKey(tx);
+            if (sw != 0x9000) return new CreditApproval(sw, null);
+            challenge = tx.send(challengeCmd);
+        }
+        int sw = extractSw(challenge);
+        if (sw != 0x9000 || challenge.length != 8 + 2) return new CreditApproval(sw != 0x9000 ? sw : 0x6700, null);
+        byte[] amountAndTime = ByteBuffer.allocate(8).putInt(amount).putInt(ts).array();
+        try {
+            Signature signer = Signature.getInstance("SHA1withRSA");
+            signer.initSign(issuerKey().getPrivate());
+            signer.update(challenge, 0, 8);
+            signer.update(amountAndTime);
+            byte[] signature = signer.sign();
+            return new CreditApproval(0x9000, ByteBuffer.allocate(8 + signature.length)
+                    .put(amountAndTime).put(signature).array());
+        } catch (java.security.GeneralSecurityException e) {
+            throw new IllegalStateException(e);
+        }
+    }
+
     /** New key pair in the selected applet, or null when the chip does not give one. Needs the PIN of the applet. */
     private static DatabaseManager.CardPublicKeyRecord generateChipKey() {
         byte[] modulus = cardCommand(0x13, 0x00, new byte[0]);
@@ -2772,8 +3007,21 @@ public class BridgeServer {
             if (extractSw(current) != 0x9000 || current.length != 6) return "Chưa đọc được số dư trên thẻ.";
             int difference = balance - ByteBuffer.wrap(current).getInt();
             if (difference == 0) return null;
-            byte[] data = ByteBuffer.allocate(8).putInt(Math.abs(difference))
-                    .putInt((int) (System.currentTimeMillis() / 1000L)).array();
+            int ts = (int) (System.currentTimeMillis() / 1000L);
+            byte[] data = ByteBuffer.allocate(8).putInt(Math.abs(difference)).putInt(ts).array();
+            if (difference > 0) {
+                // Only a top-up signed by the issuer adds money to the wallet
+                CreditApproval approval;
+                try {
+                    approval = approveCredit(BridgeServer::transmitAndTraceInspect, difference, ts);
+                } catch (CardException e) {
+                    approval = new CreditApproval(0x6F00, null);
+                }
+                if (approval.data == null) {
+                    return "Chưa đặt được số dư trên thẻ: ví không nhận khóa phát hành. " + readerSwMessage(approval.sw);
+                }
+                data = approval.data;
+            }
             int sw = extractSw(transmitAndTraceInspect(
                     new CommandAPDU(0x80, difference > 0 ? 0x40 : 0x41, 0, 0, data, 256).getBytes()));
             return sw == 0x9000 ? null : "Chưa đặt được số dư trên thẻ. " + readerSwMessage(sw);
@@ -2852,7 +3100,7 @@ public class BridgeServer {
                 if (sw != 0x9000) {
                     message = (sw & 0xFFF0) == 0x63C0 ? "Mã PUK không đúng, còn " + (sw & 0x0F) + " lần thử."
                             : sw == 0x6984 ? "Mã PUK đã bị khóa vì nhập sai quá số lần cho phép."
-                            : sw == 0x6985 ? "Thẻ đã bị thu hồi, không thể mở khóa." : readerSwMessage(sw);
+                            : sw == 0x6985 ? "Thẻ đã bị thu hồi hoặc chưa được cá nhân hóa mã PUK, không thể mở khóa." : readerSwMessage(sw);
                     break work;
                 }
                 ok = true;
@@ -3388,7 +3636,6 @@ public class BridgeServer {
                 + "    <label class='field'>Tên đăng nhập<input id='webLoginUser' class='ctl' type='text' autocomplete='username' onkeydown=\"if(event.key==='Enter')document.getElementById('webLoginPass').focus()\"/></label>"
                 + "    <label class='field'>Mật khẩu<input id='webLoginPass' class='ctl' type='password' autocomplete='current-password' onkeydown=\"if(event.key==='Enter')doStaffLogin()\"/></label>"
                 + "    <button class='btn-primary' onclick='doStaffLogin()'>Đăng nhập</button>"
-                + "    <div class='auth-hint'>Tài khoản quản trị: <span class='code-pill'>admin / admin123</span></div>"
                 + "  </div>"
                 + "</div>"
                 + "<div id='cellInspectorModal' class='cell-modal-overlay' onclick=\"if(event.target===this)closeCellModal()\">"
@@ -3797,11 +4044,15 @@ public class BridgeServer {
                 + "      staffToken=d.token; staffProfile=d.admin||{username:u,fullName:u,role:'ADMIN'};"
                 + "      try{sessionStorage.setItem('smartid_staff_token',staffToken);}catch(e){}"
                 + "      document.getElementById('webLoginPass').value='';"
-                + "      applyStaffUi(); loadInitialStaffData();"
+                + "      staffSessionReady(!!d.mustChangePassword);"
                 + "    }else{"
                 + "      err.textContent=d.message||'Đăng nhập thất bại.'; err.style.display='block';"
                 + "    }"
                 + "  }catch(e){err.textContent='Không kết nối được BridgeServer.';err.style.display='block';}"
+                + "}"
+                + "function staffSessionReady(mustChange){"
+                + "  applyStaffUi();"
+                + "  if(mustChange){admOpenChangePassword(true);}else{loadInitialStaffData();}"
                 + "}"
                 + "async function doStaffLogout(){"
                 + "  try{await authFetch('/api/auth/admin-logout',{method:'POST'});}catch(e){}"
@@ -4227,7 +4478,7 @@ public class BridgeServer {
                 + "        lastAesCipherHex=d.cipherHex;"
                 + "        box.innerHTML=`<span style='color:#047857;font-weight:700;'>✓ Đọc bản mã AES-128 CBC từ EEPROM (80 21 01) thành công (SW=${escHtml(d.sw)} • ${d.cipherLen} byte)</span><br>Thẻ: <b>${escHtml(d.activeStudentId)}</b> • Đầu đọc: ${escHtml(d.reader)}<br>Ciphertext Hex: <span style='color:#334155;'>${escHtml(d.cipherHex)}</span>${diff?('<br><span style=\"color:#1d4ed8;font-weight:700;\">'+escHtml(diff.trim())+'</span>'):''}`;"
                 + "      }else{"
-                + "        box.innerHTML=`<span style='color:#b91c1c;font-weight:700;'>✗ Không đọc được bản mã AES (SW=${escHtml(d.sw)})</span>`;"
+                + "        box.innerHTML=d.sw==='6982'?`<span style='color:#b91c1c;font-weight:700;'>✗ Thẻ chỉ trả bản mã AES trong phiên PIN (SW=6982). Hãy dùng Dump chip kèm PIN.</span>`:`<span style='color:#b91c1c;font-weight:700;'>✗ Không đọc được bản mã AES (SW=${escHtml(d.sw)})</span>`;"
                 + "      }"
                 + "    }else if(action==='RSA_CAMPUS'||action==='RSA_WALLET'){"
                 + "      const title=action==='RSA_WALLET'?'BankWalletApplet (...07 01)':'SmartCampusApplet (...06 01)';"
@@ -4637,7 +4888,7 @@ public class BridgeServer {
                 + "  if(staffToken){"
                 + "    try{"
                 + "      const r=await fetch('/api/auth/me',{headers:{'Authorization':'Bearer '+staffToken}});"
-                + "      if(r.ok){staffProfile=await r.json();applyStaffUi();loadInitialStaffData();return;}"
+                + "      if(r.ok){staffProfile=await r.json();staffSessionReady(!!staffProfile.mustChangePassword);return;}"
                 + "    }catch(e){}"
                 + "    staffToken=''; staffProfile=null;"
                 + "    try{sessionStorage.removeItem('smartid_staff_token');}catch(e){}"
@@ -5029,8 +5280,10 @@ public class BridgeServer {
             }
 
             /* ---------- Đổi mật khẩu của chính mình ---------- */
-            function admOpenChangePassword(){
-              admOpenModal('Đổi mật khẩu',`<div class='adm-grid'><label class='field full'>Mật khẩu hiện tại<input id='admPwOld' class='ctl' type='password' autocomplete='current-password'/></label>
+            let admMustChangePassword=false;
+            function admOpenChangePassword(forced){
+              admMustChangePassword=!!forced;
+              admOpenModal('Đổi mật khẩu',(forced?admNote('Tài khoản đang dùng mật khẩu mặc định. Hãy đổi mật khẩu trước khi dùng console.','bad'):'')+`<div class='adm-grid'><label class='field full'>Mật khẩu hiện tại<input id='admPwOld' class='ctl' type='password' autocomplete='current-password'/></label>
               <label class='field'>Mật khẩu mới (tối thiểu 6 ký tự)<input id='admPwNew' class='ctl' type='password' autocomplete='new-password'/></label>
               <label class='field'>Nhập lại mật khẩu mới<input id='admPwNew2' class='ctl' type='password' autocomplete='new-password'/></label></div>
               <div class='adm-act-row'><button class='btn-primary' onclick='admDoChangePassword(this)'>Đổi mật khẩu</button></div><div id='admPwResult'></div>`);
@@ -5042,14 +5295,14 @@ public class BridgeServer {
               if(pw!==pw2){out.innerHTML=admNote('Hai lần nhập mật khẩu mới không khớp.','bad');return;}
               const res=await admBusy(btn,()=>admPost('/api/admin/change-password',{oldPassword:oldPw,newPassword:pw}));
               out.innerHTML=admNote(admMsg(res,'Đổi mật khẩu thành công.'),admSucceeded(res)?'ok':'bad');
+              if(admSucceeded(res)&&admMustChangePassword){admMustChangePassword=false;loadInitialStaffData();}
             }
             """;
     }
 
     private static boolean handleCorsAndPreflight(HttpExchange exchange) throws IOException {
-        exchange.getResponseHeaders().set("Access-Control-Allow-Origin", "*");
-        exchange.getResponseHeaders().set("Access-Control-Allow-Headers", "Content-Type, Authorization");
-        exchange.getResponseHeaders().set("Access-Control-Allow-Methods", "GET, POST, PUT, DELETE, OPTIONS");
+        // No Access-Control-Allow-* headers: the web console is served from this same origin and the app is not a
+        // browser, so a page on another site gets no permission to read the API with a staff or student token
         if ("OPTIONS".equalsIgnoreCase(exchange.getRequestMethod())) {
             exchange.sendResponseHeaders(204, -1);
             exchange.close();
@@ -5068,13 +5321,135 @@ public class BridgeServer {
         return null;
     }
 
+    /** Token for a student whose card just proved itself with the RSA challenge. */
+    static String newStudentSession(String studentId) {
+        byte[] raw = new byte[32];
+        SECURE_RANDOM.nextBytes(raw);
+        String token = bytesToHex(raw);
+        studentSessions.put(token, Map.entry(studentId.trim().toUpperCase(Locale.ROOT),
+                System.currentTimeMillis() + STUDENT_SESSION_TTL_MS));
+        return token;
+    }
+
+    /**
+     * Who may read student data: "" for an admin (everything), the student id for a student token, or null after
+     * a 401 / 403 was sent. A student may only ask for their own records.
+     */
+    static final long BOOK_RECEIPT_MAX_AGE_SEC = 300L;
+
+    /** Why a library receipt with this timestamp is refused, or null when it is fresh and newer than the stored one. */
+    static String bookReceiptRejection(long receiptTs, long nowSec, long lastStoredTs) {
+        if (receiptTs <= 0 || Math.abs(nowSec - receiptTs) > BOOK_RECEIPT_MAX_AGE_SEC) return "STALE_RECEIPT";
+        if (receiptTs <= lastStoredTs) return "REPLAYED_RECEIPT";
+        return null;
+    }
+
+    /** The script file name inside dir, or null when the name leads outside it. */
+    static File scriptFileIn(File dir, String fileName) {
+        try {
+            File base = dir.getCanonicalFile();
+            File f = new File(base, fileName).getCanonicalFile();
+            return f.toPath().startsWith(base.toPath()) && !f.equals(base) ? f : null;
+        } catch (IOException e) {
+            return null;
+        }
+    }
+
+    static String requireViewer(HttpExchange exchange, String requestedStudentId) throws IOException {
+        if (hasValidAdminSession(exchange)) return "";
+        long now = System.currentTimeMillis();
+        studentSessions.entrySet().removeIf(e -> now > e.getValue().getValue());
+        String token = extractBearerToken(exchange);
+        Map.Entry<String, Long> session = token == null ? null : studentSessions.get(token);
+        if (session == null) {
+            sendJson(exchange, 401, "{\"status\":\"error\",\"errorCode\":\"UNAUTHORIZED\",\"message\":\"Cần đăng nhập bằng thẻ sinh viên.\"}");
+            return null;
+        }
+        String requested = requestedStudentId == null ? "" : requestedStudentId.trim();
+        if (!requested.isEmpty() && !requested.equalsIgnoreCase(session.getKey())) {
+            sendJson(exchange, 403, "{\"status\":\"error\",\"errorCode\":\"FORBIDDEN\",\"message\":\"Chỉ xem được dữ liệu của chính mình.\"}");
+            return null;
+        }
+        return session.getKey();
+    }
+
+    /** Profile line for a caller without a session: id, name and department, enough for the login screen. */
+    static String publicReaderStudentInfo(String info) {
+        if (info == null || info.isEmpty()) return "";
+        String[] f = info.split("\\|", -1);
+        if (f.length < 5) return f[0];
+        return String.join("|", f[0], f[1], "", "", f[4]);
+    }
+
+    /**
+     * Phone APDUs that only the issuer may send: PUK unblock, personalisation and wallet top-up. The admin
+     * console sends them itself after its own checks, so a phone cannot set a PUK or approve money.
+     */
+    /**
+     * Commands a phone may send before it has a student session: SELECT, reading the campus public key (INS 0x13
+     * P1=01/02) and signing a 16-byte login challenge (INS 0x14). Nothing else reads or changes the card.
+     */
+    static boolean isPreLoginApdu(byte[] cmd) {
+        if (cmd == null || cmd.length < 4) return false;
+        int cla = cmd[0] & 0xFF;
+        int ins = cmd[1] & 0xFF;
+        if (cla == 0x00 && ins == 0xA4) return true;
+        if (cla != 0x80) return false;
+        if (ins == 0x13) return cmd[2] == 0x01 || cmd[2] == 0x02;
+        if (ins == 0x14) return cmd.length >= 21 && (cmd[4] & 0xFF) == 16 && cmd.length <= 22;
+        return false;
+    }
+
+    static boolean isIssuerOnlyApdu(byte[] cmd) {
+        if (cmd == null || cmd.length < 2 || (cmd[0] & 0xFF) != 0x80) return false;
+        int ins = cmd[1] & 0xFF;
+        return ins == 0x12 || ins == 0x16 || ins == 0x40 || ins == 0x43;
+    }
+
     private static boolean hasValidAdminSession(HttpExchange exchange) {
         long now = System.currentTimeMillis();
         activeAdminSessions.entrySet().removeIf(e -> now > e.getValue().expiresAtMs);
         String token = extractBearerToken(exchange);
         if (token == null || token.isEmpty()) return false;
         AdminSession session = activeAdminSessions.get(token);
-        return session != null && now <= session.expiresAtMs;
+        return session != null && now <= session.expiresAtMs && !session.mustChangePassword;
+    }
+
+    static final int ADMIN_LOGIN_MAX_FAILURES = 5;
+    static final long ADMIN_LOGIN_LOCK_MS = 5 * 60_000L;
+    /** username|remote address -> {failures in a row, locked until (ms)}. */
+    private static final Map<String, long[]> adminLoginFailures = new java.util.concurrent.ConcurrentHashMap<>();
+
+    static String adminLoginThrottleKey(HttpExchange exchange, String username) {
+        String ip = "";
+        try {
+            ip = exchange.getRemoteAddress().getAddress().getHostAddress();
+        } catch (Exception ignored) {
+        }
+        return (username == null ? "" : username.trim().toLowerCase(Locale.ROOT)) + "|" + ip;
+    }
+
+    /** How long this key must still wait before its next admin login, 0 when it may try now. */
+    static long adminLoginRetryAfterMs(String key, long nowMs) {
+        long[] f = adminLoginFailures.get(key);
+        return (f == null || f[1] <= nowMs) ? 0 : f[1] - nowMs;
+    }
+
+    /** After ADMIN_LOGIN_MAX_FAILURES wrong passwords in a row the key waits ADMIN_LOGIN_LOCK_MS. */
+    static void recordAdminLoginFailure(String key, long nowMs) {
+        adminLoginFailures.compute(key, (k, f) -> {
+            long[] next = (f == null || (f[1] != 0 && f[1] <= nowMs)) ? new long[2] : f;
+            next[0]++;
+            if (next[0] >= ADMIN_LOGIN_MAX_FAILURES) {
+                next[0] = 0;
+                next[1] = nowMs + ADMIN_LOGIN_LOCK_MS;
+            }
+            return next;
+        });
+    }
+
+    static void clearAdminLoginFailures(String key) {
+        adminLoginFailures.remove(key);
     }
 
     /** Every staff endpoint is for the single ADMIN role; students never log in here. */
@@ -5097,6 +5472,11 @@ public class BridgeServer {
             sendJson(exchange, 403, "{\"status\":\"error\",\"errorCode\":\"FORBIDDEN\",\"message\":\"Tài khoản (" + escapeJson(session.role) + ") không có quyền thực hiện thao tác này.\"}");
             return null;
         }
+        String path = exchange.getRequestURI() != null ? exchange.getRequestURI().getPath() : "";
+        if (session.mustChangePassword && !"/api/admin/change-password".equals(path) && !"/api/auth/me".equals(path)) {
+            sendJson(exchange, 403, "{\"status\":\"error\",\"errorCode\":\"PASSWORD_CHANGE_REQUIRED\",\"message\":\"Cần đổi mật khẩu mặc định trước khi dùng console.\"}");
+            return null;
+        }
         return session;
     }
 
@@ -5109,9 +5489,6 @@ public class BridgeServer {
     private static void sendJson(HttpExchange exchange, int status, String json) throws IOException {
         byte[] bytes = json.getBytes(StandardCharsets.UTF_8);
         exchange.getResponseHeaders().set("Content-Type", "application/json; charset=utf-8");
-        exchange.getResponseHeaders().set("Access-Control-Allow-Origin", "*");
-        exchange.getResponseHeaders().set("Access-Control-Allow-Headers", "Content-Type, Authorization");
-        exchange.getResponseHeaders().set("Access-Control-Allow-Methods", "GET, POST, PUT, DELETE, OPTIONS");
         exchange.sendResponseHeaders(status, bytes.length);
         try (OutputStream os = exchange.getResponseBody()) {
             os.write(bytes);
@@ -5321,7 +5698,26 @@ public class BridgeServer {
             dataHex = dataHex.substring(0, 64) + "...(" + data.length + "B)";
         }
         return String.format("[%s] >> %s | << %s (SW=%04X)",
-                label, bytesToHex(cmd), dataHex.isEmpty() ? "<empty>" : dataHex, sw);
+                label, traceCommandHex(cmd).replace(" ", ""), dataHex.isEmpty() ? "<empty>" : dataHex, sw);
+    }
+
+    /**
+     * The command as the APDU Monitor may show it: the data of VERIFY PIN (0x10), CHANGE PIN (0x11), PUK (0x12) and
+     * SET PUK (0x16 P1=00) becomes "**" per byte, so neither PIN nor PUK is kept in the trace or sent to a browser.
+     */
+    static boolean carriesSecret(byte[] cmd) {
+        if (cmd == null || cmd.length <= 5 || (cmd[0] & 0xFF) != 0x80) return false;
+        int ins = cmd[1] & 0xFF;
+        return ins == 0x10 || ins == 0x11 || ins == 0x12 || (ins == 0x16 && cmd[2] == 0x00);
+    }
+
+    /** Spaced hex of a command for the trace, with secret data shown as "**". */
+    static String traceCommandHex(byte[] cmd) {
+        if (!carriesSecret(cmd)) return bytesToHexSpaced(cmd);
+        String head = bytesToHexSpaced(Arrays.copyOf(cmd, 5));
+        StringBuilder sb = new StringBuilder(head);
+        for (int i = 5; i < cmd.length; i++) sb.append(" **");
+        return sb.toString();
     }
 
     private static String bytesToHexSpaced(byte[] bytes) {
@@ -5348,7 +5744,7 @@ public class BridgeServer {
                 readerName(),
                 meta[0],
                 meta[1],
-                bytesToHexSpaced(cmdBytes),
+                traceCommandHex(cmdBytes),
                 dataHex,
                 dataBytes != null ? dataBytes.length : 0,
                 String.format("%04X", sw & 0xFFFF),
@@ -5517,9 +5913,9 @@ public class BridgeServer {
         int campusTriesLeft = (selCampusSw == 0x9000 && selCampusData.length >= 1) ? (selCampusData[0] & 0xFF) : -1;
         boolean campusHasProfile = (selCampusSw == 0x9000 && selCampusData.length >= 2) && (selCampusData[1] != 0);
 
-        byte[] aesResp = transmitAndTraceInspect(hexToBytes("8021010000"));
-        int aesSw = extractSw(aesResp);
-        byte[] aesData = (aesSw == 0x9000) ? stripSw(aesResp) : new byte[0];
+        // The chip hands out its AES ciphertext only inside a PIN session, so it is read after the PIN below
+        byte[] aesData = new byte[0];
+        int aesSw = 0x6982;
 
         byte[] cModResp = transmitAndTraceInspect(hexToBytes("8013010000"));
         byte[] cExpResp = transmitAndTraceInspect(hexToBytes("8013020000"));
@@ -5564,6 +5960,10 @@ public class BridgeServer {
             else if (campusPinVerified) campusTriesLeft = 3;
 
             if (campusPinVerified) {
+                byte[] aesResp = transmitAndTraceInspect(hexToBytes("8021010000"));
+                aesSw = extractSw(aesResp);
+                if (aesSw == 0x9000) aesData = stripSw(aesResp);
+
                 byte[] profResp = transmitAndTraceInspect(hexToBytes("8021000000"));
                 if (extractSw(profResp) == 0x9000) {
                     profileHex = bytesToHex(stripSw(profResp));
@@ -5951,37 +6351,23 @@ public class BridgeServer {
         } catch (Exception ignored) {
             return false;
         }
-        if (cardReader.isAttached()) {
-            synchronized (BridgeServer.class) {
-                try {
-                    cardReader.transmit(new CommandAPDU(hexToBytes("00A404000AA00000006203010C060100")));
-                    ResponseAPDU modResp = cardReader.transmit(new CommandAPDU(new byte[]{(byte) 0x80, 0x13, 0x01, 0x00, 0x00}));
-                    ResponseAPDU expResp = cardReader.transmit(new CommandAPDU(new byte[]{(byte) 0x80, 0x13, 0x02, 0x00, 0x00}));
-                    if (modResp.getSW() == 0x9000 && expResp.getSW() == 0x9000) {
-                        String modHex = bytesToHex(modResp.getData());
-                        String expHex = bytesToHex(expResp.getData());
-                        return verifyWithHexKey(modHex, expHex, payload, sigBytes);
-                    }
-                } catch (Exception ignored) {
-                }
-            }
-            return false;
-        }
-        if (virtualCard != null && virtualCard.rsaKeyPair != null
-                && studentId.equalsIgnoreCase(virtualCard.activeCardId)) {
-            try {
-                Signature verifier = Signature.getInstance("SHA1withRSA");
-                verifier.initVerify(virtualCard.rsaKeyPair.getPublic());
-                verifier.update(payload);
-                return verifier.verify(sigBytes);
-            } catch (Exception ignored) {
-            }
-        }
+        // No fallback to the key the card on the reader reports: any chip can report its own key, so only the
+        // key registered at issuance (or the mounted virtual card's own key) proves who the student is
         return false;
     }
 
-    private static boolean verifyAttendanceSignatureOnServer(String studentId, byte[] canonicalPayload, String sigHex) {
-        if (sigHex == null || canonicalPayload == null) return false;
+    /** The bytes a campus card signs for a receipt of INS 0x31/0x32: INS || P1 || payload, so one action cannot pass as another. */
+    static byte[] receiptMessage(int ins, int p1, byte[] payload) {
+        byte[] message = new byte[payload.length + 2];
+        message[0] = (byte) ins;
+        message[1] = (byte) p1;
+        System.arraycopy(payload, 0, message, 2, payload.length);
+        return message;
+    }
+
+    private static boolean verifyAttendanceSignatureOnServer(String studentId, int ins, int p1, byte[] payload, String sigHex) {
+        if (sigHex == null || payload == null) return false;
+        byte[] canonicalPayload = receiptMessage(ins, p1, payload);
         String cleanSig = sigHex.replaceAll("[^0-9A-Fa-f]", "");
         if (cleanSig.length() != 256) return false;
         byte[] sigBytes = hexToBytes(cleanSig);
@@ -6232,7 +6618,6 @@ public class BridgeServer {
         // Applet 1: SmartCampusApplet state (PINs stored solely as salted hashes, never plaintext)
         String activeCardId = "CT070318";
         String activeInfoUtf8 = "CT070318|Vũ Ngọc Hải|15/08/2003|CT7C|Công nghệ thông tin";
-        final String adminPuk = "88888888";
         int pinTriesRemaining = 3;
         int pukTriesRemaining = 5;
         boolean pinValidated = false;
@@ -6263,7 +6648,8 @@ public class BridgeServer {
         final Map<String, byte[]> perCardAesKeys = new java.util.concurrent.ConcurrentHashMap<>();
         byte[] activePinSalt = new byte[16];
         byte[] activePinHash = new byte[32];
-        byte[] activeAesKey = new byte[16];
+        /** Data key (DEK) of the profile. It is random per card and never derived from the PIN, like on the chip. */
+        byte[] activeAesKey = newDataKey();
         final Map<String, Integer> perCardPinTries = new java.util.concurrent.ConcurrentHashMap<>();
         final Map<String, Boolean> perCardAdminLocked = new java.util.concurrent.ConcurrentHashMap<>();
         final Map<String, Integer> perCardPukTries = new java.util.concurrent.ConcurrentHashMap<>();
@@ -6272,6 +6658,14 @@ public class BridgeServer {
         final Map<String, Integer> perCardWalletPinTries = new java.util.concurrent.ConcurrentHashMap<>();
         final Map<String, Boolean> perCardWalletAdminLocked = new java.util.concurrent.ConcurrentHashMap<>();
         final Map<String, Integer> perCardWalletPukTries = new java.util.concurrent.ConcurrentHashMap<>();
+        /** PUK of each applet as salt(16) || SHA-256(salt || scope || PUK); absent until it is personalised. */
+        final Map<String, byte[]> perCardCampusPuk = new java.util.concurrent.ConcurrentHashMap<>();
+        final Map<String, byte[]> perCardWalletPuk = new java.util.concurrent.ConcurrentHashMap<>();
+        /** Issuer public key the wallet checks top-ups against; set once at personalisation. */
+        final Map<String, byte[]> perCardIssuerModulus = new java.util.concurrent.ConcurrentHashMap<>();
+        final Map<String, byte[]> perCardIssuerExponent = new java.util.concurrent.ConcurrentHashMap<>();
+        /** Challenge of INS 0x43, used up by the next top-up. */
+        byte[] walletCreditChallenge = null;
 
         // Applet 2: BankWalletApplet state (isolated by Applet Firewall)
         byte[] activeWalletPinSalt = new byte[16];
@@ -6308,6 +6702,52 @@ public class BridgeServer {
             activeCardId = ""; // nothing is mounted yet, so the stored PIN and PUK tries are loaded too
             loadSnapshot(cardId, storedInfo != null ? storedInfo : activeInfoUtf8, "");
         }
+        /**
+         * Keeps the IV and ciphertext already held in memory or in the EEPROM file when they decrypt to this
+         * profile under the card's data key, so mounting the same card again does not change its raw bytes.
+         */
+        private boolean keepStoredProfile(String cardId, String infoUtf8, byte[] storedInEeprom) {
+            if (cardId == null || infoUtf8 == null) return false;
+            String info = infoUtf8.trim();
+            if (!info.startsWith(cardId.trim() + "|")) return false;
+            byte[] plain = info.getBytes(StandardCharsets.UTF_8);
+            if (plainInfoLen == plain.length && adoptStoredProfile(encryptedInfo, info, plain)) return true;
+            return adoptStoredProfile(storedInEeprom, info, plain);
+        }
+
+        /** IV and ciphertext of the profile in this card's EEPROM file, or null for none or the old zero-IV format. */
+        private byte[] storedProfileInEeprom(String cardId) {
+            if (!persistEeprom || cardId == null) return null;
+            File f = eepromFileFor(cardId);
+            if (!f.isFile()) return null;
+            try {
+                Properties props = new Properties();
+                props.load(new StringReader(new String(Files.readAllBytes(f.toPath()), StandardCharsets.UTF_8)));
+                if (!"1".equals(props.getProperty("campus.infoIv"))) return null;
+                return Base64.getDecoder().decode(props.getProperty("campus.encryptedInfo", ""));
+            } catch (Exception e) {
+                return null;
+            }
+        }
+
+        private boolean adoptStoredProfile(byte[] candidate, String info, byte[] plain) {
+            if (candidate == null || candidate.length < 32 || candidate.length % 16 != 0
+                    || candidate.length - 16 < plain.length) return false;
+            try {
+                Cipher cipher = Cipher.getInstance("AES/CBC/NoPadding");
+                cipher.init(Cipher.DECRYPT_MODE, activeAesKeySpec(),
+                        new javax.crypto.spec.IvParameterSpec(Arrays.copyOf(candidate, 16)));
+                byte[] out = cipher.doFinal(candidate, 16, candidate.length - 16);
+                if (!Arrays.equals(Arrays.copyOf(out, plain.length), plain)) return false;
+                this.activeInfoUtf8 = info;
+                this.encryptedInfo = candidate.clone();
+                this.plainInfoLen = plain.length;
+                return true;
+            } catch (Exception e) {
+                return false;
+            }
+        }
+
         /** Profile saved in the EEPROM file of this card, or null when there is none that belongs to it. */
         private String readProfileFromEeprom(String cardId) {
             File f = eepromFileFor(cardId);
@@ -6319,10 +6759,15 @@ public class BridgeServer {
                 byte[] stored = Base64.getDecoder().decode(props.getProperty("campus.encryptedInfo", ""));
                 int length = parseIntSafe(props.getProperty("campus.plainInfoLen"), 0);
                 if (key == null || stored.length == 0 || length <= 0 || length > stored.length) return null;
+                // Files written before the random IV hold the ciphertext alone, under a zero IV
+                boolean withIv = "1".equals(props.getProperty("campus.infoIv"));
+                if (withIv && stored.length < 32) return null;
                 Cipher cipher = Cipher.getInstance("AES/CBC/NoPadding");
                 cipher.init(Cipher.DECRYPT_MODE, new SecretKeySpec(key, "AES"),
-                        new javax.crypto.spec.IvParameterSpec(new byte[16]));
-                String info = new String(cipher.doFinal(stored), 0, length, StandardCharsets.UTF_8);
+                        new javax.crypto.spec.IvParameterSpec(withIv ? Arrays.copyOf(stored, 16) : new byte[16]));
+                byte[] body = withIv ? Arrays.copyOfRange(stored, 16, stored.length) : stored;
+                if (length > body.length) return null;
+                String info = new String(cipher.doFinal(body), 0, length, StandardCharsets.UTF_8);
                 return info.startsWith(cardId + "|") ? info : null;
             } catch (Exception e) {
                 System.err.println("[Virtual card] Cannot read the profile in " + f + ": " + e.getMessage());
@@ -6342,15 +6787,10 @@ public class BridgeServer {
             }
         }
 
-        private static byte[] deriveAesKeyBytes(byte[] salt, String pin) {
-            try {
-                MessageDigest sha = MessageDigest.getInstance("SHA-1");
-                if (salt != null) sha.update(salt);
-                byte[] sha1 = sha.digest((pin != null ? pin : "").getBytes(StandardCharsets.UTF_8));
-                return Arrays.copyOf(sha1, 16);
-            } catch (Exception e) {
-                throw new IllegalStateException(e);
-            }
+        private static byte[] newDataKey() {
+            byte[] key = new byte[16];
+            SECURE_RANDOM.nextBytes(key);
+            return key;
         }
 
         private boolean verifyCampusPin(String pin) {
@@ -6370,7 +6810,6 @@ public class BridgeServer {
                 SECURE_RANDOM.nextBytes(this.activePinSalt);
             }
             this.activePinHash = hashScopedPin(this.activePinSalt, "CAMPUS_PIN:", safePin);
-            this.activeAesKey = deriveAesKeyBytes(this.activePinSalt, safePin);
         }
 
         private void setActiveWalletPin(String pin) {
@@ -6472,6 +6911,14 @@ public class BridgeServer {
                 }
                 KeyPair wKp = decodeKeyPair(props, "wallet");
                 if (wKp != null) perCardWalletRsaKeyPairs.put(key, wKp);
+                byte[] cPuk = decodeB64Fixed(props.getProperty("campus.pukRecord"), 48);
+                if (cPuk != null) perCardCampusPuk.put(key, cPuk);
+                byte[] wPuk = decodeB64Fixed(props.getProperty("wallet.pukRecord"), 48);
+                if (wPuk != null) perCardWalletPuk.put(key, wPuk);
+                byte[] iMod = decodeB64Fixed(props.getProperty("wallet.issuerModulus"), 128);
+                byte[] iExp = decodeB64(props.getProperty("wallet.issuerExponent"));
+                if (iMod != null) perCardIssuerModulus.put(key, iMod);
+                if (iExp != null && iExp.length >= 1 && iExp.length <= 4) perCardIssuerExponent.put(key, iExp);
             } catch (Exception ignored) {
             }
         }
@@ -6479,6 +6926,15 @@ public class BridgeServer {
         /** Earlier versions could save an all-zero hash, which no PIN matches; such a card gets its issued PIN. */
         private static boolean isPinHash(byte[] hash) {
             return hash != null && !Arrays.equals(hash, new byte[hash.length]);
+        }
+
+        private static byte[] decodeB64(String b64) {
+            if (b64 == null || b64.isEmpty()) return null;
+            try {
+                return Base64.getDecoder().decode(b64);
+            } catch (Exception e) {
+                return null;
+            }
         }
 
         private static byte[] decodeB64Fixed(String b64, int expectedLen) {
@@ -6516,10 +6972,15 @@ public class BridgeServer {
                 props.setProperty("wallet.pukTries", String.valueOf(perCardWalletPukTries.getOrDefault(key, 5)));
                 props.setProperty("wallet.adminLocked", String.valueOf(perCardWalletAdminLocked.getOrDefault(key, false)));
                 encodeKeyPair(props, "wallet", perCardWalletRsaKeyPairs.get(key));
+                putB64(props, "campus.pukRecord", perCardCampusPuk.get(key));
+                putB64(props, "wallet.pukRecord", perCardWalletPuk.get(key));
+                putB64(props, "wallet.issuerModulus", perCardIssuerModulus.get(key));
+                putB64(props, "wallet.issuerExponent", perCardIssuerExponent.get(key));
 
                 if (key.equalsIgnoreCase(activeCardId) && encryptedInfo != null && encryptedInfo.length > 0) {
                     props.setProperty("campus.encryptedInfo", Base64.getEncoder().encodeToString(encryptedInfo));
                     props.setProperty("campus.plainInfoLen", String.valueOf(plainInfoLen));
+                    props.setProperty("campus.infoIv", "1");
                 }
 
                 StringWriter sw = new StringWriter();
@@ -6532,9 +6993,66 @@ public class BridgeServer {
             }
         }
 
+        private static void putB64(Properties props, String name, byte[] value) {
+            if (value != null) props.setProperty(name, Base64.getEncoder().encodeToString(value));
+        }
+
+        /**
+         * PUK and issuer key belong to the chip, not to the profile on it: a blank chip that is given its student
+         * id keeps the ones it was personalised with before.
+         */
+        private void moveChipSecretsTo(String oldKey, String newKey) {
+            if (oldKey.equals(newKey)) return;
+            for (Map<String, byte[]> m : Arrays.asList(perCardCampusPuk, perCardWalletPuk,
+                    perCardIssuerModulus, perCardIssuerExponent)) {
+                byte[] v = m.remove(oldKey);
+                if (v != null && !m.containsKey(newKey)) m.put(newKey, v);
+            }
+        }
+
+        private String activeKey() {
+            return activeCardId != null ? activeCardId.trim().toUpperCase(Locale.ROOT) : "";
+        }
+
+        private static byte[] newPukRecord(String scope, String puk) {
+            byte[] salt = new byte[16];
+            SECURE_RANDOM.nextBytes(salt);
+            byte[] rec = Arrays.copyOf(salt, 48);
+            System.arraycopy(hashScopedPin(salt, scope, puk), 0, rec, 16, 32);
+            return rec;
+        }
+
+        private static boolean pukMatches(byte[] rec, String scope, String puk) {
+            return rec != null && rec.length == 48 && MessageDigest.isEqual(Arrays.copyOfRange(rec, 16, 48),
+                    hashScopedPin(Arrays.copyOfRange(rec, 0, 16), scope, puk));
+        }
+
+        /**
+         * PUK record of the mounted card, or null before the card has one. A card the server keeps for a student
+         * was personalised at issuance with the PUK the DB holds for that student.
+         */
+        private byte[] pukRecordOfActiveCard(Map<String, byte[]> records, String scope) {
+            String key = activeKey();
+            byte[] rec = records.get(key);
+            if (rec == null && persistEeprom && dbInitialized && !key.isEmpty()) {
+                String puk = DatabaseManager.getOrCreateCardPuk(key);
+                if (puk.length() == 8) {
+                    rec = newPukRecord(scope, puk);
+                    records.put(key, rec);
+                    if (!ephemeralIssuance) persistCardEepromToDisk(key);
+                }
+            }
+            return rec;
+        }
+
         void resetCardRuntimeStateForReissue(String studentId) {
             if (studentId == null || studentId.trim().isEmpty()) return;
             String key = studentId.trim().toUpperCase(Locale.ROOT);
+            // A reissued card is a new card: it gets the new PUK and the issuer key again
+            perCardCampusPuk.remove(key);
+            perCardWalletPuk.remove(key);
+            perCardIssuerModulus.remove(key);
+            perCardIssuerExponent.remove(key);
             perCardPinTries.put(key, 3);
             perCardWalletPinTries.put(key, 3);
             perCardAdminLocked.put(key, false);
@@ -6587,7 +7105,6 @@ public class BridgeServer {
                     return s;
                 });
                 perCardPinHashes.put(key, hashScopedPin(cSalt, "CAMPUS_PIN:", "123456"));
-                perCardAesKeys.put(key, deriveAesKeyBytes(cSalt, "123456"));
             }
             if (includeWallet) {
                 perCardWalletAdminLocked.put(key, locked);
@@ -6602,25 +7119,12 @@ public class BridgeServer {
                 }
             }
             if (studentId.equalsIgnoreCase(activeCardId)) {
-                byte[] plainSnapshot = null;
-                if (!locked && encryptedInfo != null && encryptedInfo.length > 0 && plainInfoLen > 0) {
-                    try {
-                        Cipher decCipher = Cipher.getInstance("AES/CBC/NoPadding");
-                        decCipher.init(Cipher.DECRYPT_MODE, activeAesKeySpec(),
-                                new javax.crypto.spec.IvParameterSpec(new byte[16]));
-                        plainSnapshot = Arrays.copyOf(decCipher.doFinal(encryptedInfo), plainInfoLen);
-                    } catch (Exception ignored) {
-                    }
-                }
                 this.adminLocked = locked;
                 this.pinValidated = false;
                 this.adminSessionValidated = false;
                 this.pinTriesRemaining = locked ? 0 : 3;
                 if (!locked) {
                     setActiveCampusPin("123456");
-                    if (plainSnapshot != null) {
-                        encryptAndStoreInfo(plainSnapshot);
-                    }
                 }
                 if (includeWallet) {
                     this.walletAdminLocked = locked;
@@ -6717,6 +7221,8 @@ public class BridgeServer {
             String key = cardId != null ? cardId.trim().toUpperCase(Locale.ROOT) : "";
             useKeyPairOfActiveCard();
             this.activeInfoUtf8 = infoUtf8;
+            // Read before the runtime state of this card is saved again below, which rewrites its EEPROM file
+            byte[] storedProfile = storedProfileInEeprom(cardId);
             boolean explicitPin = pin != null && !pin.trim().isEmpty();
             boolean lockedInDb = (dbInitialized && DatabaseManager.isCardLocked(cardId))
                     || (dbInitialized && "EXPIRED".equalsIgnoreCase(DatabaseManager.getCardStatus(cardId)));
@@ -6733,6 +7239,8 @@ public class BridgeServer {
             } else {
                 String fallbackPin = explicitPin ? pin.trim()
                         : (dbInitialized ? DatabaseManager.getCardDefaultPin(cardId) : "123456");
+                // The profile below is encrypted again with this card's own data key, or a new one
+                this.activeAesKey = perCardAesKeys.containsKey(key) ? perCardAesKeys.get(key) : newDataKey();
                 if (explicitPin) {
                     setActiveCampusPin(fallbackPin);
                     setActiveWalletPin(fallbackPin);
@@ -6755,7 +7263,10 @@ public class BridgeServer {
                 this.walletPinTries = this.walletAdminLocked ? 0 : perCardWalletPinTries.getOrDefault(key, 3);
                 saveCurrentCardRuntimeState();
             }
-            encryptAndStoreInfo(infoUtf8.getBytes(StandardCharsets.UTF_8));
+            // A real card keeps its stored ciphertext across power cycles; only a changed profile gets a new IV
+            if (!keepStoredProfile(cardId, infoUtf8, storedProfile)) {
+                encryptAndStoreInfo(infoUtf8.getBytes(StandardCharsets.UTF_8));
+            }
             if (!sameCard || this.avatarLength == 0) {
                 reloadAvatarFromDatabase();
             }
@@ -6792,6 +7303,7 @@ public class BridgeServer {
             SECURE_RANDOM.nextBytes(this.activePinSalt);
             this.activeWalletPinSalt = new byte[16];
             SECURE_RANDOM.nextBytes(this.activeWalletPinSalt);
+            this.activeAesKey = newDataKey();
             setActiveCampusPin(initPin);
             setActiveWalletPin(initPin);
             this.adminLocked = false;
@@ -6902,7 +7414,9 @@ public class BridgeServer {
                     this.activeInfoUtf8 = utf8;
                     String[] parts = utf8.split("\\|");
                     if (parts.length > 0 && !parts[0].isEmpty()) {
+                        String oldKey = activeKey();
                         this.activeCardId = parts[0];
+                        moveChipSecretsTo(oldKey, activeKey());
                     }
                 }
                 plainInfoLen = plain.length;
@@ -6911,10 +7425,15 @@ public class BridgeServer {
                 byte[] padded = Arrays.copyOf(plain, paddedLen);
                 Arrays.fill(padded, plain.length, paddedLen, padVal);
 
+                // Like the applet: IV[16] || AES-CBC(profile || padding), with a new random IV each time
+                byte[] iv = new byte[16];
+                SECURE_RANDOM.nextBytes(iv);
                 Cipher cipher = Cipher.getInstance("AES/CBC/NoPadding");
-                cipher.init(Cipher.ENCRYPT_MODE, activeAesKeySpec(),
-                        new javax.crypto.spec.IvParameterSpec(new byte[16]));
-                encryptedInfo = cipher.doFinal(padded);
+                cipher.init(Cipher.ENCRYPT_MODE, activeAesKeySpec(), new javax.crypto.spec.IvParameterSpec(iv));
+                byte[] body = cipher.doFinal(padded);
+                byte[] stored = Arrays.copyOf(iv, 16 + body.length);
+                System.arraycopy(body, 0, stored, 16, body.length);
+                encryptedInfo = stored;
             } catch (Exception ignored) {
             }
         }
@@ -6939,6 +7458,7 @@ public class BridgeServer {
                 adminSessionValidated = false;
                 walletPinValidated = false;
                 walletAdminSessionValidated = false;
+                walletCreditChallenge = null;
                 if (WALLET_AID_HEX.equalsIgnoreCase(aidHex)) {
                     walletAppletSelected = true;
                     return withSw(new byte[]{
@@ -7017,8 +7537,10 @@ public class BridgeServer {
                         walletAdminSessionValidated = false;
                         return swOnly(0x6984);
                     }
+                    byte[] walletPukRecord = pukRecordOfActiveCard(perCardWalletPuk, "WALLET_PUK:");
+                    if (walletPukRecord == null) return swOnly(0x6985);
                     String puk = new String(cdata, StandardCharsets.UTF_8);
-                    if (puk.length() != 8 || !adminPuk.equals(puk)) {
+                    if (cdata.length != 8 || !pukMatches(walletPukRecord, "WALLET_PUK:", puk)) {
                         walletAdminSessionValidated = false;
                         walletPukTries = Math.max(0, walletPukTries - 1);
                         saveCurrentCardRuntimeState();
@@ -7061,6 +7583,37 @@ public class BridgeServer {
                         return withSw(pub.getPublicExponent().toByteArray(), 0x9000);
                     }
                     return withSw(extractRsaModulusBytes(pub), 0x9000);
+                }
+                case 0x16: {
+                    if (!walletPinValidated || walletAdminLocked) return swOnly(0x6982);
+                    String key = activeKey();
+                    if (p1 == 0x00) {
+                        if (cdata.length != 8) return swOnly(0x6700);
+                        if (pukRecordOfActiveCard(perCardWalletPuk, "WALLET_PUK:") != null) return swOnly(0x6985);
+                        perCardWalletPuk.put(key, newPukRecord("WALLET_PUK:", new String(cdata, StandardCharsets.UTF_8)));
+                    } else if (p1 == 0x01) {
+                        if (cdata.length != 128) return swOnly(0x6700);
+                        if (perCardIssuerModulus.containsKey(key)) return swOnly(0x6985);
+                        perCardIssuerModulus.put(key, cdata.clone());
+                    } else if (p1 == 0x02) {
+                        if (cdata.length < 1 || cdata.length > 4) return swOnly(0x6700);
+                        if (perCardIssuerExponent.containsKey(key)) return swOnly(0x6985);
+                        perCardIssuerExponent.put(key, cdata.clone());
+                    } else {
+                        return swOnly(0x6A86);
+                    }
+                    if (!ephemeralIssuance) persistCardEepromToDisk(key);
+                    return swOnly(0x9000);
+                }
+                case 0x43: {
+                    if (!walletPinValidated || walletAdminLocked) return swOnly(0x6982);
+                    String key = activeKey();
+                    if (!perCardIssuerModulus.containsKey(key) || !perCardIssuerExponent.containsKey(key)) {
+                        return swOnly(0x6985);
+                    }
+                    walletCreditChallenge = new byte[8];
+                    SECURE_RANDOM.nextBytes(walletCreditChallenge);
+                    return withSw(walletCreditChallenge.clone(), 0x9000);
                 }
                 case 0x33: {
                     if (!walletPinValidated || walletAdminLocked) return swOnly(0x6982);
@@ -7131,18 +7684,8 @@ public class BridgeServer {
                             saveCurrentCardRuntimeState();
                             return swOnly(pinTriesRemaining == 0 ? 0x6983 : (0x63C0 | pinTriesRemaining));
                         }
-                        byte[] plainSnapshot = null;
-                        if (encryptedInfo != null && encryptedInfo.length > 0 && plainInfoLen > 0) {
-                            Cipher decCipher = Cipher.getInstance("AES/CBC/NoPadding");
-                            decCipher.init(Cipher.DECRYPT_MODE, activeAesKeySpec(),
-                                    new javax.crypto.spec.IvParameterSpec(new byte[16]));
-                            plainSnapshot = Arrays.copyOf(decCipher.doFinal(encryptedInfo), plainInfoLen);
-                        }
+                        // Only the PIN changes; the profile stays encrypted under the same data key, as on the chip
                         setActiveCampusPin(new String(cdata, 2 + oldLen, newLen, StandardCharsets.UTF_8));
-                        if (plainSnapshot != null) {
-                            encryptAndStoreInfo(plainSnapshot);
-                            syncActiveCardInfoToDatabase();
-                        }
                         saveCurrentCardRuntimeState();
                         return swOnly(0x9000);
                     }
@@ -7154,8 +7697,10 @@ public class BridgeServer {
                             adminSessionValidated = false;
                             return swOnly(0x6984);
                         }
+                        byte[] campusPukRecord = pukRecordOfActiveCard(perCardCampusPuk, "CAMPUS_PUK:");
+                        if (campusPukRecord == null) return swOnly(0x6985);
                         String puk = new String(cdata, StandardCharsets.UTF_8);
-                        if (puk.length() != 8 || !adminPuk.equals(puk)) {
+                        if (cdata.length != 8 || !pukMatches(campusPukRecord, "CAMPUS_PUK:", puk)) {
                             adminSessionValidated = false;
                             pukTriesRemaining = Math.max(0, pukTriesRemaining - 1);
                             saveCurrentCardRuntimeState();
@@ -7182,23 +7727,21 @@ public class BridgeServer {
                             if ("REVOKED".equals(curStatus)) {
                                 return swOnly(0x6985);
                             }
-                            byte[] plainSnapshot = null;
-                            if (encryptedInfo != null && encryptedInfo.length > 0 && plainInfoLen > 0) {
-                                Cipher decCipher = Cipher.getInstance("AES/CBC/NoPadding");
-                                decCipher.init(Cipher.DECRYPT_MODE, activeAesKeySpec(),
-                                        new javax.crypto.spec.IvParameterSpec(new byte[16]));
-                                plainSnapshot = Arrays.copyOf(decCipher.doFinal(encryptedInfo), plainInfoLen);
-                            }
                             adminLocked = false;
                             pinTriesRemaining = 3;
                             setActiveCampusPin("123456");
                             pinValidated = false;
-                            if (plainSnapshot != null) {
-                                encryptAndStoreInfo(plainSnapshot);
-                            }
                             DatabaseManager.updateCardUnblockFromApdu(activeCardId);
                         }
                         saveCurrentCardRuntimeState();
+                        return swOnly(0x9000);
+                    }
+                    case 0x16: {
+                        if (!pinValidated || adminLocked) return swOnly(0x6982);
+                        if (cdata.length != 8) return swOnly(0x6700);
+                        if (pukRecordOfActiveCard(perCardCampusPuk, "CAMPUS_PUK:") != null) return swOnly(0x6985);
+                        perCardCampusPuk.put(activeKey(), newPukRecord("CAMPUS_PUK:", new String(cdata, StandardCharsets.UTF_8)));
+                        if (!ephemeralIssuance) persistCardEepromToDisk(activeKey());
                         return swOnly(0x9000);
                     }
                     case 0x13: {
@@ -7221,8 +7764,10 @@ public class BridgeServer {
                         return withSw(extractRsaModulusBytes(pub), 0x9000);
                     }
                     case 0x14: {
+                        // Like the applet: a locked card does not sign, so it cannot be used to log in
+                        if (adminLocked || pinTriesRemaining == 0) return swOnly(0x6983);
                         if (cdata.length < 16) return swOnly(0x6700);
-                        if (cdata.length > 16 && (!pinValidated || adminLocked)) return swOnly(0x6982);
+                        if (cdata.length > 16 && !pinValidated) return swOnly(0x6982);
                         Signature sig = Signature.getInstance("SHA1withRSA");
                         sig.initSign(rsaKeyPair.getPrivate());
                         sig.update(cdata);
@@ -7254,13 +7799,15 @@ public class BridgeServer {
                     }
                     case 0x21: {
                         if (p1 == 0x01) {
+                            // Only inside a PIN or PUK session, like the applet
+                            if (!pinValidated && !adminSessionValidated) return swOnly(0x6982);
                             return withSw(encryptedInfo, 0x9000);
                         }
                         if (!pinValidated || adminLocked) return swOnly(0x6982);
                         Cipher cipher = Cipher.getInstance("AES/CBC/NoPadding");
                         cipher.init(Cipher.DECRYPT_MODE, activeAesKeySpec(),
-                                new javax.crypto.spec.IvParameterSpec(new byte[16]));
-                        byte[] dec = cipher.doFinal(encryptedInfo);
+                                new javax.crypto.spec.IvParameterSpec(Arrays.copyOf(encryptedInfo, 16)));
+                        byte[] dec = cipher.doFinal(encryptedInfo, 16, encryptedInfo.length - 16);
                         return withSw(Arrays.copyOf(dec, plainInfoLen), 0x9000);
                     }
                     case 0x22: {
@@ -7353,7 +7900,7 @@ public class BridgeServer {
 
                         Signature sig = Signature.getInstance("SHA1withRSA");
                         sig.initSign(rsaKeyPair.getPrivate());
-                        sig.update(cdata);
+                        sig.update(receiptMessage(ins, p1, cdata));
                         byte[] sigBytes = sig.sign();
                         return withSw(sigBytes, 0x9000);
                     }
@@ -7380,7 +7927,16 @@ public class BridgeServer {
             if ("REVOKED".equals(cardStatus) || "EXPIRED".equals(cardStatus)) {
                 return swOnly(0x6985);
             }
-            if (cdata.length < 8) return swOnly(0x6700);
+            if (isCredit) {
+                // Only the issuer adds money: it signs the challenge of INS 0x43 with the amount and time
+                if (cdata.length != 8 + 128) return swOnly(0x6700);
+                byte[] challenge = walletCreditChallenge;
+                walletCreditChallenge = null;
+                if (challenge == null) return swOnly(0x6985);
+                if (!issuerSigned(challenge, cdata)) return swOnly(0x6982);
+            } else if (cdata.length < 8) {
+                return swOnly(0x6700);
+            }
             int amount = ((cdata[0] & 0xFF) << 24)
                     | ((cdata[1] & 0xFF) << 16)
                     | ((cdata[2] & 0xFF) << 8)
@@ -7422,6 +7978,24 @@ public class BridgeServer {
                     balanceBefore
             );
             return withSw(sigBytes, 0x9000);
+        }
+
+        private boolean issuerSigned(byte[] challenge, byte[] cdata) {
+            String key = activeKey();
+            byte[] mod = perCardIssuerModulus.get(key);
+            byte[] exp = perCardIssuerExponent.get(key);
+            if (mod == null || exp == null) return false;
+            try {
+                PublicKey issuer = KeyFactory.getInstance("RSA").generatePublic(
+                        new RSAPublicKeySpec(new BigInteger(1, mod), new BigInteger(1, exp)));
+                Signature sig = Signature.getInstance("SHA1withRSA");
+                sig.initVerify(issuer);
+                sig.update(challenge);
+                sig.update(cdata, 0, 8);
+                return sig.verify(Arrays.copyOfRange(cdata, 8, 8 + 128));
+            } catch (Exception e) {
+                return false;
+            }
         }
 
         private void addWalletLog(byte type, byte[] cdata) {

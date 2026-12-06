@@ -43,7 +43,7 @@ final class ApduTranslator {
             case 0x10:
                 return new String[]{"VERIFY_PIN (0x10)", "PIN"};
             case 0x11:
-                return new String[]{"CHANGE_PIN + Re-encrypt (0x11)", "PIN"};
+                return new String[]{"CHANGE_PIN (0x11)", "PIN"};
             case 0x12:
                 return new String[]{p1 == 1 ? "PUK_LOCK (0x12 P1=01)" : (p1 == 2 ? "PUK_ADMIN_SESSION (0x12 P1=02)" : "UNBLOCK_PIN_PUK (0x12 P1=00)"), "PIN"};
             case 0x13:
@@ -166,9 +166,9 @@ final class ApduTranslator {
                 int oldLen = cdata.length >= 1 ? (cdata[0] & 0xFF) : 0;
                 int newLen = (cdata.length >= 2 + oldLen) ? (cdata[1 + oldLen] & 0xFF) : 0;
                 if (oldLen > 0 && newLen > 0) {
-                    return "Đổi mã PIN (" + oldLen + " ký tự cũ → " + newLen + " ký tự mới) & tái mã hóa AES-128 nguyên tử";
+                    return "Đổi mã PIN (" + oldLen + " ký tự cũ → " + newLen + " ký tự mới, đã ẩn), bọc lại khóa dữ liệu";
                 }
-                return "Đổi mã PIN & tái mã hóa AES-128 nguyên tử";
+                return "Đổi mã PIN (đã ẩn), bọc lại khóa dữ liệu";
             }
             case 0x12:
                 if (p1 == 1) return "Khóa thẻ bằng mã PUK quản trị (" + lc + " ký tự, đã ẩn)";
@@ -286,7 +286,7 @@ final class ApduTranslator {
             case 0x10:
                 return "PIN hợp lệ — phiên làm việc trên chip đã mở";
             case 0x11:
-                return "Đổi PIN thành công và đã tái mã hóa lại dữ liệu hồ sơ";
+                return "Đổi PIN thành công; hồ sơ giữ nguyên bản mã, chỉ khóa dữ liệu được bọc lại";
             case 0x12:
                 if (p1 == 1) return "Đã khóa thẻ bằng PUK";
                 if (p1 == 2) return "Phiên quản trị PUK đã mở";

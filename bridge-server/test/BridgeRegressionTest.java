@@ -358,15 +358,17 @@ public class BridgeRegressionTest {
                 assertSw("6983", apdu("801000000431323334"));
             }
         });
-        check("virtual INS 20 accepts 1 to 240 bytes like the applet", () -> {
+        check("virtual INS 20 accepts 1 to 239 bytes like the applet", () -> {
             newCard("123456", false);
             mount(SID, INFO);
             assertSw("9000", apdu(SELECT_CAMPUS));
             assertSw("9000", apdu("8010000006313233343536"));
             assertSw("6700", apdu("8020000000"));
             assertSw("6700", apdu("80200000F1" + zeros(241)));
+            // The 16-byte IV and the padded profile must fit 256 bytes, so 240 bytes no longer fit
+            assertSw("6700", apdu("80200000F0" + zeros(240)));
             assertEquals(hex(INFO.getBytes(StandardCharsets.UTF_8)) + "9000", apdu("8021000000"));
-            assertSw("9000", apdu("80200000F0" + zeros(240)));
+            assertSw("9000", apdu("80200000EF" + zeros(239)));
         });
         check("PC station checks the PIN, reads the profile and counts the tries", () -> {
             newCard("123456", false);
@@ -382,7 +384,7 @@ public class BridgeRegressionTest {
             assertHas(reader("READ", "000000", "", ""), "\"swHex\":\"6983\"", "\"triesLeft\":0");
             assertHas(reader("READ", "123456", "", ""), "\"success\":false", "\"swHex\":\"6983\"");
             assertHas(reader("UNBLOCK", "", "", "00000000"), "\"success\":false", "\"swHex\":\"63C4\"");
-            assertHas(reader("UNBLOCK", "", "", "88888888"), "\"success\":true", "\"triesLeft\":3");
+            assertHas(reader("UNBLOCK", "", "", cardPuk()), "\"success\":true", "\"triesLeft\":3");
             assertHas(reader("READ", "123456", "", ""), "\"success\":true", "\"fullName\":\"Test Student\"");
         });
         check("PC station changes the PIN and keeps the profile", () -> {
@@ -451,7 +453,7 @@ public class BridgeRegressionTest {
             insert(r);
             assertEquals("PIN_LOCKED", DatabaseManager.getCardStatus(SID));
 
-            assertHas(reader("UNBLOCK", "", "", "88888888"), "\"success\":true", "\"dbUpdated\":true");
+            assertHas(reader("UNBLOCK", "", "", CHIP_PUK), "\"success\":true", "\"dbUpdated\":true");
             assertSw("9000", phone(SELECT_CAMPUS));
             assertEquals("ACTIVE", DatabaseManager.getCardStatus(SID));
         });
@@ -743,6 +745,8 @@ public class BridgeRegressionTest {
             newCard("123456", false);
             mount(SID, "SAME|Same Name|01/01/2003|CT7C|CNTT");
             assertSw("9000", apdu(SELECT_CAMPUS));
+            assertSw("6982", apdu("8021010000"));
+            assertSw("9000", apdu("8010000006313233343536"));
             String cipherA = apdu("8021010000");
             assertSw("9000", cipherA);
             String sid2 = "TEST02";
@@ -751,6 +755,7 @@ public class BridgeRegressionTest {
                     "123456", false, 77, 3, "", "", "", true);
             mount(sid2, "SAME|Same Name|01/01/2003|CT7C|CNTT");
             assertSw("9000", apdu(SELECT_CAMPUS));
+            assertSw("9000", apdu("8010000006313233343536"));
             String cipherB = apdu("8021010000");
             assertSw("9000", cipherB);
             assertTrue("distinct salted ciphertexts", !cipherA.equals(cipherB));
@@ -764,11 +769,11 @@ public class BridgeRegressionTest {
             insert(reader);
 
             byte[] bookPayload = bytes("010267210010");
-            byte[] attSig = sign(reader.chip.rsaKeyPair);
-            Method mAtt = BridgeServer.class.getDeclaredMethod("verifyAttendanceSignatureOnServer",
-                    String.class, byte[].class, String.class);
-            mAtt.setAccessible(true);
-            assertTrue("attendance sig rejected", !(Boolean) mAtt.invoke(null, SID, bookPayload, hex(attSig)));
+            Signature foreign = Signature.getInstance("SHA1withRSA");
+            foreign.initSign(reader.chip.rsaKeyPair.getPrivate());
+            foreign.update(BridgeServer.receiptMessage(0x31, 0x02, bookPayload));
+            byte[] attSig = foreign.sign();
+            assertTrue("attendance sig rejected", !receiptVerifies(SID, 0x31, 0x02, bookPayload, hex(attSig)));
             assertEquals(registeredCampus, DatabaseManager.getCardPublicKey(SID).modulusHex);
 
             Method mBuild = BridgeServer.class.getDeclaredMethod("buildCanonicalWalletReceipt",
@@ -822,7 +827,9 @@ public class BridgeRegressionTest {
             assertEquals("00077A109000", apdu("8042000000"));
             assertSw("9000", apdu("8033000000"));
             assertSw("9000", apdu("8010000006313233343536"));
-            assertSw("9000", apdu("80400000080000271000000BBD"));
+            assertSw("6700", apdu("80400000080000271000000BBD"));
+            assertEquals("490000", String.valueOf(card.walletBalance));
+            assertSw("9000", signedCredit(10000, 0xBBD));
             assertSw("9000", apdu("8010000006313233343536"));
             assertSw("63C2", apdu("8010000006303030303030"));
             assertSw("6982", apdu("80400000080000271000000BBE"));
@@ -935,7 +942,7 @@ public class BridgeRegressionTest {
             Method mInspect = BridgeServer.class.getDeclaredMethod("inspectCardForMonitor", String.class);
             mInspect.setAccessible(true);
             String aesJson = (String) mInspect.invoke(null, "AES_RAW");
-            assertTrue("AES inspect succeeded", aesJson.contains("\"ok\":true") && aesJson.contains("\"action\":\"AES_RAW\""));
+            assertHas(aesJson, "\"ok\":false", "\"action\":\"AES_RAW\"", "\"sw\":\"6982\"", "\"cipherLen\":0");
             String rsaJson = (String) mInspect.invoke(null, "RSA_CAMPUS");
             assertTrue("RSA campus inspect succeeded", rsaJson.contains("\"ok\":true") && rsaJson.contains("\"modulusLen\":128"));
             String walletRsaJson = (String) mInspect.invoke(null, "RSA_WALLET");
@@ -977,7 +984,7 @@ public class BridgeRegressionTest {
             assertTrue("has PIN tries meaning", json.contains("còn 2 lần"));
             assertTrue("hides PIN digits in cmdMeaning", json.contains("\"cmdMeaning\":\"Xác thực mã PIN (6 ký tự, đã ẩn giá trị)\""));
         });
-        check("chip memory dump returns public AES/RSA without PIN and full profile/wallet with PIN", () -> {
+        check("chip memory dump returns RSA keys without PIN, and AES ciphertext, profile and wallet only with PIN", () -> {
             walletCard(500000);
             mount(SID, INFO);
             Method mDump = BridgeServer.class.getDeclaredMethod("dumpActiveChipJson", String.class, String.class);
@@ -985,13 +992,14 @@ public class BridgeRegressionTest {
 
             String pubDump = (String) mDump.invoke(null, "", "");
             assertTrue("public dump ok", pubDump.contains("\"ok\":true") && pubDump.contains("\"cardPresent\":true"));
-            assertTrue("has raw AES ciphertext", !pubDump.contains("\"aesCipherLen\":0"));
+            assertTrue("no AES ciphertext without the PIN", pubDump.contains("\"aesCipherLen\":0"));
             assertTrue("has campus & wallet RSA keys", pubDump.contains("\"modulusLen\":128"));
             assertTrue("did not unlock without PIN", pubDump.contains("\"pinVerified\":false"));
             assertTrue("no PIN try consumed", pubDump.contains("\"triesLeft\":3"));
 
             String fullDump = (String) mDump.invoke(null, "123456", "123456");
             assertTrue("full dump unlocked", fullDump.contains("\"pinVerified\":true"));
+            assertTrue("AES ciphertext with the PIN", !fullDump.contains("\"aesCipherLen\":0"));
             assertTrue("has decrypted profile", fullDump.contains("Test Student") && fullDump.contains("\"trainingScore\":77") && fullDump.contains("\"attendanceCount\":3"));
             assertTrue("has wallet balance", fullDump.contains("\"balance\":500000"));
             assertTrue("masks RSA private key in virtual EEPROM", !fullDump.contains("123456") && fullDump.contains("ẩn bảo mật"));
@@ -1009,7 +1017,8 @@ public class BridgeRegressionTest {
         check("chip memory view gets the exact profile bytes the card encrypted, only with the PIN", () -> {
             Method mDump = BridgeServer.class.getDeclaredMethod("dumpActiveChipJson", String.class, String.class);
             mDump.setAccessible(true);
-            // Accented letters take several bytes; a 48-byte profile gets one more full block of padding
+            // Accented letters take several bytes; a 48-byte profile gets one more full block of padding.
+            // The raw bytes start with the 16-byte IV.
             String fullBlocks = SID + "|" + "A".repeat(20) + "|01/01/2003|CT7C|CNTT";
             assertEquals("48", String.valueOf(fullBlocks.length()));
             for (String info : new String[]{INFO, SID + "|Vũ Ngọc Hải|01/01/2003|CT7C|CNTT", fullBlocks}) {
@@ -1018,7 +1027,7 @@ public class BridgeRegressionTest {
                 byte[] plain = info.getBytes(StandardCharsets.UTF_8);
                 String open = (String) mDump.invoke(null, "123456", "123456");
                 assertHas(open, "\"profileHex\":\"" + hex(plain) + "\"",
-                        "\"aesCipherLen\":" + (plain.length / 16 + 1) * 16 + ",", "[Khóa bí mật AES-128");
+                        "\"aesCipherLen\":" + (16 + (plain.length / 16 + 1) * 16) + ",", "[Khóa bí mật AES-128");
                 assertHas((String) mDump.invoke(null, "", ""), "\"profileHex\":\"\"");
             }
         });
@@ -1138,7 +1147,7 @@ public class BridgeRegressionTest {
             assertSw("9000", apdu(SELECT_CAMPUS));
             assertSw("9000", apdu("8010000006313233343536"));
             assertSw("9000", apdu("801100000E0631323334353606383839393030"));
-            assertSw("9000", apdu("80120000083838383838383838"));
+            assertSw("9000", apdu("8012000008" + hex(cardPuk().getBytes(StandardCharsets.UTF_8))));
 
             BridgeServer.VirtualSmartCardEmulator restarted = new BridgeServer.VirtualSmartCardEmulator(true);
             restarted.loadSnapshot(SID, INFO, "");
@@ -1173,6 +1182,138 @@ public class BridgeRegressionTest {
             assertSw("9000", apdu("8010000006313233343536"));
             assertEquals("0001D4C09000", apdu("8042000000"));
             assertEquals("1", String.valueOf(DatabaseManager.getAuditLogsJson(SID, 50).split("ISSUE_CARD", -1).length - 1));
+        });
+        check("issuance gives every card its own PUK and the old shared 88888888 no longer unblocks it", () -> {
+            newCard("123456", false);
+            exec("DELETE FROM cards WHERE student_id = '" + SID + "'");
+            String issued = issue("Nguyễn Văn An", "15/08/2003", 0, "");
+            assertHas(issued, "200|");
+            String own = DatabaseManager.getCardPuk(SID);
+            assertTrue("8-digit PUK " + own, own != null && own.matches("[0-9]{8}"));
+            assertTrue("not the shared PUK", !"88888888".equals(own));
+            assertHas(issued, own);
+            assertSw("9000", apdu(SELECT_CAMPUS));
+            assertSw("63C4", apdu("80120000083838383838383838"));
+            assertSw("9000", apdu("8012000008" + hex(own.getBytes(StandardCharsets.UTF_8))));
+            assertSw("9000", apdu(SELECT_WALLET));
+            assertSw("63C4", apdu("80120000083838383838383838"));
+            assertSw("9000", apdu("8012000008" + hex(own.getBytes(StandardCharsets.UTF_8))));
+        });
+        check("a chip without a PUK refuses unblock, and its PUK can be set only once", () -> {
+            BridgeServer.VirtualSmartCardEmulator chip = new FakeReader().chip;
+            chip.activeCardId = "";
+            String puk = hex("13572468".getBytes(StandardCharsets.UTF_8));
+            for (String select : new String[]{SELECT_CAMPUS, SELECT_WALLET}) {
+                assertSw("9000", hex(chip.processApdu(bytes(select))));
+                assertSw("6985", hex(chip.processApdu(bytes("8012000008" + puk))));
+                assertSw("6982", hex(chip.processApdu(bytes("8016000008" + puk))));
+                assertSw("9000", hex(chip.processApdu(bytes("8010000006313233343536"))));
+                assertSw("9000", hex(chip.processApdu(bytes("8016000008" + puk))));
+                assertSw("6985", hex(chip.processApdu(bytes("8016000008" + hex("99999999".getBytes(StandardCharsets.UTF_8))))));
+                assertSw("63C4", hex(chip.processApdu(bytes("80120000083939393939393939"))));
+                assertSw("9000", hex(chip.processApdu(bytes("8012000008" + puk))));
+            }
+        });
+        check("the wallet adds money only with a fresh issuer signature over its challenge", () -> {
+            newCard("123456", false);
+            mount(SID, INFO);
+            assertSw("9000", apdu(SELECT_WALLET));
+            assertSw("6982", apdu("8043000000"));
+            assertSw("9000", apdu("8010000006313233343536"));
+            int before = card.walletBalance;
+            BridgeServer.CreditApproval ok = BridgeServer.approveCredit(c -> card.processApdu(c), 20000, 0x1001);
+            assertEquals("9000", String.format("%04X", ok.sw));
+            byte[] tampered = ok.data.clone();
+            tampered[2] ^= 0x01; // other amount than the issuer signed
+            assertSw("6982", apdu("80400000" + String.format("%02X", tampered.length) + hex(tampered)));
+            assertEquals(String.valueOf(before), String.valueOf(card.walletBalance));
+
+            assertSw("9000", apdu("8010000006313233343536"));
+            BridgeServer.CreditApproval approval = BridgeServer.approveCredit(c -> card.processApdu(c), 20000, 0x1002);
+            String signed = "80400000" + String.format("%02X", approval.data.length) + hex(approval.data);
+            assertSw("9000", apdu(signed));
+            assertEquals(String.valueOf(before + 20000), String.valueOf(card.walletBalance));
+            assertSw("9000", apdu("8010000006313233343536"));
+            assertSw("6985", apdu(signed)); // replay: the challenge was used up
+            assertSw("9000", apdu("8043000000"));
+            assertSw("6982", apdu(signed)); // an old approval does not fit a new challenge
+            assertEquals(String.valueOf(before + 20000), String.valueOf(card.walletBalance));
+
+            KeyPairGenerator g = KeyPairGenerator.getInstance("RSA");
+            g.initialize(1024);
+            KeyPair forger = g.generateKeyPair();
+            assertSw("9000", apdu("8010000006313233343536"));
+            String challenge = apdu("8043000000");
+            assertSw("9000", challenge);
+            byte[] body = bytes("00004E20" + "00001003");
+            Signature s = Signature.getInstance("SHA1withRSA");
+            s.initSign(forger.getPrivate());
+            s.update(bytes(challenge.substring(0, 16)));
+            s.update(body);
+            assertSw("6982", apdu("8040000088" + hex(body) + hex(s.sign())));
+            assertEquals(String.valueOf(before + 20000), String.valueOf(card.walletBalance));
+        });
+        check("phones may not send PUK, personalisation or top-up commands to a card", () -> {
+            for (String c : new String[]{"8012000008", "8016000008", "8040000088", "8043000000"}) {
+                assertTrue(c, BridgeServer.isIssuerOnlyApdu(bytes(c)));
+            }
+            for (String c : new String[]{"8010000006", "8041000008", "8042000000", "8021000000", SELECT_CAMPUS, "0012000000"}) {
+                assertTrue(c, !BridgeServer.isIssuerOnlyApdu(bytes(c)));
+            }
+            assertTrue("short", !BridgeServer.isIssuerOnlyApdu(new byte[]{(byte) 0x80}));
+        });
+        check("student data needs a card session and shows only the student's own records", () -> {
+            newCard("123456", false);
+            FakeExchange none = new FakeExchange(null);
+            assertEquals("null", String.valueOf(BridgeServer.requireViewer(none, SID)));
+            assertEquals("401", String.valueOf(none.code));
+            FakeExchange forged = new FakeExchange("Bearer deadbeef");
+            assertEquals("null", String.valueOf(BridgeServer.requireViewer(forged, "")));
+            assertEquals("401", String.valueOf(forged.code));
+
+            String token = BridgeServer.newStudentSession(SID.toLowerCase(java.util.Locale.ROOT));
+            assertEquals(SID, BridgeServer.requireViewer(new FakeExchange("Bearer " + token), SID));
+            assertEquals(SID, BridgeServer.requireViewer(new FakeExchange("Bearer " + token), ""));
+            FakeExchange other = new FakeExchange("Bearer " + token);
+            assertEquals("null", String.valueOf(BridgeServer.requireViewer(other, "VICTIM")));
+            assertEquals("403", String.valueOf(other.code));
+
+            assertEquals("CT1|An|||CNTT", BridgeServer.publicReaderStudentInfo("CT1|An|15/08/2003|CT7C|CNTT"));
+            assertEquals("", BridgeServer.publicReaderStudentInfo(null));
+            assertEquals("CT1", BridgeServer.publicReaderStudentInfo("CT1|An"));
+
+            exec("DELETE FROM book_loans WHERE book_code IN (4097, 4098)");
+            DatabaseManager.upsertCardAtomic("VICTIM", "Nạn Nhân", "01/01/2003", "CT7C", "CNTT", "123456",
+                    false, 77, 0, "", "", "", true);
+            assertTrue("own loan", DatabaseManager.updateBookLoan(4097, SID, "Sách A", "Tác giả", true, 1000L, "AA"));
+            assertTrue("other loan", DatabaseManager.updateBookLoan(4098, "VICTIM", "Sách B", "Tác giả", true, 1000L, "BB"));
+            String mine = DatabaseManager.getBooksJson(SID);
+            assertHas(mine, "\"studentId\":\"" + SID + "\"", "Sách B");
+            assertTrue("other borrower hidden", !mine.contains("VICTIM") && !mine.contains("Nạn Nhân"));
+            assertHas(DatabaseManager.getBooksJson(null), "VICTIM", "Nạn Nhân");
+            exec("DELETE FROM book_loans WHERE book_code IN (4097, 4098)");
+        });
+        check("an admin password hashed by an older version still logs in and moves to PBKDF2", () -> {
+            exec("DELETE FROM admin_accounts WHERE username = 'legacy_adm'");
+            String salt = DatabaseManager.generateSalt();
+            try (Connection c = DatabaseManager.getConnection(); PreparedStatement ps = c.prepareStatement(
+                    "INSERT INTO admin_accounts (username, password_hash, salt, full_name, role) VALUES ('legacy_adm', ?, ?, 'Cũ', 'ADMIN')")) {
+                ps.setString(1, DatabaseManager.legacySha256Hash("Old#Pass1", salt));
+                ps.setString(2, salt);
+                ps.executeUpdate();
+            }
+            assertTrue("wrong password", DatabaseManager.authenticateAdmin("legacy_adm", "Old#Pass2") == null);
+            assertTrue("legacy login", DatabaseManager.authenticateAdmin("legacy_adm", "Old#Pass1") != null);
+            String stored;
+            try (Connection c = DatabaseManager.getConnection(); PreparedStatement ps = c.prepareStatement(
+                    "SELECT password_hash FROM admin_accounts WHERE username = 'legacy_adm'"); ResultSet rs = ps.executeQuery()) {
+                rs.next();
+                stored = rs.getString(1);
+            }
+            assertTrue("moved to PBKDF2: " + stored, stored.startsWith("pbkdf2$"));
+            assertTrue("login after move", DatabaseManager.authenticateAdmin("legacy_adm", "Old#Pass1") != null);
+            assertTrue("wrong after move", DatabaseManager.authenticateAdmin("legacy_adm", "Old#Pass2") == null);
+            exec("DELETE FROM admin_accounts WHERE username = 'legacy_adm'");
         });
         check("the web console refuses a bad or duplicate new card before it touches the reader", () -> {
             newCard("123456", false);
@@ -1211,8 +1352,8 @@ public class BridgeRegressionTest {
             assertHas(update("Trần Thị Bình", "CT7D", 90, "11111111"), "403|", "Còn 4 lần");
             assertEquals("Test Student|01/01/2003|CT7C|CNTT", profileRow());
             assertHas(update("Trần Thị Bình", "CT7D", 90, "1234"), "400|", "8 chữ số");
-            assertHas(update("Trần Thị Bình", "CT7D", 101, "88888888"), "400|", "rèn luyện");
-            assertHas(update("Trần Thị Bình", "CT7D", 90, "88888888"), "200|");
+            assertHas(update("Trần Thị Bình", "CT7D", 101, cardPuk()), "400|", "rèn luyện");
+            assertHas(update("Trần Thị Bình", "CT7D", 90, cardPuk()), "200|");
             assertEquals("Trần Thị Bình|01/01/2003|CT7D|CNTT", profileRow());
             assertEquals("123456|90|3|0|ACTIVE", row());
             assertSw("9000", apdu(SELECT_CAMPUS));
@@ -1220,7 +1361,7 @@ public class BridgeRegressionTest {
             assertEquals(SID + "|Trần Thị Bình|01/01/2003|CT7D|CNTT", text(apdu("8021000000")));
             assertEquals("1", String.valueOf(DatabaseManager.getAuditLogsJson(SID, 50).split("UPDATE_CARD", -1).length - 1));
             assertTrue("locked", DatabaseManager.lockCardByPuk(SID, "admin", "ADMIN"));
-            assertHas(update("Lê Văn C", "CT7D", 90, "88888888"), "409|", "khóa");
+            assertHas(update("Lê Văn C", "CT7D", 90, cardPuk()), "409|", "khóa");
             assertEquals("Trần Thị Bình|01/01/2003|CT7D|CNTT", profileRow());
         });
         check("the web console locks and unblocks both applets with the admin PUK and the DB follows", () -> {
@@ -1228,22 +1369,22 @@ public class BridgeRegressionTest {
             mount(SID, INFO);
             assertHas(puk("12345678", "LOCK"), "403|", "Sai mã PUK");
             assertEquals("123456|77|3|0|ACTIVE", row());
-            assertHas(puk("88888888", "LOCK"), "200|");
+            assertHas(puk(cardPuk(), "LOCK"), "200|");
             assertEquals("123456|77|3|1|PIN_LOCKED", row());
             assertSw("9000", apdu(SELECT_CAMPUS));
             assertTrue("campus PIN refused", !apdu("8010000006313233343536").endsWith("9000"));
             assertSw("9000", apdu(SELECT_WALLET));
             assertTrue("wallet PIN refused", !apdu("8010000006313233343536").endsWith("9000"));
-            assertHas(puk("88888888", "UNBLOCK"), "200|", "123456");
+            assertHas(puk(cardPuk(), "UNBLOCK"), "200|", "123456");
             assertEquals("123456|77|3|0|ACTIVE", row());
             assertSw("9000", apdu(SELECT_CAMPUS));
             assertSw("9000", apdu("8010000006313233343536"));
             assertSw("9000", apdu(SELECT_WALLET));
             assertSw("9000", apdu("8010000006313233343536"));
-            assertHas(puk("88888888", "UNPLUG"), "400|");
+            assertHas(puk(cardPuk(), "UNPLUG"), "400|");
             assertTrue("revoked", DatabaseManager.revokeCard(SID, "lost", "admin", "ADMIN"));
-            assertHas(puk("88888888", "UNBLOCK"), "409|", "thu hồi");
-            assertHas(puk("88888888", "LOCK"), "409|");
+            assertHas(puk(cardPuk(), "UNBLOCK"), "409|", "thu hồi");
+            assertHas(puk(cardPuk(), "LOCK"), "409|");
         });
         check("the web console unlocks only the wallet and keeps the campus PIN", () -> {
             newCard("123456", false);
@@ -1254,7 +1395,7 @@ public class BridgeRegressionTest {
             assertSw("9000", apdu(SELECT_WALLET));
             for (int i = 0; i < 3; i++) apdu("8010000006303030303030");
             assertTrue("wallet locked", !apdu("8010000006313233343536").endsWith("9000"));
-            assertHas(puk("88888888", "UNLOCK_WALLET"), "200|", "PIN Ví về 123456");
+            assertHas(puk(cardPuk(), "UNLOCK_WALLET"), "200|", "PIN Ví về 123456");
             assertSw("9000", apdu(SELECT_WALLET));
             assertSw("9000", apdu("8010000006313233343536"));
             assertSw("9000", apdu(SELECT_CAMPUS));
@@ -1275,6 +1416,234 @@ public class BridgeRegressionTest {
             assertSw("9000", apdu("8010000006313233343536"));
             assertEquals(INFO, text(apdu("8021000000")));
             assertHas(reissue("NOBODY"), "404|");
+        });
+
+        check("the APDU Monitor shows no PIN or PUK, only their length", () -> {
+            BridgeServer.clearApduTrace();
+            BridgeServer.recordApduTrace("PHONE", bytes("8010000006313233343536"), new byte[0], 0x9000, 1L);
+            BridgeServer.recordApduTrace("PC_INSPECT", bytes("801100000E0631323334353606363534333231"), new byte[0], 0x9000, 1L);
+            BridgeServer.recordApduTrace("PC_INSPECT", bytes("80120000083837363534333231"), new byte[0], 0x9000, 1L);
+            BridgeServer.recordApduTrace("PC_INSPECT", bytes("80160000083837363534333231"), new byte[0], 0x9000, 1L);
+            BridgeServer.recordApduTrace("PC_INSPECT", bytes("8016020003010001"), new byte[0], 0x9000, 1L);
+            String json = BridgeServer.getApduTraceJsonSince(0L);
+            for (String secret : new String[]{"31 32 33 34 35 36", "36 35 34 33 32 31", "38 37 36 35", "313233", "383736", "87654321"}) {
+                assertTrue("leaks " + secret + ": " + json, !json.contains(secret));
+            }
+            assertHas(json, "80 10 00 00 06 ** ** ** ** ** **", "80 16 00 00 08 ** ** ** ** ** ** ** **");
+            // Edge: the issuer key exponent of INS 16 P1=02 is public and stays readable
+            assertHas(json, "80 16 02 00 03 01 00 01");
+            Method line = BridgeServer.class.getDeclaredMethod("formatApduTraceLine", String.class, byte[].class, byte[].class);
+            line.setAccessible(true);
+            String kiosk = (String) line.invoke(null, "VERIFY PIN", bytes("8010000006313233343536"), bytes("9000"));
+            assertTrue("kiosk trace leaks the PIN: " + kiosk, !kiosk.contains("313233343536"));
+            assertHas(kiosk, "8010000006************");
+        });
+        check("a borrow receipt cannot record the book as returned", () -> {
+            newCard("123456", false);
+            mount(SID, INFO);
+            assertSw("9000", apdu(SELECT_CAMPUS));
+            assertSw("9000", apdu("8010000006313233343536"));
+            long ts = System.currentTimeMillis() / 1000L;
+            String payloadHex = "0A01" + String.format("%08X", ts);
+            String borrow = apdu("8031020006" + payloadHex);
+            assertSw("9000", borrow);
+            String sig = borrow.substring(0, borrow.length() - 4);
+            byte[] payload = bytes(payloadHex);
+            assertTrue("borrow receipt accepted as a borrow", receiptVerifies(SID, 0x31, 0x02, payload, sig));
+            assertTrue("borrow receipt refused as a return", !receiptVerifies(SID, 0x32, 0x01, payload, sig));
+            String body = "{\"studentId\":\"" + SID + "\",\"bookCode\":2561,\"bookTitle\":\"T\",\"author\":\"A\","
+                    + "\"timestampSeconds\":" + ts + ",\"rsaSignatureHex\":\"" + sig + "\",\"borrowed\":";
+            String own = "Bearer " + BridgeServer.newStudentSession(SID);
+            exec("DELETE FROM book_loans WHERE book_code = 2561");
+            assertHas(http("POST", "/api/books", body + "false}", own), "403|", "INVALID_RSA_SIGNATURE");
+            // Edge: the same receipt still records the borrow it was made for
+            assertHas(http("POST", "/api/books", body + "true}", own), "200|");
+        });
+        check("a chip on the reader cannot vouch for itself with the key it reports", () -> {
+            newCard("123456", false);
+            FakeReader reader = new FakeReader();
+            insert(reader);
+            assertTrue("self-reported key accepted", !verify(SID, sign(reader.chip.rsaKeyPair)));
+            // Edge: once its key is the one registered for the student, the same chip logs in
+            String modulus = ((RSAPublicKey) reader.chip.rsaKeyPair.getPublic()).getModulus().toString(16).toUpperCase();
+            assertTrue("key stored", DatabaseManager.updateCardPublicKey(SID, modulus, "010001"));
+            assertTrue("registered key accepted", verify(SID, sign(reader.chip.rsaKeyPair)));
+        });
+        check("a PIN-locked virtual card does not sign a login challenge", () -> {
+            newCard("123456", false);
+            mount(SID, INFO);
+            assertSw("9000", apdu(SELECT_CAMPUS));
+            String challenge = "80140000" + "10" + "00112233445566778899AABBCCDDEEFF";
+            assertSw("9000", apdu(challenge));
+            for (int i = 0; i < 3; i++) apdu("8010000006303030303030");
+            assertSw("6983", apdu(challenge));
+        });
+        check("changing or unblocking the virtual card PIN keeps the profile ciphertext", () -> {
+            newCard("123456", false);
+            mount(SID, INFO);
+            assertSw("9000", apdu(SELECT_CAMPUS));
+            assertSw("9000", apdu("8010000006313233343536"));
+            String c0 = apdu("8021010000");
+            assertSw("9000", c0);
+            assertSw("9000", apdu("801100000E0631323334353606363534333231"));
+            assertEquals(c0, apdu("8021010000"));
+            assertEquals(INFO, text(apdu("8021000000")));
+            // Edge: lock the new PIN, unblock with the PUK, and the default PIN opens the same ciphertext
+            assertSw("9000", apdu(SELECT_CAMPUS));
+            for (int i = 0; i < 3; i++) apdu("8010000006303030303030");
+            assertSw("9000", apdu("8012000008" + hex(cardPuk().getBytes(StandardCharsets.UTF_8))));
+            assertSw("9000", apdu("8010000006313233343536"));
+            assertEquals(c0, apdu("8021010000"));
+            assertEquals(INFO, text(apdu("8021000000")));
+        });
+        check("a phone sends card commands only with the session of the card's student", () -> {
+            newCard("123456", false);
+            mount(SID, INFO);
+            assertHas(http("POST", "/api/apdu", "{\"apdu\":\"" + SELECT_CAMPUS + "\"}", null), "200|", "9000");
+            assertHas(http("POST", "/api/apdu", "{\"apdu\":\"8010000006313233343536\"}", null), "401|");
+            String victim = BridgeServer.newStudentSession("VICTIM");
+            assertHas(http("POST", "/api/apdu", "{\"apdu\":\"8010000006313233343536\"}", "Bearer " + victim), "403|");
+            String own = BridgeServer.newStudentSession(SID);
+            assertHas(http("POST", "/api/apdu", "{\"apdu\":\"8010000006313233343536\"}", "Bearer " + own), "200|", "9000");
+            assertHas(http("POST", "/api/apdu", "{\"apdu\":\"80140000100011223344556677889900AABBCCDDEEFF\"}", null), "200|");
+            // Edge: only an exact 16-byte challenge is open; a longer one would be a signature of chosen data
+            assertHas(http("POST", "/api/apdu", "{\"apdu\":\"8014000011001122334455667788990011AABBCCDDEEFF\"}", null), "401|");
+            assertTrue("0x13 P1=00 generates a key", !BridgeServer.isPreLoginApdu(bytes("8013000000")));
+            assertTrue("0x13 P1=01 reads the key", BridgeServer.isPreLoginApdu(bytes("8013010000")));
+        });
+        check("attendance sessions and precheck need the student's own card session", () -> {
+            newCard("123456", false);
+            mount(SID, INFO);
+            String path = "/api/attendance/active-sessions?studentId=" + SID;
+            assertHas(http("GET", path, null, null), "401|");
+            assertHas(http("GET", path, null, "Bearer " + BridgeServer.newStudentSession("VICTIM")), "403|");
+            assertHas(http("GET", path, null, "Bearer " + BridgeServer.newStudentSession(SID)), "200|");
+            String pre = "{\"studentId\":\"" + SID + "\",\"sessionId\":0,\"method\":\"OTP\",\"otpCode\":\"000000\"}";
+            assertHas(http("POST", "/api/attendance/precheck", pre, null), "401|");
+            assertHas(http("POST", "/api/attendance/precheck", pre, "Bearer " + BridgeServer.newStudentSession("VICTIM")), "403|");
+            String ownPre = http("POST", "/api/attendance/precheck", pre, "Bearer " + BridgeServer.newStudentSession(SID));
+            assertTrue("own precheck refused: " + ownPre, !ownPre.startsWith("401|") && !ownPre.contains("\"FORBIDDEN\""));
+            // Edge: without a studentId the session's own student is used
+            String noId = http("GET", "/api/attendance/active-sessions", null, "Bearer " + BridgeServer.newStudentSession(SID));
+            assertHas(noId, "200|");
+        });
+        check("admin login waits 5 minutes after 5 wrong passwords in a row", () -> {
+            long now = 1_000_000L;
+            String key = "throttle-test|10.0.0.1";
+            for (int i = 0; i < BridgeServer.ADMIN_LOGIN_MAX_FAILURES - 1; i++) BridgeServer.recordAdminLoginFailure(key, now);
+            assertEquals("0", String.valueOf(BridgeServer.adminLoginRetryAfterMs(key, now)));
+            BridgeServer.recordAdminLoginFailure(key, now);
+            assertEquals(String.valueOf(BridgeServer.ADMIN_LOGIN_LOCK_MS), String.valueOf(BridgeServer.adminLoginRetryAfterMs(key, now)));
+            assertEquals("0", String.valueOf(BridgeServer.adminLoginRetryAfterMs(key, now + BridgeServer.ADMIN_LOGIN_LOCK_MS)));
+            BridgeServer.recordAdminLoginFailure(key, now + BridgeServer.ADMIN_LOGIN_LOCK_MS);
+            assertEquals("0", String.valueOf(BridgeServer.adminLoginRetryAfterMs(key, now + BridgeServer.ADMIN_LOGIN_LOCK_MS)));
+
+            String wrong = "{\"username\":\"ghost\",\"password\":\"bad-pass\"}";
+            for (int i = 0; i < BridgeServer.ADMIN_LOGIN_MAX_FAILURES; i++) assertHas(http("POST", "/api/auth/admin-login", wrong, null), "401|");
+            assertHas(http("POST", "/api/auth/admin-login", wrong, null), "429|", "TOO_MANY_ATTEMPTS");
+            // Edge: the locked name does not lock another account
+            assertHas(http("POST", "/api/auth/admin-login", "{\"username\":\"admin\",\"password\":\"bad-pass\"}", null), "401|");
+        });
+        check("the default admin password must be replaced before the console can be used", () -> {
+            assertTrue("login page shows the default password", !http("GET", "/", null, null).contains("admin123"));
+            String login = http("POST", "/api/auth/admin-login", "{\"username\":\"admin\",\"password\":\"admin123\"}", null);
+            assertHas(login, "200|", "\"mustChangePassword\":true");
+            String token = "Bearer " + between(login, "\"token\":\"", "\"");
+            assertHas(http("GET", "/api/apdu/logs", null, token), "403|", "PASSWORD_CHANGE_REQUIRED");
+            assertEquals("null", String.valueOf(BridgeServer.requireViewer(new FakeExchange(token), SID)));
+            assertHas(http("GET", "/api/auth/me", null, token), "200|", "\"mustChangePassword\":true");
+            assertHas(http("POST", "/api/admin/change-password", "{\"oldPassword\":\"admin123\",\"newPassword\":\"admin123\"}", token), "400|");
+            assertHas(http("POST", "/api/admin/change-password", "{\"oldPassword\":\"admin123\",\"newPassword\":\"Kh0a-Moi-2026\"}", token), "200|");
+            assertHas(http("GET", "/api/apdu/logs", null, token), "200|");
+            // Edge: a login with the new password is not asked to change it again
+            String again = http("POST", "/api/auth/admin-login", "{\"username\":\"admin\",\"password\":\"Kh0a-Moi-2026\"}", null);
+            assertHas(again, "200|", "\"mustChangePassword\":false");
+            assertHas(http("POST", "/api/auth/admin-login", "{\"username\":\"admin\",\"password\":\"admin123\"}", null), "401|");
+        });
+
+        check("an old return receipt cannot clear a later loan of the same book", () -> {
+            newCard("123456", false);
+            mount(SID, INFO);
+            exec("DELETE FROM book_loans WHERE book_code = 2562");
+            String own = "Bearer " + BridgeServer.newStudentSession(SID);
+            long now = System.currentTimeMillis() / 1000L;
+            String borrow1 = bookReceipt(0x31, 0x02, 0x0A02, now - 20);
+            String return1 = bookReceipt(0x32, 0x01, 0x0A02, now - 10);
+            String borrow2 = bookReceipt(0x31, 0x02, 0x0A02, now);
+            assertHas(http("POST", "/api/books", bookBody(0x0A02, now - 20, borrow1, true), own), "200|");
+            assertHas(http("POST", "/api/books", bookBody(0x0A02, now - 10, return1, false), own), "200|");
+            assertHas(http("POST", "/api/books", bookBody(0x0A02, now, borrow2, true), own), "200|");
+            assertHas(http("POST", "/api/books", bookBody(0x0A02, now - 10, return1, false), own), "409|", "REPLAYED_RECEIPT");
+            assertHas(http("GET", "/api/books", null, own), "\"bookCode\":2562", "\"borrowed\":true");
+            // Edge: a receipt older than 5 minutes is refused, and nobody without the student's session may post one
+            String old = bookReceipt(0x32, 0x01, 0x0A02, now - 1000);
+            assertHas(http("POST", "/api/books", bookBody(0x0A02, now - 1000, old, false), own), "409|", "STALE_RECEIPT");
+            assertHas(http("POST", "/api/books", bookBody(0x0A02, now - 10, return1, false), null), "401|");
+            assertEquals("null", String.valueOf(BridgeServer.bookReceiptRejection(now, now, now - 1)));
+            assertEquals("REPLAYED_RECEIPT", BridgeServer.bookReceiptRejection(now, now, now));
+            assertEquals("STALE_RECEIPT", BridgeServer.bookReceiptRejection(now - 301, now, 0));
+        });
+        check("a student session cannot write to a blank card on the reader", () -> {
+            newCard("123456", false);
+            FakeReader blank = new FakeReader();
+            insert(blank);
+            String student = "Bearer " + BridgeServer.newStudentSession(SID);
+            assertHas(http("POST", "/api/apdu", "{\"apdu\":\"8010000006313233343536\"}", student), "403|", "CARD_NOT_ISSUED");
+            assertHas(http("POST", "/api/apdu", "{\"apdu\":\"80200000034142\"}", student), "403|", "CARD_NOT_ISSUED");
+            // Edge: the pre-login commands still reach the card
+            assertHas(http("POST", "/api/apdu", "{\"apdu\":\"" + SELECT_CAMPUS + "\"}", null), "200|");
+        });
+        check("the APDU reply to the phone does not echo the PIN", () -> {
+            newCard("123456", false);
+            mount(SID, INFO);
+            String own = "Bearer " + BridgeServer.newStudentSession(SID);
+            http("POST", "/api/apdu", "{\"apdu\":\"" + SELECT_CAMPUS + "\"}", own);
+            String reply = http("POST", "/api/apdu", "{\"apdu\":\"8010000006313233343536\"}", own);
+            assertHas(reply, "200|", "\"command\":\"8010000006************\"", "9000");
+            assertTrue("reply echoes the PIN: " + reply, !reply.contains("313233343536"));
+            // Edge: a command without a secret is echoed as sent
+            assertHas(http("POST", "/api/apdu", "{\"apdu\":\"8013010000\"}", own), "\"command\":\"8013010000\"");
+        });
+        check("load-scr reads only scripts inside the scripts folder", () -> {
+            File work = java.nio.file.Files.createTempDirectory("scr-test").toFile();
+            File dir = new File(work, "scripts-test");
+            new File(dir, "sub").mkdirs();
+            assertTrue("../ escapes", BridgeServer.scriptFileIn(dir, "../secret.txt") == null);
+            assertTrue("deep ../ escapes", BridgeServer.scriptFileIn(dir, "sub/../../x.scr") == null);
+            assertTrue("absolute path escapes", BridgeServer.scriptFileIn(dir, new File(work, "x.scr").getAbsolutePath()) == null);
+            // Edge: a script in a subfolder is allowed
+            assertTrue("subfolder script", BridgeServer.scriptFileIn(dir, "sub/a.scr") != null);
+            assertTrue("plain script", BridgeServer.scriptFileIn(dir, "a.scr") != null);
+        });
+        check("logging out ends the student session on the bridge at once", () -> {
+            newCard("123456", false);
+            mount(SID, INFO);
+            String token = BridgeServer.newStudentSession(SID);
+            String other = BridgeServer.newStudentSession(SID);
+            String path = "/api/attendance/active-sessions?studentId=" + SID;
+            assertHas(http("GET", path, null, "Bearer " + token), "200|");
+            assertHas(http("POST", "/api/auth/student-logout", "{}", "Bearer " + token), "200|");
+            assertHas(http("GET", path, null, "Bearer " + token), "401|");
+            // Edge: a logout without a token changes nothing, and another session of the student stays valid
+            assertHas(http("POST", "/api/auth/student-logout", "{}", null), "200|");
+            assertHas(http("GET", path, null, "Bearer " + other), "200|");
+        });
+        check("each profile write on the virtual card gets a new IV", () -> {
+            newCard("123456", false);
+            mount(SID, INFO);
+            assertSw("9000", apdu(SELECT_CAMPUS));
+            assertSw("9000", apdu("8010000006313233343536"));
+            String a = apdu("8021010000");
+            String info = hex(INFO.getBytes(StandardCharsets.UTF_8));
+            assertSw("9000", apdu("80200000" + String.format("%02X", INFO.length()) + info));
+            String b = apdu("8021010000");
+            assertTrue("same raw bytes after a new write: " + a, !a.equals(b) && !a.substring(0, 32).equals(b.substring(0, 32)));
+            assertEquals(info + "9000", apdu("8021000000"));
+            // Edge: mounting the same card again keeps the stored IV and ciphertext
+            mount(SID, INFO);
+            assertSw("9000", apdu(SELECT_CAMPUS));
+            assertSw("9000", apdu("8010000006313233343536"));
+            assertEquals(b, apdu("8021010000"));
         });
 
         System.out.println("total=" + (passed + failed) + " passed=" + passed + " failed=" + failed);
@@ -1327,6 +1696,58 @@ public class BridgeRegressionTest {
         m.invoke(null);
     }
 
+    private static boolean receiptVerifies(String sid, int ins, int p1, byte[] payload, String sigHex) throws Exception {
+        Method m = BridgeServer.class.getDeclaredMethod("verifyAttendanceSignatureOnServer",
+                String.class, int.class, int.class, byte[].class, String.class);
+        m.setAccessible(true);
+        return (Boolean) m.invoke(null, sid, ins, p1, payload, sigHex);
+    }
+
+    private static com.sun.net.httpserver.HttpServer httpServer;
+
+    /** "status|body" of a request to the bridge endpoints, served on a local port of this test. */
+    private static String http(String method, String path, String body, String authorization) throws Exception {
+        if (httpServer == null) {
+            httpServer = com.sun.net.httpserver.HttpServer.create(new java.net.InetSocketAddress("127.0.0.1", 0), 0);
+            BridgeServer.registerEndpoints(httpServer);
+            httpServer.start();
+        }
+        java.net.HttpURLConnection c = (java.net.HttpURLConnection) new java.net.URL(
+                "http://127.0.0.1:" + httpServer.getAddress().getPort() + path).openConnection();
+        c.setRequestMethod(method);
+        if (authorization != null) c.setRequestProperty("Authorization", authorization);
+        if (body != null) {
+            c.setDoOutput(true);
+            c.setRequestProperty("Content-Type", "application/json");
+            try (java.io.OutputStream os = c.getOutputStream()) {
+                os.write(body.getBytes(StandardCharsets.UTF_8));
+            }
+        }
+        int code = c.getResponseCode();
+        java.io.InputStream in = code < 400 ? c.getInputStream() : c.getErrorStream();
+        String text = in == null ? "" : new String(in.readAllBytes(), StandardCharsets.UTF_8);
+        return code + "|" + text;
+    }
+
+    /** Signature hex of a library receipt the virtual card makes for this book and time. */
+    private static String bookReceipt(int ins, int p1, int bookCode, long ts) throws Exception {
+        assertSw("9000", apdu(SELECT_CAMPUS));
+        assertSw("9000", apdu("8010000006313233343536"));
+        String r = apdu(String.format("%02X%02X%02X0006%04X%08X", 0x80, ins, p1, bookCode, ts));
+        assertSw("9000", r);
+        return r.substring(0, r.length() - 4);
+    }
+
+    private static String bookBody(int bookCode, long ts, String sig, boolean borrowed) {
+        return "{\"studentId\":\"" + SID + "\",\"bookCode\":" + bookCode + ",\"bookTitle\":\"T\",\"author\":\"A\","
+                + "\"timestampSeconds\":" + ts + ",\"rsaSignatureHex\":\"" + sig + "\",\"borrowed\":" + borrowed + "}";
+    }
+
+    private static String between(String text, String start, String end) {
+        int i = text.indexOf(start) + start.length();
+        return text.substring(i, text.indexOf(end, i));
+    }
+
     private static boolean verify(String sid, byte[] signature) throws Exception {
         Method m = BridgeServer.class.getDeclaredMethod("verifyIdentityQrSignature",
                 String.class, byte[].class, byte[].class);
@@ -1351,6 +1772,18 @@ public class BridgeRegressionTest {
         s.initSign(key.getPrivate());
         s.update(CHALLENGE);
         return s.sign();
+    }
+
+    /** PUK the DB holds for the card of SID, which the virtual card takes as its own. */
+    private static String cardPuk() {
+        return DatabaseManager.getOrCreateCardPuk(SID);
+    }
+
+    /** Top-up of the selected wallet, with its PIN verified, approved by the issuer key of the bridge. */
+    private static String signedCredit(int amount, int ts) throws Exception {
+        BridgeServer.CreditApproval approval = BridgeServer.approveCredit(c -> card.processApdu(c), amount, ts);
+        assertEquals("9000", String.format("%04X", approval.sw));
+        return apdu("80400000" + String.format("%02X", approval.data.length) + hex(approval.data));
     }
 
     private static String apdu(String hexCommand) {
@@ -1406,11 +1839,28 @@ public class BridgeRegressionTest {
     }
 
     /** Puts SID's physical chip, whose campus key the DB already knows, on a PC/SC reader. */
+    /** PUK that insertChip gives the chips of the tests, as issuance gives every card its own. */
+    private static final String CHIP_PUK = "24681357";
+
     private static FakeReader insertChip(int chipBalance) throws Exception {
+        return insertChip(chipBalance, true);
+    }
+
+    /** Puts a chip of SID on the reader; withPuk is false for a chip that was never personalised. */
+    private static FakeReader insertChip(int chipBalance, boolean withPuk) throws Exception {
         walletCard(500000);
         FakeReader reader = new FakeReader();
         reader.chip.activeCardId = "";
         reader.chip.walletBalance = chipBalance;
+        if (withPuk) {
+            String pukHex = hex(CHIP_PUK.getBytes(StandardCharsets.UTF_8));
+            for (String select : new String[]{"00A404000AA00000006203010C070100", SELECT_CAMPUS}) {
+                assertSw("9000", hex(reader.chip.processApdu(bytes(select))));
+                assertSw("9000", hex(reader.chip.processApdu(bytes("8010000006313233343536"))));
+                assertSw("9000", hex(reader.chip.processApdu(bytes("8016000008" + pukHex))));
+            }
+            assertSw("9000", hex(reader.chip.processApdu(bytes(SELECT_CAMPUS))));
+        }
         DatabaseManager.updateCardPublicKey(SID,
                 ((RSAPublicKey) reader.chip.rsaKeyPair.getPublic()).getModulus().toString(16), "010001");
         insert(reader);
@@ -1419,7 +1869,7 @@ public class BridgeRegressionTest {
 
     /** Puts a new chip that no student has on the reader. SID has another card and this balance in the DB. */
     private static FakeReader insertBlankChip(int dbBalance) throws Exception {
-        FakeReader reader = insertChip(500000);
+        FakeReader reader = insertChip(500000, false);
         walletCard(dbBalance);
         storeForeignKey(SID);
         return reader;
@@ -1490,6 +1940,36 @@ public class BridgeRegressionTest {
     }
 
     /** PC/SC channel to a second card emulator, which can be pulled out at a chosen instruction. */
+/** Just enough of an HTTP exchange for the session checks: one Authorization header and the response code. */
+    private static class FakeExchange extends com.sun.net.httpserver.HttpExchange {
+        final com.sun.net.httpserver.Headers request = new com.sun.net.httpserver.Headers();
+        final com.sun.net.httpserver.Headers response = new com.sun.net.httpserver.Headers();
+        final java.io.ByteArrayOutputStream body = new java.io.ByteArrayOutputStream();
+        int code = -1;
+
+        FakeExchange(String authorization) {
+            if (authorization != null) request.add("Authorization", authorization);
+        }
+
+        @Override public com.sun.net.httpserver.Headers getRequestHeaders() { return request; }
+        @Override public com.sun.net.httpserver.Headers getResponseHeaders() { return response; }
+        @Override public java.net.URI getRequestURI() { return java.net.URI.create("/api/test"); }
+        @Override public String getRequestMethod() { return "GET"; }
+        @Override public com.sun.net.httpserver.HttpContext getHttpContext() { return null; }
+        @Override public void close() { }
+        @Override public java.io.InputStream getRequestBody() { return new java.io.ByteArrayInputStream(new byte[0]); }
+        @Override public java.io.OutputStream getResponseBody() { return body; }
+        @Override public void sendResponseHeaders(int rCode, long len) { code = rCode; }
+        @Override public java.net.InetSocketAddress getRemoteAddress() { return new java.net.InetSocketAddress("127.0.0.1", 1); }
+        @Override public int getResponseCode() { return code; }
+        @Override public java.net.InetSocketAddress getLocalAddress() { return new java.net.InetSocketAddress("127.0.0.1", 2); }
+        @Override public String getProtocol() { return "HTTP/1.1"; }
+        @Override public Object getAttribute(String name) { return null; }
+        @Override public void setAttribute(String name, Object value) { }
+        @Override public void setStreams(java.io.InputStream i, java.io.OutputStream o) { }
+        @Override public com.sun.net.httpserver.HttpPrincipal getPrincipal() { return null; }
+    }
+
     private static class FakeReader extends CardChannel {
         final BridgeServer.VirtualSmartCardEmulator chip = new BridgeServer.VirtualSmartCardEmulator();
         int failAtIns = -1;

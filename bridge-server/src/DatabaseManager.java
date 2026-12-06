@@ -207,6 +207,7 @@ public class DatabaseManager {
 
             ensureAvatarColumnExists(conn);
             ensureWalletColumnExists(conn);
+            ensureCardPukColumnExists(conn);
             ensureWalletTxColumnsExists(conn);
             ensureAttendanceSessionColumnsExists(conn);
             ensureCourseTotalSessionsColumnExists(conn);
@@ -242,6 +243,71 @@ public class DatabaseManager {
                 System.out.println("[SQLite DB] Migrated `cards` table: added column `avatar_webp_base64`.");
             }
         }
+    }
+
+    /** Each card gets its own PUK at issuance; the column keeps it for the admin who unblocks the card. */
+    private static void ensureCardPukColumnExists(Connection conn) throws SQLException {
+        boolean hasColumn = false;
+        try (Statement stmt = conn.createStatement();
+             ResultSet rs = stmt.executeQuery("PRAGMA table_info(cards)")) {
+            while (rs.next()) {
+                if ("puk".equalsIgnoreCase(rs.getString("name"))) {
+                    hasColumn = true;
+                    break;
+                }
+            }
+        }
+        if (!hasColumn) {
+            try (Statement stmt = conn.createStatement()) {
+                stmt.execute("ALTER TABLE cards ADD COLUMN puk TEXT DEFAULT ''");
+                System.out.println("[SQLite DB] Migrated `cards` table: added column `puk`.");
+            }
+        }
+    }
+
+    /** A random 8-digit PUK. */
+    public static String newPuk() {
+        SecureRandom random = new SecureRandom();
+        StringBuilder sb = new StringBuilder(8);
+        for (int i = 0; i < 8; i++) sb.append((char) ('0' + random.nextInt(10)));
+        return sb.toString();
+    }
+
+    /** PUK stored for the card of this student, or "" when the student has no card or no PUK yet. */
+    public static synchronized String getCardPuk(String studentId) {
+        if (studentId == null || studentId.trim().isEmpty()) return "";
+        try (Connection conn = getConnection();
+             PreparedStatement ps = conn.prepareStatement("SELECT puk FROM cards WHERE student_id = ?")) {
+            ps.setString(1, studentId.trim());
+            try (ResultSet rs = ps.executeQuery()) {
+                String puk = rs.next() ? rs.getString(1) : null;
+                return puk != null ? puk : "";
+            }
+        } catch (SQLException e) {
+            System.err.println("[SQLite DB] Error reading card PUK: " + e.getMessage());
+            return "";
+        }
+    }
+
+    public static synchronized boolean setCardPuk(String studentId, String puk) {
+        if (studentId == null || puk == null || !puk.matches("\\d{8}")) return false;
+        try (Connection conn = getConnection();
+             PreparedStatement ps = conn.prepareStatement("UPDATE cards SET puk = ? WHERE student_id = ?")) {
+            ps.setString(1, puk);
+            ps.setString(2, studentId.trim());
+            return ps.executeUpdate() > 0;
+        } catch (SQLException e) {
+            System.err.println("[SQLite DB] Error storing card PUK: " + e.getMessage());
+            return false;
+        }
+    }
+
+    /** PUK of the student's card, drawn and stored the first time it is asked for. "" when there is no such card. */
+    public static synchronized String getOrCreateCardPuk(String studentId) {
+        String puk = getCardPuk(studentId);
+        if (puk.matches("\\d{8}")) return puk;
+        String fresh = newPuk();
+        return setCardPuk(studentId, fresh) ? fresh : "";
     }
 
     private static void ensureWalletColumnExists(Connection conn) throws SQLException {
@@ -607,7 +673,7 @@ public class DatabaseManager {
                 ps.setString(5, ADMIN_ROLE);
                 ps.executeUpdate();
 
-                System.out.println("[SQLite DB] Seeded default admin account (admin/admin123) with salted SHA-256");
+                System.out.println("[SQLite DB] Seeded default admin account 'admin'; its default password must be changed at first login");
             }
         }
 
@@ -784,7 +850,8 @@ public class DatabaseManager {
                 + "\"issuedAt\":" + rs.getLong("issued_at") + ","
                 + "\"expiresAt\":" + expiresAt + ","
                 + "\"revokeReason\":\"" + esc(rs.getString("revoke_reason")) + "\","
-                + "\"mustChangePin\":" + (rs.getInt("must_change_pin") != 0)
+                + "\"mustChangePin\":" + (rs.getInt("must_change_pin") != 0) + ","
+                + "\"puk\":\"" + esc(rs.getString("puk")) + "\""
                 + "}";
     }
 
@@ -805,7 +872,8 @@ public class DatabaseManager {
                 + "COALESCE(issued_at, 0) AS issued_at, "
                 + "COALESCE(expires_at, 0) AS expires_at, "
                 + "COALESCE(revoke_reason, '') AS revoke_reason, "
-                + "COALESCE(must_change_pin, 0) AS must_change_pin "
+                + "COALESCE(must_change_pin, 0) AS must_change_pin, "
+                + "COALESCE(puk, '') AS puk "
                 + "FROM cards ORDER BY created_at DESC, student_id ASC";
         try (Connection conn = getConnection();
              PreparedStatement ps = conn.prepareStatement(sql);
@@ -837,7 +905,8 @@ public class DatabaseManager {
                 + "COALESCE(issued_at, 0) AS issued_at, "
                 + "COALESCE(expires_at, 0) AS expires_at, "
                 + "COALESCE(revoke_reason, '') AS revoke_reason, "
-                + "COALESCE(must_change_pin, 0) AS must_change_pin "
+                + "COALESCE(must_change_pin, 0) AS must_change_pin, "
+                + "COALESCE(puk, '') AS puk "
                 + "FROM cards WHERE LOWER(student_id) = LOWER(?)";
         try (Connection conn = getConnection();
              PreparedStatement ps = conn.prepareStatement(sql)) {
@@ -1928,6 +1997,11 @@ public class DatabaseManager {
      * Queries all library books and their borrowing status from `book_loans`.
      */
     public static synchronized String getAllBooksJson() {
+        return getBooksJson(null);
+    }
+
+    /** All loans; when viewerStudentId is set, who borrowed the other books (and their signatures) is hidden. */
+    public static synchronized String getBooksJson(String viewerStudentId) {
         StringBuilder sb = new StringBuilder("[");
         String sql = "SELECT b.book_code, b.student_id, COALESCE(c.full_name, '') AS borrower_name, "
                 + "b.book_title, b.author, b.borrowed, b.timestamp_seconds, "
@@ -1943,16 +2017,18 @@ public class DatabaseManager {
             while (rs.next()) {
                 if (!first) sb.append(",");
                 first = false;
+                boolean hidden = viewerStudentId != null
+                        && !viewerStudentId.equalsIgnoreCase(String.valueOf(rs.getString("student_id")).trim());
                 sb.append("{")
                         .append("\"bookCode\":").append(rs.getInt("book_code")).append(",")
-                        .append("\"studentId\":\"").append(esc(rs.getString("student_id"))).append("\",")
-                        .append("\"borrowerName\":\"").append(esc(rs.getString("borrower_name"))).append("\",")
+                        .append("\"studentId\":\"").append(hidden ? "" : esc(rs.getString("student_id"))).append("\",")
+                        .append("\"borrowerName\":\"").append(hidden ? "" : esc(rs.getString("borrower_name"))).append("\",")
                         .append("\"bookTitle\":\"").append(esc(rs.getString("book_title"))).append("\",")
                         .append("\"author\":\"").append(esc(rs.getString("author"))).append("\",")
                         .append("\"borrowed\":").append(rs.getInt("borrowed") != 0).append(",")
                         .append("\"timestampSeconds\":").append(rs.getLong("timestamp_seconds")).append(",")
                         .append("\"dueTimestampSeconds\":").append(rs.getLong("due_timestamp_seconds")).append(",")
-                        .append("\"rsaSignatureHex\":\"").append(esc(rs.getString("rsa_signature_hex"))).append("\",")
+                        .append("\"rsaSignatureHex\":\"").append(hidden ? "" : esc(rs.getString("rsa_signature_hex"))).append("\",")
                         .append("\"verifiedByServer\":").append(rs.getInt("verified_by_server") != 0)
                         .append("}");
             }
@@ -1966,6 +2042,21 @@ public class DatabaseManager {
     /**
      * Updates a library book loan transaction in `book_loans` and logs the audit trail atomically.
      */
+    /** Timestamp of the last receipt stored for a book, or 0 when the book has none. */
+    public static synchronized long getBookLoanTimestamp(int bookCode) {
+        try (Connection conn = getConnection();
+             PreparedStatement ps = conn.prepareStatement(
+                     "SELECT timestamp_seconds FROM book_loans WHERE book_code = ?")) {
+            ps.setInt(1, bookCode);
+            try (ResultSet rs = ps.executeQuery()) {
+                return rs.next() ? rs.getLong(1) : 0L;
+            }
+        } catch (SQLException e) {
+            System.err.println("[DB] Cannot read the loan of book " + bookCode + ": " + e.getMessage());
+            return Long.MAX_VALUE;
+        }
+    }
+
     public static synchronized boolean updateBookLoan(int bookCode, String studentId, String bookTitle,
                                                       String author, boolean borrowed,
                                                       long timestampSeconds, String rsaSignatureHex) {
@@ -2042,6 +2133,8 @@ public class DatabaseManager {
         public String fullName;
         public String role;
         public String lastLogin;
+        /** True when the account was opened with the shipped default password, which must be replaced first. */
+        public boolean mustChangePassword;
 
         public AdminUser(int id, String username, String fullName, String role, String lastLogin) {
             this.id = id;
@@ -2052,7 +2145,46 @@ public class DatabaseManager {
         }
     }
 
+    private static final String PBKDF2_PREFIX = "pbkdf2$";
+    private static final int PBKDF2_ITERATIONS = 120_000;
+
+    /** PBKDF2-HMAC-SHA256 of the password, stored as "pbkdf2$iterations$hex" so a slow guess costs every attacker. */
     public static String hashPassword(String password, String salt) {
+        try {
+            javax.crypto.SecretKeyFactory f = javax.crypto.SecretKeyFactory.getInstance("PBKDF2WithHmacSHA256");
+            byte[] hash = f.generateSecret(new javax.crypto.spec.PBEKeySpec(password.toCharArray(),
+                    salt.getBytes(StandardCharsets.UTF_8), PBKDF2_ITERATIONS, 256)).getEncoded();
+            StringBuilder sb = new StringBuilder(PBKDF2_PREFIX).append(PBKDF2_ITERATIONS).append('$');
+            for (byte b : hash) sb.append(String.format("%02x", b));
+            return sb.toString();
+        } catch (Exception e) {
+            throw new RuntimeException("PBKDF2 error: " + e.getMessage(), e);
+        }
+    }
+
+    /** True when the password matches a stored hash, PBKDF2 or a salted SHA-256 from earlier versions. */
+    static boolean passwordMatches(String storedHash, String password, String salt) {
+        if (storedHash == null || password == null || salt == null) return false;
+        String computed;
+        if (storedHash.startsWith(PBKDF2_PREFIX)) {
+            String[] parts = storedHash.split("\\$", -1);
+            int iterations;
+            try {
+                iterations = Integer.parseInt(parts[1]);
+            } catch (Exception e) {
+                return false;
+            }
+            if (parts.length != 3 || iterations != PBKDF2_ITERATIONS) return false;
+            computed = hashPassword(password, salt);
+        } else {
+            computed = legacySha256Hash(password, salt);
+        }
+        return MessageDigest.isEqual(storedHash.toLowerCase(java.util.Locale.ROOT).getBytes(StandardCharsets.UTF_8),
+                computed.toLowerCase(java.util.Locale.ROOT).getBytes(StandardCharsets.UTF_8));
+    }
+
+    /** Hash of earlier versions, kept only to check a password before it is moved to PBKDF2. */
+    static String legacySha256Hash(String password, String salt) {
         try {
             MessageDigest md = MessageDigest.getInstance("SHA-256");
             md.update(salt.getBytes(StandardCharsets.UTF_8));
@@ -2082,6 +2214,9 @@ public class DatabaseManager {
      * Compares the salted SHA-256 hash of the input password with the stored hash.
      * Updates `last_login` timestamp and logs audit entry on success.
      */
+    /** Password of the seeded admin account. A login with it must change it before anything else. */
+    static final String DEFAULT_ADMIN_PASSWORD = "admin123";
+
     public static synchronized AdminUser authenticateAdmin(String username, String password) {
         if (username == null || password == null) return null;
         String sql = "SELECT id, username, password_hash, salt, full_name, role, last_login FROM admin_accounts WHERE LOWER(username) = LOWER(?) AND role = '" + ADMIN_ROLE + "'";
@@ -2092,8 +2227,7 @@ public class DatabaseManager {
                 if (rs.next()) {
                     String storedHash = rs.getString("password_hash");
                     String salt = rs.getString("salt");
-                    String computedHash = hashPassword(password, salt);
-                    if (storedHash.equalsIgnoreCase(computedHash)) {
+                    if (passwordMatches(storedHash, password, salt)) {
                         AdminUser user = new AdminUser(
                                 rs.getInt("id"),
                                 rs.getString("username"),
@@ -2101,11 +2235,23 @@ public class DatabaseManager {
                                 rs.getString("role"),
                                 rs.getString("last_login")
                         );
+                        user.mustChangePassword = DEFAULT_ADMIN_PASSWORD.equals(password);
 
                         // Update last_login timestamp in database
                         try (PreparedStatement updatePs = conn.prepareStatement("UPDATE admin_accounts SET last_login = CURRENT_TIMESTAMP WHERE id = ?")) {
                             updatePs.setInt(1, user.id);
                             updatePs.executeUpdate();
+                        }
+                        if (!storedHash.startsWith(PBKDF2_PREFIX)) {
+                            // A hash of an earlier version moves to PBKDF2 now that the password is known
+                            String newSalt = generateSalt();
+                            try (PreparedStatement upgrade = conn.prepareStatement(
+                                    "UPDATE admin_accounts SET password_hash = ?, salt = ? WHERE id = ?")) {
+                                upgrade.setString(1, hashPassword(password, newSalt));
+                                upgrade.setString(2, newSalt);
+                                upgrade.setInt(3, user.id);
+                                upgrade.executeUpdate();
+                            }
                         }
 
                         // Audit log for admin login into admin_audit_logs (no FK constraint on cards)
@@ -2158,6 +2304,9 @@ public class DatabaseManager {
         if (u.isEmpty() || oldPassword == null || newPassword == null || newPassword.length() < 6) {
             return "{\"changed\":false,\"message\":\"Mật khẩu mới phải có ít nhất 6 ký tự.\"}";
         }
+        if (DEFAULT_ADMIN_PASSWORD.equals(newPassword) || newPassword.equals(oldPassword)) {
+            return "{\"changed\":false,\"message\":\"Mật khẩu mới phải khác mật khẩu hiện tại và mật khẩu mặc định.\"}";
+        }
         try (Connection conn = getConnection()) {
             String storedHash = "";
             String salt = "";
@@ -2174,7 +2323,7 @@ public class DatabaseManager {
                     role = rs.getString("role");
                 }
             }
-            if (!storedHash.equalsIgnoreCase(hashPassword(oldPassword, salt))) {
+            if (!passwordMatches(storedHash, oldPassword, salt)) {
                 return "{\"changed\":false,\"message\":\"Mật khẩu hiện tại không chính xác.\"}";
             }
 
