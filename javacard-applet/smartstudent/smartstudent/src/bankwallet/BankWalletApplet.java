@@ -67,6 +67,12 @@ public class BankWalletApplet extends Applet {
             case WalletConstants.INS_GET_PUBLIC_KEY:
                 pinCrypto.handleGetOrGenPublicKey(apdu);
                 break;
+            case WalletConstants.INS_PERSONALIZE:
+                pinCrypto.handlePersonalize(apdu);
+                break;
+            case WalletConstants.INS_GET_CREDIT_CHALLENGE:
+                pinCrypto.handleGetCreditChallenge(apdu);
+                break;
             case WalletConstants.INS_GET_TX_LOG:
                 pinCrypto.requirePinValidated();
                 ledgerStore.handleGetTxLog(apdu);

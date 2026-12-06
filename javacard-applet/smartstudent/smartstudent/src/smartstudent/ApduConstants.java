@@ -21,6 +21,8 @@ final class ApduConstants {
     static final byte INS_GET_PUBLIC_KEY = (byte) 0x13;
     static final byte INS_SIGN_CHALLENGE = (byte) 0x14;
     static final byte INS_RSA_DECRYPT = (byte) 0x15;
+    /** One-time issuer personalisation of the card's own PUK (needs the PIN). */
+    static final byte INS_SET_PUK = (byte) 0x16;
 
     // Group 3: Encrypted student profile & WebP avatar
     static final byte INS_SET_STUDENT_INFO = (byte) 0x20;
@@ -68,6 +70,7 @@ final class ApduConstants {
     static final short PIN_SALT_SIZE = (short) 16;
     static final short RSA_1024_BLOCK_SIZE = (short) 128;
     static final short LOGIN_CHALLENGE_SIZE = (short) 16;
+    static final short AVATAR_NONCE_SIZE = (short) 8;
 
     // EEPROM & transient RAM buffer sizing
     static final short MAX_INFO_SIZE = (short) 256;

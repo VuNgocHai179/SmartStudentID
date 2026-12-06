@@ -18,26 +18,38 @@ import javacard.security.Signature;
 import javacardx.crypto.Cipher;
 
 /**
- * Manages PIN/PUK authentication, PIN-derived AES-128 key management with atomic
- * re-encryption on PIN change or PUK unblock, and RSA-1024 key pair / signing.
+ * Manages PIN/PUK authentication, the profile data key (DEK) and RSA-1024 key pair / signing.
+ *
+ * The profile is encrypted with a random AES-128 data key generated on the card. The card keeps
+ * that key only wrapped: once under a key derived from the PIN (SHA-1 of salt and PIN) and once
+ * under a key derived from the card's own PUK. A correct VERIFY or PUK admin session unwraps it
+ * into a RAM-only key that is cleared on deselect, so nothing stored next to the ciphertext is
+ * enough to decrypt it. Changing the PIN only re-wraps the data key.
  */
 class PinCryptoManager {
 
+    private static final byte[] PUK_KEY_DOMAIN = new byte[]{'P', 'U', 'K'};
+    private static final short SESSION_ADMIN = (short) 0;
+    private static final short SESSION_DEK_LOADED = (short) 1;
+
     private final OwnerPIN pin;
     private final byte[] defaultPin;
-    private final byte[] adminPuk;
-    private final byte[] pinHash;
+    private final OwnerPIN puk;
+    private boolean pukPersonalized;
     private final byte[] pinSalt;
+    private final byte[] wrappedDekByPin;
+    private final byte[] wrappedDekByPuk;
     private boolean adminLocked;
-    private byte pukTriesRemaining;
-    private final boolean[] adminSessionValidated;
+    private final boolean[] sessionFlags;
 
     private final MessageDigest pinDigest;
+    private final RandomData rng;
     private final byte[] keyHashBuffer;
-    private final AESKey aesKey;
+    private final byte[] keyScratch;
+    private final AESKey dataKey;
+    private final AESKey workKey;
     private final Cipher aesCipher;
     private final byte[] wrappedAvatarKey;
-    private final byte[] avatarKeyScratch;
 
     private final KeyPair rsaKeyPair;
     private RSAPrivateKey rsaPrivateKey;
@@ -47,40 +59,48 @@ class PinCryptoManager {
 
     PinCryptoManager() {
         defaultPin = new byte[]{'1', '2', '3', '4', '5', '6'};
-        adminPuk = new byte[]{'8', '8', '8', '8', '8', '8', '8', '8'};
         adminLocked = false;
-        pukTriesRemaining = ApduConstants.PUK_TRY_LIMIT;
-        adminSessionValidated = JCSystem.makeTransientBooleanArray(
-                (short) 1, JCSystem.CLEAR_ON_DESELECT);
+        sessionFlags = JCSystem.makeTransientBooleanArray((short) 2, JCSystem.CLEAR_ON_DESELECT);
 
         pin = new OwnerPIN(ApduConstants.PIN_TRY_LIMIT, ApduConstants.PIN_SIZE);
         pin.update(defaultPin, (short) 0, (byte) defaultPin.length);
+        // No PUK works until the issuer personalises one with INS 0x16
+        puk = new OwnerPIN(ApduConstants.PUK_TRY_LIMIT, ApduConstants.PUK_SIZE);
+        pukPersonalized = false;
 
-        // Per-card random salt: equal PINs on different cards yield different AES keys
+        // Per-card random salt: equal PINs on different cards yield different key-encryption keys
         pinSalt = new byte[ApduConstants.PIN_SALT_SIZE];
-        RandomData rng = RandomData.getInstance(RandomData.ALG_SECURE_RANDOM);
+        rng = RandomData.getInstance(RandomData.ALG_SECURE_RANDOM);
         rng.generateData(pinSalt, (short) 0, ApduConstants.PIN_SALT_SIZE);
 
         pinDigest = MessageDigest.getInstance(MessageDigest.ALG_SHA, false);
-        pinHash = new byte[ApduConstants.SHA1_DIGEST_SIZE];
         keyHashBuffer = JCSystem.makeTransientByteArray(
                 ApduConstants.SHA1_DIGEST_SIZE, JCSystem.CLEAR_ON_DESELECT);
+        keyScratch = JCSystem.makeTransientByteArray(
+                (short) (2 * ApduConstants.AES_KEY_SIZE), JCSystem.CLEAR_ON_DESELECT);
 
-        // RAM-only key, reloaded from pinHash before each use so it always follows transaction rollback
-        aesKey = (AESKey) KeyBuilder.buildKey(
+        dataKey = (AESKey) KeyBuilder.buildKey(
+                KeyBuilder.TYPE_AES_TRANSIENT_DESELECT, KeyBuilder.LENGTH_AES_128, false);
+        workKey = (AESKey) KeyBuilder.buildKey(
                 KeyBuilder.TYPE_AES_TRANSIENT_DESELECT, KeyBuilder.LENGTH_AES_128, false);
         aesCipher = Cipher.getInstance(Cipher.ALG_AES_BLOCK_128_CBC_NOPAD, false);
 
-        derivePinHashToScratch(defaultPin, (short) 0, (short) defaultPin.length);
-        Util.arrayCopyNonAtomic(keyHashBuffer, (short) 0, pinHash, (short) 0, ApduConstants.SHA1_DIGEST_SIZE);
-        Util.arrayFillNonAtomic(keyHashBuffer, (short) 0, ApduConstants.SHA1_DIGEST_SIZE, (byte) 0);
-
+        wrappedDekByPin = new byte[ApduConstants.AES_KEY_SIZE];
+        wrappedDekByPuk = new byte[ApduConstants.AES_KEY_SIZE];
         wrappedAvatarKey = new byte[ApduConstants.AES_KEY_SIZE];
-        avatarKeyScratch = JCSystem.makeTransientByteArray(
-                ApduConstants.AES_KEY_SIZE, JCSystem.CLEAR_ON_DESELECT);
-        rng.generateData(avatarKeyScratch, (short) 0, ApduConstants.AES_KEY_SIZE);
-        encryptAesCbc(avatarKeyScratch, (short) 0, ApduConstants.AES_KEY_SIZE, wrappedAvatarKey, (short) 0);
-        Util.arrayFillNonAtomic(avatarKeyScratch, (short) 0, ApduConstants.AES_KEY_SIZE, (byte) 0);
+
+        // Random data key, wrapped under the default PIN
+        rng.generateData(keyScratch, (short) 0, ApduConstants.AES_KEY_SIZE);
+        dataKey.setKey(keyScratch, (short) 0);
+        sessionFlags[SESSION_DEK_LOADED] = true;
+        deriveKeyHash(null, defaultPin, (short) 0, (short) defaultPin.length);
+        wrapDataKey(wrappedDekByPin);
+
+        // Random avatar key, wrapped under the data key
+        rng.generateData(keyScratch, (short) 0, ApduConstants.AES_KEY_SIZE);
+        encryptAesCbc(keyScratch, (short) 0, ApduConstants.AES_KEY_SIZE, wrappedAvatarKey, (short) 0);
+        clearSecrets();
+        dropDataKey();
 
         rsaKeyPair = new KeyPair(KeyPair.ALG_RSA, KeyBuilder.LENGTH_RSA_1024);
         rsaKeyPair.genKeyPair();
@@ -90,15 +110,60 @@ class PinCryptoManager {
         rsaCipher = Cipher.getInstance(Cipher.ALG_RSA_PKCS1, false);
     }
 
-    private void derivePinHashToScratch(byte[] pinBuf, short pinOff, short pinLen) {
+    /** keyHashBuffer = SHA-1(salt [|| domain] || secret); its first 16 bytes are a key-encryption key. */
+    private void deriveKeyHash(byte[] domain, byte[] secret, short off, short len) {
         pinDigest.reset();
         pinDigest.update(pinSalt, (short) 0, ApduConstants.PIN_SALT_SIZE);
-        pinDigest.doFinal(pinBuf, pinOff, pinLen, keyHashBuffer, (short) 0);
+        if (domain != null) {
+            pinDigest.update(domain, (short) 0, (short) domain.length);
+        }
+        pinDigest.doFinal(secret, off, len, keyHashBuffer, (short) 0);
+    }
+
+    /** Encrypts the loaded data key under the key in keyHashBuffer into keyScratch[16..31] and copies it to dest. */
+    private void wrapDataKey(byte[] dest) {
+        workKey.setKey(keyHashBuffer, (short) 0);
+        dataKey.getKey(keyScratch, (short) 0);
+        aesCipher.init(workKey, Cipher.MODE_ENCRYPT);
+        aesCipher.doFinal(keyScratch, (short) 0, ApduConstants.AES_KEY_SIZE,
+                keyScratch, ApduConstants.AES_KEY_SIZE);
+        Util.arrayFillNonAtomic(keyScratch, (short) 0, ApduConstants.AES_KEY_SIZE, (byte) 0);
+        if (dest != null) {
+            Util.arrayCopyNonAtomic(keyScratch, ApduConstants.AES_KEY_SIZE, dest, (short) 0,
+                    ApduConstants.AES_KEY_SIZE);
+        }
+    }
+
+    /** Decrypts a wrapped data key with the key in keyHashBuffer and loads it into the RAM-only data key. */
+    private void unwrapDataKey(byte[] wrapped) {
+        workKey.setKey(keyHashBuffer, (short) 0);
+        aesCipher.init(workKey, Cipher.MODE_DECRYPT);
+        aesCipher.doFinal(wrapped, (short) 0, ApduConstants.AES_KEY_SIZE, keyScratch, (short) 0);
+        dataKey.setKey(keyScratch, (short) 0);
+        sessionFlags[SESSION_DEK_LOADED] = true;
+        clearSecrets();
+    }
+
+    private void clearSecrets() {
+        Util.arrayFillNonAtomic(keyScratch, (short) 0, (short) keyScratch.length, (byte) 0);
+        Util.arrayFillNonAtomic(keyHashBuffer, (short) 0, ApduConstants.SHA1_DIGEST_SIZE, (byte) 0);
+        workKey.clearKey();
+    }
+
+    private void dropDataKey() {
+        sessionFlags[SESSION_DEK_LOADED] = false;
+        dataKey.clearKey();
     }
 
     void resetPinSession() {
         pin.reset();
-        adminSessionValidated[0] = false;
+        sessionFlags[SESSION_ADMIN] = false;
+        dropDataKey();
+        clearSecrets();
+    }
+
+    void generateRandom(byte[] buf, short off, short len) {
+        rng.generateData(buf, off, len);
     }
 
     byte getRemainingTriesForSelect() {
@@ -112,10 +177,27 @@ class PinCryptoManager {
     }
 
     void requirePinOrAdminSession() {
-        if ((!adminLocked && pin.isValidated()) || (!adminLocked && adminSessionValidated[0])) {
+        if (!adminLocked && (pin.isValidated() || sessionFlags[SESSION_ADMIN])) {
             return;
         }
         ISOException.throwIt(ISO7816.SW_SECURITY_STATUS_NOT_SATISFIED);
+    }
+
+    private void requireDataKey() {
+        if (!sessionFlags[SESSION_DEK_LOADED]) {
+            ISOException.throwIt(ISO7816.SW_SECURITY_STATUS_NOT_SATISFIED);
+        }
+    }
+
+    /** A failed PIN check ends the session: the data key leaves RAM before the status word goes out. */
+    private void throwWrongPin() {
+        sessionFlags[SESSION_ADMIN] = false;
+        dropDataKey();
+        byte triesLeft = pin.getTriesRemaining();
+        if (triesLeft == (byte) 0) {
+            ISOException.throwIt(ApduConstants.SW_AUTH_BLOCKED);
+        }
+        ISOException.throwIt((short) (ApduConstants.SW_PIN_TRIES_PREFIX | triesLeft));
     }
 
     /** Wipes PIN, PUK or profile data left in the APDU buffer once a command has been handled. */
@@ -137,19 +219,19 @@ class PinCryptoManager {
             }
 
             if (!pin.check(buffer, ISO7816.OFFSET_CDATA, (byte) len)) {
-                byte triesLeft = pin.getTriesRemaining();
-                if (triesLeft == (byte) 0) {
-                    ISOException.throwIt(ApduConstants.SW_AUTH_BLOCKED);
-                }
-                ISOException.throwIt((short) (ApduConstants.SW_PIN_TRIES_PREFIX | triesLeft));
+                throwWrongPin();
             }
+            deriveKeyHash(null, buffer, ISO7816.OFFSET_CDATA, len);
+            unwrapDataKey(wrappedDekByPin);
         } finally {
+            clearSecrets();
             clearApduData(buffer);
         }
     }
 
-    void handleChangePin(APDU apdu, StudentProfileStore profileStore, byte[] transientBuffer) {
+    void handleChangePin(APDU apdu) {
         requirePinValidated();
+        requireDataKey();
         byte[] buffer = apdu.getBuffer();
         try {
             short dataLen = apdu.setIncomingAndReceive();
@@ -175,47 +257,54 @@ class PinCryptoManager {
             short newPinOffset = offset;
 
             if (!pin.check(buffer, oldPinOffset, oldPinLen)) {
-                byte triesLeft = pin.getTriesRemaining();
-                if (triesLeft == (byte) 0) {
-                    ISOException.throwIt(ApduConstants.SW_AUTH_BLOCKED);
-                }
-                ISOException.throwIt((short) (ApduConstants.SW_PIN_TRIES_PREFIX | triesLeft));
+                throwWrongPin();
             }
 
-            replacePinAndReencryptProfile(buffer, newPinOffset, newPinLen, false, profileStore, transientBuffer);
+            // Only the wrapped data key changes; the profile and avatar ciphertexts stay as they are
+            deriveKeyHash(null, buffer, newPinOffset, newPinLen);
+            wrapDataKey(null);
+            JCSystem.beginTransaction();
+            try {
+                pin.update(buffer, newPinOffset, newPinLen);
+                Util.arrayCopy(keyScratch, ApduConstants.AES_KEY_SIZE, wrappedDekByPin, (short) 0,
+                        ApduConstants.AES_KEY_SIZE);
+                JCSystem.commitTransaction();
+            } finally {
+                if (JCSystem.getTransactionDepth() != (byte) 0) {
+                    JCSystem.abortTransaction();
+                }
+            }
             pin.check(buffer, newPinOffset, newPinLen);
         } finally {
+            clearSecrets();
             clearApduData(buffer);
         }
     }
 
     /**
-     * Switches PIN, PIN hash (the AES key source) and profile ciphertext to the new PIN in one transaction.
+     * INS 0x16: stores the card's own 8-byte PUK once, after the PIN, and wraps the data key under it.
+     * Until then every PUK command is refused, so no card works with a shared factory PUK.
      */
-    private void replacePinAndReencryptProfile(byte[] source, short offset, byte length, boolean unblock,
-                                               StudentProfileStore profileStore, byte[] transientBuffer) {
+    void handleSetPuk(APDU apdu) {
+        requirePinValidated();
+        requireDataKey();
+        byte[] buffer = apdu.getBuffer();
         try {
-            boolean hasProfile = profileStore.hasEncryptedInfo();
-            if (hasProfile) {
-                // Decrypt while pinHash still holds the old PIN-derived key
-                profileStore.decryptToTransient(this, transientBuffer);
+            if (pukPersonalized) {
+                ISOException.throwIt(ISO7816.SW_CONDITIONS_NOT_SATISFIED);
             }
-            decryptAesCbc(wrappedAvatarKey, (short) 0, ApduConstants.AES_KEY_SIZE, avatarKeyScratch, (short) 0);
-            derivePinHashToScratch(source, offset, length);
-
+            short len = apdu.setIncomingAndReceive();
+            if (len != ApduConstants.PUK_SIZE || len != apdu.getIncomingLength()) {
+                ISOException.throwIt(ISO7816.SW_WRONG_LENGTH);
+            }
+            deriveKeyHash(PUK_KEY_DOMAIN, buffer, ISO7816.OFFSET_CDATA, len);
+            wrapDataKey(null);
             JCSystem.beginTransaction();
             try {
-                if (unblock) {
-                    adminLocked = false;
-                    pin.resetAndUnblock();
-                }
-                pin.update(source, offset, length);
-                Util.arrayCopy(keyHashBuffer, (short) 0, pinHash, (short) 0, ApduConstants.SHA1_DIGEST_SIZE);
-                encryptAesCbc(avatarKeyScratch, (short) 0, ApduConstants.AES_KEY_SIZE, avatarKeyScratch, (short) 0);
-                Util.arrayCopy(avatarKeyScratch, (short) 0, wrappedAvatarKey, (short) 0, ApduConstants.AES_KEY_SIZE);
-                if (hasProfile) {
-                    profileStore.reEncryptFromTransientInTransaction(this, transientBuffer);
-                }
+                puk.update(buffer, ISO7816.OFFSET_CDATA, ApduConstants.PUK_SIZE);
+                Util.arrayCopy(keyScratch, ApduConstants.AES_KEY_SIZE, wrappedDekByPuk, (short) 0,
+                        ApduConstants.AES_KEY_SIZE);
+                pukPersonalized = true;
                 JCSystem.commitTransaction();
             } finally {
                 if (JCSystem.getTransactionDepth() != (byte) 0) {
@@ -223,13 +312,12 @@ class PinCryptoManager {
                 }
             }
         } finally {
-            Util.arrayFillNonAtomic(avatarKeyScratch, (short) 0, ApduConstants.AES_KEY_SIZE, (byte) 0);
-            Util.arrayFillNonAtomic(keyHashBuffer, (short) 0, ApduConstants.SHA1_DIGEST_SIZE, (byte) 0);
-            Util.arrayFillNonAtomic(transientBuffer, (short) 0, ApduConstants.TRANSIENT_BUFFER_SIZE, (byte) 0);
+            clearSecrets();
+            clearApduData(buffer);
         }
     }
 
-    void handleUnblockByPuk(APDU apdu, StudentProfileStore profileStore, byte[] transientBuffer) {
+    void handleUnblockByPuk(APDU apdu) {
         byte[] buffer = apdu.getBuffer();
         byte p1 = buffer[ISO7816.OFFSET_P1];
         if (p1 != ApduConstants.P1_PUK_UNBLOCK
@@ -239,33 +327,28 @@ class PinCryptoManager {
         }
         try {
             short len = apdu.setIncomingAndReceive();
+            sessionFlags[SESSION_ADMIN] = false;
 
-            if (pukTriesRemaining == (byte) 0) {
-                adminSessionValidated[0] = false;
+            if (!pukPersonalized) {
+                ISOException.throwIt(ISO7816.SW_CONDITIONS_NOT_SATISFIED);
+            }
+            if (puk.getTriesRemaining() == (byte) 0) {
                 ISOException.throwIt(ApduConstants.SW_PUK_BLOCKED);
             }
 
-            if (len != ApduConstants.PUK_SIZE
-                    || Util.arrayCompare(buffer, ISO7816.OFFSET_CDATA, adminPuk, (short) 0, ApduConstants.PUK_SIZE) != 0) {
-                adminSessionValidated[0] = false;
-                if (pukTriesRemaining > (byte) 0) {
-                    pukTriesRemaining--;
-                }
-                if (pukTriesRemaining == (byte) 0) {
+            // A wrong length is checked as an empty PUK, so it costs a try like a wrong value
+            byte checkLen = (len == ApduConstants.PUK_SIZE) ? ApduConstants.PUK_SIZE : (byte) 0;
+            if (!puk.check(buffer, ISO7816.OFFSET_CDATA, checkLen)) {
+                byte triesLeft = puk.getTriesRemaining();
+                if (triesLeft == (byte) 0) {
                     ISOException.throwIt(ApduConstants.SW_PUK_BLOCKED);
                 }
-                ISOException.throwIt((short) (ApduConstants.SW_PIN_TRIES_PREFIX | pukTriesRemaining));
+                ISOException.throwIt((short) (ApduConstants.SW_PIN_TRIES_PREFIX | triesLeft));
             }
+            puk.reset();
 
-            pukTriesRemaining = ApduConstants.PUK_TRY_LIMIT;
-
-            if (p1 == ApduConstants.P1_PUK_ADMIN_SESSION) {
-                adminSessionValidated[0] = true;
-                return;
-            }
-
-            adminSessionValidated[0] = false;
             if (p1 == ApduConstants.P1_PUK_LOCK) {
+                dropDataKey();
                 JCSystem.beginTransaction();
                 adminLocked = true;
                 pin.reset();
@@ -273,34 +356,80 @@ class PinCryptoManager {
                 return;
             }
 
-            replacePinAndReencryptProfile(defaultPin, (short) 0, (byte) defaultPin.length, true,
-                    profileStore, transientBuffer);
+            deriveKeyHash(PUK_KEY_DOMAIN, buffer, ISO7816.OFFSET_CDATA, ApduConstants.PUK_SIZE);
+            unwrapDataKey(wrappedDekByPuk);
+
+            if (p1 == ApduConstants.P1_PUK_ADMIN_SESSION) {
+                sessionFlags[SESSION_ADMIN] = true;
+                return;
+            }
+
+            // Unblock: the default PIN gets the same data key, so the profile stays readable
+            deriveKeyHash(null, defaultPin, (short) 0, (short) defaultPin.length);
+            wrapDataKey(null);
+            JCSystem.beginTransaction();
+            try {
+                adminLocked = false;
+                pin.resetAndUnblock();
+                pin.update(defaultPin, (short) 0, (byte) defaultPin.length);
+                Util.arrayCopy(keyScratch, ApduConstants.AES_KEY_SIZE, wrappedDekByPin, (short) 0,
+                        ApduConstants.AES_KEY_SIZE);
+                JCSystem.commitTransaction();
+            } finally {
+                if (JCSystem.getTransactionDepth() != (byte) 0) {
+                    JCSystem.abortTransaction();
+                }
+            }
+            dropDataKey();
         } finally {
+            clearSecrets();
             clearApduData(buffer);
         }
     }
 
     void encryptAesCbc(byte[] inBuf, short inOff, short len, byte[] outBuf, short outOff) {
-        aesKey.setKey(pinHash, (short) 0);
-        aesCipher.init(aesKey, Cipher.MODE_ENCRYPT);
-        aesCipher.doFinal(inBuf, inOff, len, outBuf, outOff);
-    }
-
-    void decryptAesCbc(byte[] inBuf, short inOff, short len, byte[] outBuf, short outOff) {
-        aesKey.setKey(pinHash, (short) 0);
-        aesCipher.init(aesKey, Cipher.MODE_DECRYPT);
+        requireDataKey();
+        aesCipher.init(dataKey, Cipher.MODE_ENCRYPT);
         aesCipher.doFinal(inBuf, inOff, len, outBuf, outOff);
     }
 
     /**
-     * Encrypts or decrypts an avatar chunk using AES-128 CTR keyed by the PIN-wrapped avatar key.
-     * Supports arbitrary chunk offsets without re-encrypting the 8 KB EEPROM buffer on PIN change.
+     * Encrypts buf[off+16 .. off+16+len) in place under the data key, with a fresh random IV that is written to
+     * buf[off .. off+16), so the same profile never gives the same ciphertext twice.
+     */
+    void encryptWithFreshIv(byte[] buf, short off, short len) {
+        requireDataKey();
+        rng.generateData(buf, off, ApduConstants.AES_BLOCK_SIZE);
+        aesCipher.init(dataKey, Cipher.MODE_ENCRYPT, buf, off, ApduConstants.AES_BLOCK_SIZE);
+        short dataOff = (short) (off + ApduConstants.AES_BLOCK_SIZE);
+        aesCipher.doFinal(buf, dataOff, len, buf, dataOff);
+    }
+
+    /** Decrypts IV || ciphertext, totalLen bytes in all, from src into dst. */
+    void decryptWithIv(byte[] src, short off, short totalLen, byte[] dst, short dstOff) {
+        requireDataKey();
+        aesCipher.init(dataKey, Cipher.MODE_DECRYPT, src, off, ApduConstants.AES_BLOCK_SIZE);
+        aesCipher.doFinal(src, (short) (off + ApduConstants.AES_BLOCK_SIZE),
+                (short) (totalLen - ApduConstants.AES_BLOCK_SIZE), dst, dstOff);
+    }
+
+    void decryptAesCbc(byte[] inBuf, short inOff, short len, byte[] outBuf, short outOff) {
+        requireDataKey();
+        aesCipher.init(dataKey, Cipher.MODE_DECRYPT);
+        aesCipher.doFinal(inBuf, inOff, len, outBuf, outOff);
+    }
+
+    /**
+     * Encrypts or decrypts an avatar chunk using AES-128 CTR keyed by the avatar key (wrapped under the data key).
+     * The counter block is the 8-byte avatar nonce, which changes whenever a new avatar starts at offset 0,
+     * followed by the 2-byte block index.
      */
     void xorAvatarWithAesCtr(byte[] src, short srcOff, byte[] dst, short dstOff,
-                             short avatarOffset, short len, byte[] scratch16, short scratchOff) {
+                             short avatarOffset, short len, byte[] scratch16, short scratchOff,
+                             byte[] nonce, short nonceOff) {
         try {
-            decryptAesCbc(wrappedAvatarKey, (short) 0, ApduConstants.AES_KEY_SIZE, avatarKeyScratch, (short) 0);
-            aesKey.setKey(avatarKeyScratch, (short) 0);
+            decryptAesCbc(wrappedAvatarKey, (short) 0, ApduConstants.AES_KEY_SIZE, keyScratch, (short) 0);
+            workKey.setKey(keyScratch, (short) 0);
 
             short currentBlock = (short) -1;
             for (short i = (short) 0; i < len; i++) {
@@ -310,20 +439,17 @@ class PinCryptoManager {
                 if (blockIdx != currentBlock) {
                     currentBlock = blockIdx;
                     Util.arrayFillNonAtomic(scratch16, scratchOff, ApduConstants.AES_BLOCK_SIZE, (byte) 0);
-                    scratch16[scratchOff] = (byte) 0x41; // 'A'
-                    scratch16[(short) (scratchOff + 1)] = (byte) 0x56; // 'V'
-                    scratch16[(short) (scratchOff + 2)] = (byte) 0x41; // 'A'
-                    scratch16[(short) (scratchOff + 3)] = (byte) 0x54; // 'T'
+                    Util.arrayCopyNonAtomic(nonce, nonceOff, scratch16, scratchOff, ApduConstants.AVATAR_NONCE_SIZE);
                     scratch16[(short) (scratchOff + 14)] = (byte) ((blockIdx >> 8) & 0xFF);
                     scratch16[(short) (scratchOff + 15)] = (byte) (blockIdx & 0xFF);
-                    aesCipher.init(aesKey, Cipher.MODE_ENCRYPT);
+                    aesCipher.init(workKey, Cipher.MODE_ENCRYPT);
                     aesCipher.doFinal(scratch16, scratchOff, ApduConstants.AES_BLOCK_SIZE, scratch16, scratchOff);
                 }
                 dst[(short) (dstOff + i)] = (byte) (src[(short) (srcOff + i)]
                         ^ scratch16[(short) (scratchOff + byteInBlock)]);
             }
         } finally {
-            Util.arrayFillNonAtomic(avatarKeyScratch, (short) 0, ApduConstants.AES_KEY_SIZE, (byte) 0);
+            clearSecrets();
             Util.arrayFillNonAtomic(scratch16, scratchOff, ApduConstants.AES_BLOCK_SIZE, (byte) 0);
         }
     }
@@ -355,6 +481,10 @@ class PinCryptoManager {
      * Shorter data is refused: attendance (10 bytes) and library (6 bytes) receipts come only from INS 0x31/0x32.
      */
     void handleSignChallenge(APDU apdu) {
+        if (adminLocked || pin.getTriesRemaining() == (byte) 0) {
+            // A locked card proves nothing about its holder, so it does not sign a login challenge
+            ISOException.throwIt(ApduConstants.SW_AUTH_BLOCKED);
+        }
         byte[] buffer = apdu.getBuffer();
         short dataLen = apdu.setIncomingAndReceive();
         if (dataLen < ApduConstants.LOGIN_CHALLENGE_SIZE) {
@@ -370,6 +500,16 @@ class PinCryptoManager {
     short signRsa(byte[] inBuf, short inOff, short inLen, byte[] outBuf, short outOff) {
         rsaSigner.init(rsaPrivateKey, Signature.MODE_SIGN);
         return rsaSigner.sign(inBuf, inOff, inLen, outBuf, outOff);
+    }
+
+    /**
+     * Signs INS || P1 || payload of the command in the APDU buffer, so a receipt of one action (attendance,
+     * borrow, return) never verifies as another action that carries the same payload.
+     */
+    short signReceipt(byte[] buffer, short dataLen) {
+        rsaSigner.init(rsaPrivateKey, Signature.MODE_SIGN);
+        rsaSigner.update(buffer, ISO7816.OFFSET_INS, (short) 2);
+        return rsaSigner.sign(buffer, ISO7816.OFFSET_CDATA, dataLen, buffer, (short) 0);
     }
 
     /**

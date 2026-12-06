@@ -39,12 +39,18 @@ class WalletLedgerStore {
         apdu.setOutgoingAndSend((short) 0, (short) 4);
     }
 
+    /**
+     * Top-up: [amount 4B][timestamp 4B][issuer signature 128B]. The signature covers the challenge from
+     * INS 0x43 with amount and timestamp, so only the issuer can add money and each approval works once.
+     */
     void handleCredit(APDU apdu, WalletPinCrypto pinCrypto, byte[] transientBuffer) {
         byte[] buffer = apdu.getBuffer();
-        short dataLen = apdu.setIncomingAndReceive();
-        if (dataLen < (short) 8) {
+        short dataLen = WalletPinCrypto.receiveAll(apdu);
+        if (dataLen != (short) (8 + WalletConstants.RSA_1024_BLOCK_SIZE) || dataLen != apdu.getIncomingLength()) {
             ISOException.throwIt(ISO7816.SW_WRONG_LENGTH);
         }
+        pinCrypto.requireIssuerCreditSignature(buffer, ISO7816.OFFSET_CDATA, (short) (ISO7816.OFFSET_CDATA + 8),
+                transientBuffer, (short) 48);
         if (isNonPositiveAmount(buffer, ISO7816.OFFSET_CDATA)) {
             ISOException.throwIt(ISO7816.SW_DATA_INVALID);
         }

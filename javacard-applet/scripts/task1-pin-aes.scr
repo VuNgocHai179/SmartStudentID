@@ -3,37 +3,39 @@
 // Wrong then correct default PIN: 63C2, 9000.
 80 10 00 00 06 30 30 30 30 30 30;
 80 10 00 00 06 31 32 33 34 35 36;
+// Personalise the PUK of this card (INS 0x16, test value 88888888) -> 9000.
+80 16 00 00 08 38 38 38 38 38 38 38 38;
 // SET abc, read plaintext and capture ciphertext C0.
 80 20 00 00 03 61 62 63;
 80 21 00 00 03;
-80 21 01 00 10;
-// CHANGE 123456 -> 012345. Read abc and capture C1, different from C0.
+80 21 01 00 20;
+// CHANGE 123456 -> 012345. Read abc and capture C1, equal to C0: the data key does not depend on the PIN.
 80 11 00 00 0E 06 31 32 33 34 35 36 06 30 31 32 33 34 35;
 80 21 00 00 03;
-80 21 01 00 10;
+80 21 01 00 20;
 // Wrong old PIN -> 63C2. Reverify 012345.
 80 11 00 00 0E 06 39 39 39 39 39 39 06 31 32 33 34 35 36;
 80 10 00 00 06 30 31 32 33 34 35;
 // New PIN of 5 digits -> 6700, ciphertext stays C1.
 80 11 00 00 0D 06 30 31 32 33 34 35 05 31 32 33 34 35;
-80 21 01 00 10;
-// CHANGE 012345 -> 654321; read abc and capture C2.
+80 21 01 00 20;
+// CHANGE 012345 -> 654321; read abc and capture C2, still equal to C0.
 80 11 00 00 0E 06 30 31 32 33 34 35 06 36 35 34 33 32 31;
 80 21 00 00 03;
-80 21 01 00 10;
+80 21 01 00 20;
 // Use explicit VERIFY to exercise the second new PIN.
 80 10 00 00 06 36 35 34 33 32 31;
 // Admin lock with valid PUK; ciphertext stays C2.
 80 12 01 00 08 38 38 38 38 38 38 38 38;
 80 21 00 00 03;
-80 21 01 00 10;
+80 21 01 00 20;
 // Wrong PUK -> 63C4 (4 of 5 tries left). Right PUK -> 9000. Plaintext still requires VERIFY.
 80 12 00 00 08 39 39 39 39 39 39 39 39;
 80 12 00 00 08 38 38 38 38 38 38 38 38;
 80 21 00 00 03;
 80 10 00 00 06 31 32 33 34 35 36;
 80 21 00 00 03;
-80 21 01 00 10;
+80 21 01 00 20;
 // Wrong PIN three times -> 63C2, 63C1, 6983.
 80 10 00 00 06 39 39 39 39 39 39;
 80 10 00 00 06 39 39 39 39 39 39;

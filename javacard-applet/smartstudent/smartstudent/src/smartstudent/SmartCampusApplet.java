@@ -62,10 +62,13 @@ public class SmartCampusApplet extends Applet {
                 break;
             case ApduConstants.INS_CHANGE_PIN:
                 pinCryptoManager.requirePinValidated();
-                pinCryptoManager.handleChangePin(apdu, profileStore, transientBuffer);
+                pinCryptoManager.handleChangePin(apdu);
                 break;
             case ApduConstants.INS_UNBLOCK_CARD_PUK:
-                pinCryptoManager.handleUnblockByPuk(apdu, profileStore, transientBuffer);
+                pinCryptoManager.handleUnblockByPuk(apdu);
+                break;
+            case ApduConstants.INS_SET_PUK:
+                pinCryptoManager.handleSetPuk(apdu);
                 break;
             case ApduConstants.INS_GET_PUBLIC_KEY:
                 pinCryptoManager.handleGetOrGenPublicKey(apdu);

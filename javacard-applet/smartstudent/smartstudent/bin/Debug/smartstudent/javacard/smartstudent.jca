@@ -1,5 +1,5 @@
 // converted by version 1.3
-// on Sat Dec 05 10:38:32 ICT 2026
+// on Sun Dec 06 11:58:55 ICT 2026
 
 .package smartstudent {
 	.aid 0xA0:0x0:0x0:0x0:0x62:0x3:0x1:0xC:0x6;
@@ -34,295 +34,327 @@
 		// 7
 		instanceFieldRef byte[] PinCryptoManager/defaultPin;
 		// 8
-		instanceFieldRef byte[] PinCryptoManager/adminPuk;
-		// 9
 		instanceFieldRef boolean PinCryptoManager/adminLocked;
+		// 9
+		instanceFieldRef boolean[] PinCryptoManager/sessionFlags;
 		// 10
-		instanceFieldRef byte PinCryptoManager/pukTriesRemaining;
-		// 11
-		instanceFieldRef boolean[] PinCryptoManager/adminSessionValidated;
-		// 12
 		instanceFieldRef 1.9 PinCryptoManager/pin;
+		// 11
+		instanceFieldRef 1.9 PinCryptoManager/puk;
+		// 12
+		instanceFieldRef boolean PinCryptoManager/pukPersonalized;
 		// 13
 		instanceFieldRef byte[] PinCryptoManager/pinSalt;
 		// 14
-		instanceFieldRef 2.11 PinCryptoManager/pinDigest;
+		instanceFieldRef 2.14 PinCryptoManager/rng;
 		// 15
-		instanceFieldRef byte[] PinCryptoManager/pinHash;
+		instanceFieldRef 2.11 PinCryptoManager/pinDigest;
 		// 16
 		instanceFieldRef byte[] PinCryptoManager/keyHashBuffer;
 		// 17
-		instanceFieldRef 2.20 PinCryptoManager/aesKey;
+		instanceFieldRef byte[] PinCryptoManager/keyScratch;
 		// 18
-		instanceFieldRef 3.1 PinCryptoManager/aesCipher;
+		instanceFieldRef 2.20 PinCryptoManager/dataKey;
 		// 19
-		instanceFieldRef byte[] PinCryptoManager/wrappedAvatarKey;
+		instanceFieldRef 2.20 PinCryptoManager/workKey;
 		// 20
-		instanceFieldRef byte[] PinCryptoManager/avatarKeyScratch;
+		instanceFieldRef 3.1 PinCryptoManager/aesCipher;
 		// 21
-		instanceFieldRef 2.16 PinCryptoManager/rsaKeyPair;
+		instanceFieldRef byte[] PinCryptoManager/wrappedDekByPin;
 		// 22
-		instanceFieldRef 2.8 PinCryptoManager/rsaPrivateKey;
+		instanceFieldRef byte[] PinCryptoManager/wrappedDekByPuk;
 		// 23
-		instanceFieldRef 2.9 PinCryptoManager/rsaPublicKey;
+		instanceFieldRef byte[] PinCryptoManager/wrappedAvatarKey;
 		// 24
-		instanceFieldRef 2.15 PinCryptoManager/rsaSigner;
+		instanceFieldRef 2.16 PinCryptoManager/rsaKeyPair;
 		// 25
-		instanceFieldRef 3.1 PinCryptoManager/rsaCipher;
+		instanceFieldRef 2.8 PinCryptoManager/rsaPrivateKey;
 		// 26
-		instanceFieldRef PinCryptoManager SmartCampusApplet/pinCryptoManager;
+		instanceFieldRef 2.9 PinCryptoManager/rsaPublicKey;
 		// 27
-		instanceFieldRef StudentProfileStore SmartCampusApplet/profileStore;
+		instanceFieldRef 2.15 PinCryptoManager/rsaSigner;
 		// 28
-		instanceFieldRef CampusServiceManager SmartCampusApplet/campusServiceManager;
+		instanceFieldRef 3.1 PinCryptoManager/rsaCipher;
 		// 29
-		instanceFieldRef ActivityLogStore SmartCampusApplet/activityLogStore;
+		instanceFieldRef PinCryptoManager SmartCampusApplet/pinCryptoManager;
 		// 30
-		instanceFieldRef byte[] SmartCampusApplet/transientBuffer;
+		instanceFieldRef StudentProfileStore SmartCampusApplet/profileStore;
 		// 31
-		instanceFieldRef byte[] StudentProfileStore/encryptedStudentInfo;
+		instanceFieldRef CampusServiceManager SmartCampusApplet/campusServiceManager;
 		// 32
-		instanceFieldRef short StudentProfileStore/encryptedInfoLength;
+		instanceFieldRef ActivityLogStore SmartCampusApplet/activityLogStore;
 		// 33
-		instanceFieldRef short StudentProfileStore/plainInfoLength;
+		instanceFieldRef byte[] SmartCampusApplet/transientBuffer;
 		// 34
-		instanceFieldRef byte[] StudentProfileStore/avatarBuffer;
+		instanceFieldRef byte[] StudentProfileStore/encryptedStudentInfo;
 		// 35
-		instanceFieldRef short StudentProfileStore/avatarLength;
+		instanceFieldRef short StudentProfileStore/encryptedInfoLength;
 		// 36
-		staticMethodRef 1.16.4([BS)S;		// javacard/framework/Util.getShort([BS)S
+		instanceFieldRef short StudentProfileStore/plainInfoLength;
 		// 37
-		staticMethodRef 1.8.13(SB)[B;		// javacard/framework/JCSystem.makeTransientByteArray(SB)[B
+		instanceFieldRef byte[] StudentProfileStore/avatarBuffer;
 		// 38
-		staticMethodRef 1.8.1()V;		// javacard/framework/JCSystem.beginTransaction()V
+		instanceFieldRef short StudentProfileStore/avatarLength;
 		// 39
-		staticMethodRef 2.13.0(BSZ)Ljavacard/security/Key;;		// javacard/security/KeyBuilder.buildKey(BSZ)Ljavacard/security/Key;
-			.descriptor	Ljavacard/security/Key;	2.0;
-
+		instanceFieldRef byte[] StudentProfileStore/avatarNonce;
 		// 40
-		classRef 2.20;		// javacard/security/AESKey
+		instanceFieldRef byte[] StudentProfileStore/nonceScratch;
 		// 41
-		staticMethodRef 1.8.0()V;		// javacard/framework/JCSystem.abortTransaction()V
+		classRef 2.20;		// javacard/security/AESKey
 		// 42
+		virtualMethodRef ActivityLogStore/append(B[BS)V;
+		// 43
+		staticMethodRef 1.8.2()V;		// javacard/framework/JCSystem.commitTransaction()V
+		// 44
 		staticMethodRef 3.1.0(BZ)Ljavacardx/crypto/Cipher;;		// javacardx/crypto/Cipher.getInstance(BZ)Ljavacardx/crypto/Cipher;
 			.descriptor	Ljavacardx/crypto/Cipher;	3.1;
 
-		// 43
-		virtualMethodRef ActivityLogStore/append(B[BS)V;
-		// 44
-		staticMethodRef PinCryptoManager/derivePinHashToScratch([BSS)V;
 		// 45
-		staticMethodRef 1.16.3([BSSB)S;		// javacard/framework/Util.arrayFillNonAtomic([BSSB)S
+		virtualMethodRef PinCryptoManager/signReceipt([BS)S;
 		// 46
-		staticMethodRef 1.8.2()V;		// javacard/framework/JCSystem.commitTransaction()V
-		// 47
-		virtualMethodRef PinCryptoManager/signRsa([BSS[BS)S;
-		// 48
-		virtualMethodRef PinCryptoManager/encryptAesCbc([BSS[BS)V;
-		// 49
-		classRef 2.16;		// javacard/security/KeyPair
-		// 50
-		staticMethodRef 2.16.0(BS)V;		// javacard/security/KeyPair.<init>(BS)V
-		// 51
 		staticMethodRef 1.16.2([BS[BSS)S;		// javacard/framework/Util.arrayCopyNonAtomic([BS[BSS)S
+		// 47
+		staticMethodRef 0.0.0()V;		// java/lang/Object.<init>()V
+		// 48
+		staticMethodRef 1.8.12(SB)[Z;		// javacard/framework/JCSystem.makeTransientBooleanArray(SB)[Z
+		// 49
+		staticMethodRef PinCryptoManager/deriveKeyHash([B[BSS)V;
+		// 50
+		staticMethodRef PinCryptoManager/wrapDataKey([B)V;
+		// 51
+		virtualMethodRef PinCryptoManager/encryptAesCbc([BSS[BS)V;
 		// 52
-		virtualMethodRef 2.16.1()V;		// genKeyPair()V
+		staticMethodRef PinCryptoManager/clearSecrets()V;
 		// 53
+		staticMethodRef PinCryptoManager/dropDataKey()V;
+		// 54
+		classRef 2.16;		// javacard/security/KeyPair
+		// 55
+		staticMethodRef 2.16.0(BS)V;		// javacard/security/KeyPair.<init>(BS)V
+		// 56
+		staticMethodRef 1.16.1([BS[BSS)S;		// javacard/framework/Util.arrayCopy([BS[BSS)S
+		// 57
+		virtualMethodRef 2.16.1()V;		// genKeyPair()V
+		// 58
 		virtualMethodRef 2.16.2()Ljavacard/security/PrivateKey;;		// getPrivate()Ljavacard/security/PrivateKey;
 			.descriptor	Ljavacard/security/PrivateKey;	2.2;
 
-		// 54
+		// 59
 		classRef 2.8;		// javacard/security/RSAPrivateKey
-		// 55
-		staticMethodRef 0.0.0()V;		// java/lang/Object.<init>()V
-		// 56
+		// 60
+		classRef 1.9;		// javacard/framework/OwnerPIN
+		// 61
 		virtualMethodRef 2.16.3()Ljavacard/security/PublicKey;;		// getPublic()Ljavacard/security/PublicKey;
 			.descriptor	Ljavacard/security/PublicKey;	2.3;
 
-		// 57
+		// 62
 		classRef 2.9;		// javacard/security/RSAPublicKey
-		// 58
-		staticMethodRef 1.16.1([BS[BSS)S;		// javacard/framework/Util.arrayCopy([BS[BSS)S
-		// 59
+		// 63
+		staticMethodRef 1.9.0(BB)V;		// javacard/framework/OwnerPIN.<init>(BB)V
+		// 64
 		staticMethodRef 2.15.0(BZ)Ljavacard/security/Signature;;		// javacard/security/Signature.getInstance(BZ)Ljavacard/security/Signature;
 			.descriptor	Ljavacard/security/Signature;	2.15;
 
-		// 60
-		virtualMethodRef 1.10.1()[B;		// getBuffer()[B
-		// 61
-		staticMethodRef 1.8.12(SB)[Z;		// javacard/framework/JCSystem.makeTransientBooleanArray(SB)[Z
-		// 62
-		virtualMethodRef 2.11.4()V;		// reset()V
-		// 63
-		virtualMethodRef 2.11.5([BSS)V;		// update([BSS)V
-		// 64
-		virtualMethodRef 2.11.1([BSS[BS)S;		// doFinal([BSS[BS)S
 		// 65
-		virtualMethodRef 1.9.5()V;		// reset()V
+		virtualMethodRef 1.10.1()[B;		// getBuffer()[B
 		// 66
-		virtualMethodRef 1.9.2()B;		// getTriesRemaining()B
+		virtualMethodRef 1.9.8([BSB)V;		// update([BSB)V
 		// 67
-		virtualMethodRef 1.9.4()Z;		// isValidated()Z
+		virtualMethodRef 2.11.4()V;		// reset()V
 		// 68
-		virtualMethodRef 1.9.1([BSB)Z;		// check([BSB)Z
+		virtualMethodRef 2.11.5([BSS)V;		// update([BSS)V
 		// 69
-		virtualMethodRef PinCryptoManager/clearApduData([B)V;
+		virtualMethodRef 2.11.1([BSS[BS)S;		// doFinal([BSS[BS)S
 		// 70
-		virtualMethodRef PinCryptoManager/requirePinValidated()V;
-		// 71
-		virtualMethodRef 1.10.15()S;		// getIncomingLength()S
-		// 72
-		staticMethodRef PinCryptoManager/replacePinAndReencryptProfile([BSBZLsmartstudent/StudentProfileStore;[B)V;
-		// 73
-		virtualMethodRef StudentProfileStore/hasEncryptedInfo()Z;
-		// 74
-		virtualMethodRef StudentProfileStore/decryptToTransient(Lsmartstudent/PinCryptoManager;[B)V;
-		// 75
-		virtualMethodRef PinCryptoManager/decryptAesCbc([BSS[BS)V;
-		// 76
-		virtualMethodRef 1.9.6()V;		// resetAndUnblock()V
-		// 77
-		virtualMethodRef StudentProfileStore/reEncryptFromTransientInTransaction(Lsmartstudent/PinCryptoManager;[B)V;
-		// 78
-		staticMethodRef 1.8.7()B;		// javacard/framework/JCSystem.getTransactionDepth()B
-		// 79
-		staticMethodRef 1.16.0([BS[BSS)B;		// javacard/framework/Util.arrayCompare([BS[BSS)B
-		// 80
 		virtualMethodRef 3.1.3(Ljavacard/security/Key;B)V;		// init(Ljavacard/security/Key;B)V
 			.descriptor	Ljavacard/security/Key;	2.0;
 
-		// 81
+		// 71
 		virtualMethodRef 3.1.1([BSS[BS)S;		// doFinal([BSS[BS)S
+		// 72
+		staticMethodRef 1.16.3([BSSB)S;		// javacard/framework/Util.arrayFillNonAtomic([BSSB)S
+		// 73
+		virtualMethodRef 1.9.5()V;		// reset()V
+		// 74
+		virtualMethodRef 1.9.2()B;		// getTriesRemaining()B
+		// 75
+		virtualMethodRef 1.9.4()Z;		// isValidated()Z
+		// 76
+		virtualMethodRef 1.9.1([BSB)Z;		// check([BSB)Z
+		// 77
+		staticMethodRef PinCryptoManager/throwWrongPin()V;
+		// 78
+		staticMethodRef PinCryptoManager/unwrapDataKey([B)V;
+		// 79
+		virtualMethodRef PinCryptoManager/clearApduData([B)V;
+		// 80
+		virtualMethodRef PinCryptoManager/requirePinValidated()V;
+		// 81
+		staticMethodRef PinCryptoManager/requireDataKey()V;
 		// 82
-		virtualMethodRef PinCryptoManager/requirePinOrAdminSession()V;
+		virtualMethodRef 1.10.15()S;		// getIncomingLength()S
 		// 83
+		staticMethodRef 1.8.7()B;		// javacard/framework/JCSystem.getTransactionDepth()B
+		// 84
+		staticFieldRef byte[] PinCryptoManager/PUK_KEY_DOMAIN;
+		// 85
+		virtualMethodRef 1.9.6()V;		// resetAndUnblock()V
+		// 86
+		virtualMethodRef 3.1.4(Ljavacard/security/Key;B[BSS)V;		// init(Ljavacard/security/Key;B[BSS)V
+			.descriptor	Ljavacard/security/Key;	2.0;
+
+		// 87
+		virtualMethodRef PinCryptoManager/decryptAesCbc([BSS[BS)V;
+		// 88
+		virtualMethodRef PinCryptoManager/requirePinOrAdminSession()V;
+		// 89
+		virtualMethodRef PinCryptoManager/signRsa([BSS[BS)S;
+		// 90
 		virtualMethodRef 2.15.3(Ljavacard/security/Key;B)V;		// init(Ljavacard/security/Key;B)V
 			.descriptor	Ljavacard/security/Key;	2.0;
 
-		// 84
-		virtualMethodRef 2.15.5([BSS[BS)S;		// sign([BSS[BS)S
-		// 85
-		classRef 2.12;		// javacard/security/CryptoException
-		// 86
-		staticMethodRef 1.3.0()V;		// javacard/framework/Applet.<init>()V
-		// 87
-		classRef PinCryptoManager;
-		// 88
-		staticMethodRef PinCryptoManager/<init>()V;
-		// 89
-		virtualMethodRef 1.10.8(SS)V;		// setOutgoingAndSend(SS)V
-		// 90
-		classRef StudentProfileStore;
 		// 91
-		staticMethodRef StudentProfileStore/<init>()V;
+		virtualMethodRef 2.15.5([BSS[BS)S;		// sign([BSS[BS)S
 		// 92
-		classRef 1.9;		// javacard/framework/OwnerPIN
+		virtualMethodRef 2.15.6([BSS)V;		// update([BSS)V
 		// 93
-		classRef CampusServiceManager;
+		classRef 2.12;		// javacard/security/CryptoException
 		// 94
-		staticMethodRef CampusServiceManager/<init>()V;
+		staticMethodRef 1.3.0()V;		// javacard/framework/Applet.<init>()V
 		// 95
-		staticMethodRef 1.9.0(BB)V;		// javacard/framework/OwnerPIN.<init>(BB)V
+		classRef PinCryptoManager;
 		// 96
-		classRef ActivityLogStore;
+		staticMethodRef PinCryptoManager/<init>()V;
 		// 97
-		staticMethodRef ActivityLogStore/<init>()V;
+		virtualMethodRef 1.10.8(SS)V;		// setOutgoingAndSend(SS)V
 		// 98
-		staticMethodRef 1.16.6([BSS)S;		// javacard/framework/Util.setShort([BSS)S
+		classRef StudentProfileStore;
 		// 99
-		virtualMethodRef 1.9.8([BSB)V;		// update([BSB)V
+		staticMethodRef StudentProfileStore/<init>()V;
 		// 100
-		virtualMethodRef 1.3.1()V;		// register()V
+		staticMethodRef 1.16.6([BSS)S;		// javacard/framework/Util.setShort([BSS)S
 		// 101
-		classRef SmartCampusApplet;
+		classRef CampusServiceManager;
 		// 102
-		staticMethodRef SmartCampusApplet/<init>()V;
+		staticMethodRef CampusServiceManager/<init>()V;
 		// 103
-		virtualMethodRef PinCryptoManager/resetPinSession()V;
-		// 104
-		virtualMethodRef 1.3.3()Z;		// selectingApplet()Z
-		// 105
-		virtualMethodRef PinCryptoManager/getRemainingTriesForSelect()B;
-		// 106
-		virtualMethodRef StudentProfileStore/isInitialized()Z;
-		// 107
-		virtualMethodRef PinCryptoManager/handleVerifyPin(Ljavacard/framework/APDU;)V;
-			.descriptor	Ljavacard/framework/APDU;	1.10;
-
-		// 108
-		virtualMethodRef PinCryptoManager/handleChangePin(Ljavacard/framework/APDU;Lsmartstudent/StudentProfileStore;[B)V;
-			.descriptor	Ljavacard/framework/APDU;	1.10;
-
-		// 109
-		virtualMethodRef PinCryptoManager/handleUnblockByPuk(Ljavacard/framework/APDU;Lsmartstudent/StudentProfileStore;[B)V;
-			.descriptor	Ljavacard/framework/APDU;	1.10;
-
-		// 110
-		virtualMethodRef PinCryptoManager/handleGetOrGenPublicKey(Ljavacard/framework/APDU;)V;
-			.descriptor	Ljavacard/framework/APDU;	1.10;
-
-		// 111
-		virtualMethodRef PinCryptoManager/handleSignChallenge(Ljavacard/framework/APDU;)V;
-			.descriptor	Ljavacard/framework/APDU;	1.10;
-
-		// 112
-		virtualMethodRef PinCryptoManager/handleRsaDecrypt(Ljavacard/framework/APDU;[B)V;
-			.descriptor	Ljavacard/framework/APDU;	1.10;
-
-		// 113
-		virtualMethodRef StudentProfileStore/handleSetStudentInfo(Ljavacard/framework/APDU;Lsmartstudent/PinCryptoManager;[B)V;
-			.descriptor	Ljavacard/framework/APDU;	1.10;
-
-		// 114
-		virtualMethodRef StudentProfileStore/handleGetStudentInfo(Ljavacard/framework/APDU;Lsmartstudent/PinCryptoManager;[B)V;
-			.descriptor	Ljavacard/framework/APDU;	1.10;
-
-		// 115
-		virtualMethodRef StudentProfileStore/handleUploadAvatarChunk(Ljavacard/framework/APDU;Lsmartstudent/PinCryptoManager;[B)V;
-			.descriptor	Ljavacard/framework/APDU;	1.10;
-
-		// 116
-		virtualMethodRef StudentProfileStore/handleDownloadAvatarChunk(Ljavacard/framework/APDU;Lsmartstudent/PinCryptoManager;[B)V;
-			.descriptor	Ljavacard/framework/APDU;	1.10;
-
-		// 117
-		virtualMethodRef CampusServiceManager/handleGetAcademicAndLibraryStatus(Ljavacard/framework/APDU;)V;
-			.descriptor	Ljavacard/framework/APDU;	1.10;
-
-		// 118
-		virtualMethodRef CampusServiceManager/handleBorrowOrAttendance(Ljavacard/framework/APDU;Lsmartstudent/PinCryptoManager;Lsmartstudent/ActivityLogStore;)V;
-			.descriptor	Ljavacard/framework/APDU;	1.10;
-
-		// 119
-		virtualMethodRef CampusServiceManager/handleReturnBook(Ljavacard/framework/APDU;Lsmartstudent/PinCryptoManager;Lsmartstudent/ActivityLogStore;)V;
-			.descriptor	Ljavacard/framework/APDU;	1.10;
-
-		// 120
-		virtualMethodRef ActivityLogStore/handleGetActivityLog(Ljavacard/framework/APDU;)V;
-			.descriptor	Ljavacard/framework/APDU;	1.10;
-
-		// 121
 		virtualMethodRef 1.10.6()S;		// setIncomingAndReceive()S
-		// 122
+		// 104
+		classRef ActivityLogStore;
+		// 105
+		staticMethodRef ActivityLogStore/<init>()V;
+		// 106
 		staticMethodRef 2.14.0(B)Ljavacard/security/RandomData;;		// javacard/security/RandomData.getInstance(B)Ljavacard/security/RandomData;
 			.descriptor	Ljavacard/security/RandomData;	2.14;
 
+		// 107
+		staticMethodRef 1.7.1(S)V;		// javacard/framework/ISOException.throwIt(S)V
+		// 108
+		virtualMethodRef 1.3.1()V;		// register()V
+		// 109
+		classRef SmartCampusApplet;
+		// 110
+		staticMethodRef SmartCampusApplet/<init>()V;
+		// 111
+		virtualMethodRef PinCryptoManager/resetPinSession()V;
+		// 112
+		virtualMethodRef 1.3.3()Z;		// selectingApplet()Z
+		// 113
+		virtualMethodRef PinCryptoManager/getRemainingTriesForSelect()B;
+		// 114
+		virtualMethodRef StudentProfileStore/isInitialized()Z;
+		// 115
+		virtualMethodRef PinCryptoManager/handleVerifyPin(Ljavacard/framework/APDU;)V;
+			.descriptor	Ljavacard/framework/APDU;	1.10;
+
+		// 116
+		virtualMethodRef PinCryptoManager/handleChangePin(Ljavacard/framework/APDU;)V;
+			.descriptor	Ljavacard/framework/APDU;	1.10;
+
+		// 117
+		virtualMethodRef PinCryptoManager/handleUnblockByPuk(Ljavacard/framework/APDU;)V;
+			.descriptor	Ljavacard/framework/APDU;	1.10;
+
+		// 118
+		virtualMethodRef PinCryptoManager/handleSetPuk(Ljavacard/framework/APDU;)V;
+			.descriptor	Ljavacard/framework/APDU;	1.10;
+
+		// 119
+		virtualMethodRef PinCryptoManager/handleGetOrGenPublicKey(Ljavacard/framework/APDU;)V;
+			.descriptor	Ljavacard/framework/APDU;	1.10;
+
+		// 120
+		virtualMethodRef PinCryptoManager/handleSignChallenge(Ljavacard/framework/APDU;)V;
+			.descriptor	Ljavacard/framework/APDU;	1.10;
+
+		// 121
+		virtualMethodRef PinCryptoManager/handleRsaDecrypt(Ljavacard/framework/APDU;[B)V;
+			.descriptor	Ljavacard/framework/APDU;	1.10;
+
+		// 122
+		virtualMethodRef StudentProfileStore/handleSetStudentInfo(Ljavacard/framework/APDU;Lsmartstudent/PinCryptoManager;[B)V;
+			.descriptor	Ljavacard/framework/APDU;	1.10;
+
 		// 123
-		virtualMethodRef 2.14.1([BSS)V;		// generateData([BSS)V
+		virtualMethodRef StudentProfileStore/handleGetStudentInfo(Ljavacard/framework/APDU;Lsmartstudent/PinCryptoManager;[B)V;
+			.descriptor	Ljavacard/framework/APDU;	1.10;
+
 		// 124
+		virtualMethodRef StudentProfileStore/handleUploadAvatarChunk(Ljavacard/framework/APDU;Lsmartstudent/PinCryptoManager;[B)V;
+			.descriptor	Ljavacard/framework/APDU;	1.10;
+
+		// 125
+		virtualMethodRef StudentProfileStore/handleDownloadAvatarChunk(Ljavacard/framework/APDU;Lsmartstudent/PinCryptoManager;[B)V;
+			.descriptor	Ljavacard/framework/APDU;	1.10;
+
+		// 126
+		virtualMethodRef CampusServiceManager/handleGetAcademicAndLibraryStatus(Ljavacard/framework/APDU;)V;
+			.descriptor	Ljavacard/framework/APDU;	1.10;
+
+		// 127
+		virtualMethodRef CampusServiceManager/handleBorrowOrAttendance(Ljavacard/framework/APDU;Lsmartstudent/PinCryptoManager;Lsmartstudent/ActivityLogStore;)V;
+			.descriptor	Ljavacard/framework/APDU;	1.10;
+
+		// 128
+		virtualMethodRef CampusServiceManager/handleReturnBook(Ljavacard/framework/APDU;Lsmartstudent/PinCryptoManager;Lsmartstudent/ActivityLogStore;)V;
+			.descriptor	Ljavacard/framework/APDU;	1.10;
+
+		// 129
+		virtualMethodRef ActivityLogStore/handleGetActivityLog(Ljavacard/framework/APDU;)V;
+			.descriptor	Ljavacard/framework/APDU;	1.10;
+
+		// 130
+		virtualMethodRef 2.14.1([BSS)V;		// generateData([BSS)V
+		// 131
 		staticMethodRef 2.11.0(BZ)Ljavacard/security/MessageDigest;;		// javacard/security/MessageDigest.getInstance(BZ)Ljavacard/security/MessageDigest;
 			.descriptor	Ljavacard/security/MessageDigest;	2.11;
 
-		// 125
-		staticMethodRef 1.7.1(S)V;		// javacard/framework/ISOException.throwIt(S)V
-		// 126
+		// 132
+		staticMethodRef 1.16.4([BS)S;		// javacard/framework/Util.getShort([BS)S
+		// 133
+		staticMethodRef 1.8.13(SB)[B;		// javacard/framework/JCSystem.makeTransientByteArray(SB)[B
+		// 134
+		staticMethodRef 1.8.1()V;		// javacard/framework/JCSystem.beginTransaction()V
+		// 135
+		staticMethodRef 1.8.0()V;		// javacard/framework/JCSystem.abortTransaction()V
+		// 136
+		staticMethodRef 2.13.0(BSZ)Ljavacard/security/Key;;		// javacard/security/KeyBuilder.buildKey(BSZ)Ljavacard/security/Key;
+			.descriptor	Ljavacard/security/Key;	2.0;
+
+		// 137
+		virtualMethodRef PinCryptoManager/encryptWithFreshIv([BSS)V;
+		// 138
+		virtualMethodRef PinCryptoManager/decryptWithIv([BSS[BS)V;
+		// 139
 		virtualMethodRef 1.10.7()S;		// setOutgoing()S
-		// 127
+		// 140
 		virtualMethodRef 1.10.9(S)V;		// setOutgoingLength(S)V
-		// 128
+		// 141
 		virtualMethodRef 1.10.5([BSS)V;		// sendBytesLong([BSS)V
-		// 129
-		virtualMethodRef PinCryptoManager/xorAvatarWithAesCtr([BS[BSSS[BS)V;
+		// 142
+		virtualMethodRef PinCryptoManager/generateRandom([BSS)V;
+		// 143
+		virtualMethodRef PinCryptoManager/xorAvatarWithAesCtr([BS[BSSS[BS[BS)V;
 	}
 
 	.class  ActivityLogStore extends 0.0 {		// extends java/lang/Object
@@ -347,7 +379,7 @@
 			.locals 0;
 
 				L0:	aload_0;
-					invokespecial 55;		// java/lang/Object.<init>()V
+					invokespecial 47;		// java/lang/Object.<init>()V
 					aload_0;
 					bspush 70;
 					newarray 11;
@@ -369,7 +401,7 @@
 					bspush 7;
 					smul;
 					sstore 4;
-				L1:	getfield_a_this 0;		// reference smartstudent/ActivityLogStore.activityLogBuffer
+					getfield_a_this 0;		// reference smartstudent/ActivityLogStore.activityLogBuffer
 					sload 4;
 					sload_1;
 					bastore;
@@ -380,7 +412,7 @@
 					sconst_1;
 					sadd;
 					bspush 6;
-					invokestatic 58;		// javacard/framework/Util.arrayCopy([BS[BSS)S
+					invokestatic 56;		// javacard/framework/Util.arrayCopy([BS[BSS)S
 					pop;
 					aload_0;
 					getfield_b_this 1;		// byte smartstudent/ActivityLogStore.logHeadIndex
@@ -391,15 +423,15 @@
 					putfield_b 1;		// byte smartstudent/ActivityLogStore.logHeadIndex
 					getfield_b_this 2;		// byte smartstudent/ActivityLogStore.logCount
 					bspush 10;
-					if_scmpge L3;
-				L2:	aload_0;
+					if_scmpge L2;
+				L1:	aload_0;
 					dup;
 					getfield_b 2;		// byte smartstudent/ActivityLogStore.logCount
 					sconst_1;
 					sadd;
 					s2b;
 					putfield_b 2;		// byte smartstudent/ActivityLogStore.logCount
-				L3:	return;
+				L2:	return;
 		}
 
 		.method  handleGetActivityLog(Ljavacard/framework/APDU;)V 129 {
@@ -409,11 +441,11 @@
 			.descriptor	Ljavacard/framework/APDU;	1.10;
 
 				L0:	aload_1;
-					invokevirtual 60;		// getBuffer()[B
+					invokevirtual 65;		// getBuffer()[B
 					astore_2;
-				L1:	sconst_0;
+					sconst_0;
 					sstore_3;
-				L2:	aload_2;
+					aload_2;
 					sload_3;
 					dup;
 					sconst_1;
@@ -423,8 +455,8 @@
 					bastore;
 					sconst_0;
 					sstore 4;
-				L3:	goto L8;
-				L4:	getfield_b_this 1;		// byte smartstudent/ActivityLogStore.logHeadIndex
+					goto L2;
+				L1:	getfield_b_this 1;		// byte smartstudent/ActivityLogStore.logHeadIndex
 					s2i;
 					iconst_1;
 					isub;
@@ -437,30 +469,30 @@
 					irem;
 					i2s;
 					sstore 5;
-				L5:	sload 5;
+					sload 5;
 					bspush 7;
 					smul;
 					sstore 6;
-				L6:	getfield_a_this 0;		// reference smartstudent/ActivityLogStore.activityLogBuffer
+					getfield_a_this 0;		// reference smartstudent/ActivityLogStore.activityLogBuffer
 					sload 6;
 					aload_2;
 					sload_3;
 					bspush 7;
-					invokestatic 51;		// javacard/framework/Util.arrayCopyNonAtomic([BS[BSS)S
+					invokestatic 46;		// javacard/framework/Util.arrayCopyNonAtomic([BS[BSS)S
 					pop;
 					sinc 3 7;
-				L7:	sload 4;
+					sload 4;
 					sconst_1;
 					sadd;
 					s2b;
 					sstore 4;
-				L8:	sload 4;
+				L2:	sload 4;
 					getfield_b_this 2;		// byte smartstudent/ActivityLogStore.logCount
-					if_scmplt L4;
-				L9:	aload_1;
+					if_scmplt L1;
+				L3:	aload_1;
 					sconst_0;
 					sload_3;
-					invokevirtual 89;		// setOutgoingAndSend(SS)V
+					invokevirtual 97;		// setOutgoingAndSend(SS)V
 					return;
 		}
 
@@ -476,6 +508,7 @@
 			static final byte INS_GET_PUBLIC_KEY = 19;		// B
 			static final byte INS_SIGN_CHALLENGE = 20;		// B
 			static final byte INS_RSA_DECRYPT = 21;		// B
+			static final byte INS_SET_PUK = 22;		// B
 			static final byte INS_SET_STUDENT_INFO = 32;		// B
 			static final byte INS_GET_STUDENT_INFO = 33;		// B
 			static final byte INS_UPLOAD_AVATAR_CHUNK = 34;		// B
@@ -508,6 +541,7 @@
 			static final short PIN_SALT_SIZE = 16;		// S
 			static final short RSA_1024_BLOCK_SIZE = 128;		// S
 			static final short LOGIN_CHALLENGE_SIZE = 16;		// S
+			static final short AVATAR_NONCE_SIZE = 8;		// S
 			static final short MAX_INFO_SIZE = 256;		// S
 			static final short MAX_AVATAR_SIZE = 8192;		// S
 			static final short MAX_AVATAR_CHUNK_SIZE = 240;		// S
@@ -533,7 +567,7 @@
 			.locals 0;
 
 				L0:	aload_0;
-					invokespecial 55;		// java/lang/Object.<init>()V
+					invokespecial 47;		// java/lang/Object.<init>()V
 					return;
 		}
 
@@ -563,7 +597,7 @@
 			.locals 0;
 
 				L0:	aload_0;
-					invokespecial 55;		// java/lang/Object.<init>()V
+					invokespecial 47;		// java/lang/Object.<init>()V
 					aload_0;
 					bspush 85;
 					putfield_s 3;		// short smartstudent/CampusServiceManager.trainingScore
@@ -587,20 +621,20 @@
 			.descriptor	Ljavacard/framework/APDU;	1.10;
 
 				L0:	aload_1;
-					invokevirtual 60;		// getBuffer()[B
+					invokevirtual 65;		// getBuffer()[B
 					astore_2;
-				L1:	sconst_0;
+					sconst_0;
 					sstore_3;
-				L2:	aload_2;
+					aload_2;
 					sload_3;
 					getfield_s_this 3;		// short smartstudent/CampusServiceManager.trainingScore
-					invokestatic 98;		// javacard/framework/Util.setShort([BSS)S
+					invokestatic 100;		// javacard/framework/Util.setShort([BSS)S
 					pop;
 					sinc 3 2;
 					aload_2;
 					sload_3;
 					getfield_s_this 4;		// short smartstudent/CampusServiceManager.attendanceCount
-					invokestatic 98;		// javacard/framework/Util.setShort([BSS)S
+					invokestatic 100;		// javacard/framework/Util.setShort([BSS)S
 					pop;
 					sinc 3 2;
 					aload_2;
@@ -621,13 +655,13 @@
 					bastore;
 					sconst_0;
 					sstore 4;
-				L3:	goto L5;
-				L4:	aload_2;
+					goto L2;
+				L1:	aload_2;
 					sload_3;
 					getfield_a_this 5;		// reference smartstudent/CampusServiceManager.borrowedBooks
 					sload 4;
 					saload;
-					invokestatic 98;		// javacard/framework/Util.setShort([BSS)S
+					invokestatic 100;		// javacard/framework/Util.setShort([BSS)S
 					pop;
 					sinc 3 2;
 					sload 4;
@@ -635,46 +669,46 @@
 					sadd;
 					s2b;
 					sstore 4;
-				L5:	sload 4;
+				L2:	sload 4;
 					getfield_b_this 6;		// byte smartstudent/CampusServiceManager.borrowedBookCount
-					if_scmplt L4;
-				L6:	aload_1;
+					if_scmplt L1;
+				L3:	aload_1;
 					sconst_0;
 					sload_3;
-					invokevirtual 89;		// setOutgoingAndSend(SS)V
+					invokevirtual 97;		// setOutgoingAndSend(SS)V
 					return;
 		}
 
 		.method  handleBorrowOrAttendance(Ljavacard/framework/APDU;Lsmartstudent/PinCryptoManager;Lsmartstudent/ActivityLogStore;)V 129 {
-			.stack 6;
+			.stack 5;
 			.locals 5;
 
 			.descriptor	Ljavacard/framework/APDU;	1.10;
 
 				L0:	aload_1;
-					invokevirtual 60;		// getBuffer()[B
+					invokevirtual 65;		// getBuffer()[B
 					astore 4;
-				L1:	aload_1;
-					invokevirtual 121;		// setIncomingAndReceive()S
+					aload_1;
+					invokevirtual 103;		// setIncomingAndReceive()S
 					sstore 5;
-				L2:	sload 5;
+					sload 5;
 					bspush 6;
-					if_scmpge L4;
-				L3:	sspush 26368;
-					invokestatic 125;		// javacard/framework/ISOException.throwIt(S)V
-				L4:	aload 4;
+					if_scmpge L2;
+				L1:	sspush 26368;
+					invokestatic 107;		// javacard/framework/ISOException.throwIt(S)V
+				L2:	aload 4;
 					sconst_2;
 					baload;
 					sstore 6;
-				L5:	aload 4;
+					aload 4;
 					sconst_5;
-					invokestatic 36;		// javacard/framework/Util.getShort([BS)S
+					invokestatic 132;		// javacard/framework/Util.getShort([BS)S
 					sstore 7;
-				L6:	invokestatic 38;		// javacard/framework/JCSystem.beginTransaction()V
+					invokestatic 134;		// javacard/framework/JCSystem.beginTransaction()V
 					sload 6;
 					sconst_1;
-					if_scmpne L9;
-				L7:	aload_0;
+					if_scmpne L5;
+				L3:	aload_0;
 					dup;
 					getfield_s 4;		// short smartstudent/CampusServiceManager.attendanceCount
 					sconst_1;
@@ -682,43 +716,43 @@
 					putfield_s 4;		// short smartstudent/CampusServiceManager.attendanceCount
 					getfield_s_this 3;		// short smartstudent/CampusServiceManager.trainingScore
 					bspush 100;
-					if_scmpge L20;
-				L8:	aload_0;
+					if_scmpge L15;
+				L4:	aload_0;
 					dup;
 					getfield_s 3;		// short smartstudent/CampusServiceManager.trainingScore
 					sconst_1;
 					sadd;
 					putfield_s 3;		// short smartstudent/CampusServiceManager.trainingScore
-					goto L20;
-				L9:	sload 6;
+					goto L15;
+				L5:	sload 6;
 					sconst_2;
-					if_scmpne L19;
-				L10:	sconst_0;
+					if_scmpne L14;
+				L6:	sconst_0;
 					sstore 8;
-				L11:	goto L15;
-				L12:	getfield_a_this 5;		// reference smartstudent/CampusServiceManager.borrowedBooks
+					goto L10;
+				L7:	getfield_a_this 5;		// reference smartstudent/CampusServiceManager.borrowedBooks
 					sload 8;
 					saload;
 					sload 7;
-					if_scmpne L14;
-				L13:	invokestatic 41;		// javacard/framework/JCSystem.abortTransaction()V
+					if_scmpne L9;
+				L8:	invokestatic 135;		// javacard/framework/JCSystem.abortTransaction()V
 					sspush 27013;
-					invokestatic 125;		// javacard/framework/ISOException.throwIt(S)V
-				L14:	sload 8;
+					invokestatic 107;		// javacard/framework/ISOException.throwIt(S)V
+				L9:	sload 8;
 					sconst_1;
 					sadd;
 					s2b;
 					sstore 8;
-				L15:	sload 8;
+				L10:	sload 8;
 					getfield_b_this 6;		// byte smartstudent/CampusServiceManager.borrowedBookCount
-					if_scmplt L12;
-				L16:	getfield_b_this 6;		// byte smartstudent/CampusServiceManager.borrowedBookCount
+					if_scmplt L7;
+				L11:	getfield_b_this 6;		// byte smartstudent/CampusServiceManager.borrowedBookCount
 					sconst_5;
-					if_scmplt L18;
-				L17:	invokestatic 41;		// javacard/framework/JCSystem.abortTransaction()V
+					if_scmplt L13;
+				L12:	invokestatic 135;		// javacard/framework/JCSystem.abortTransaction()V
 					sspush 27268;
-					invokestatic 125;		// javacard/framework/ISOException.throwIt(S)V
-				L18:	getfield_a_this 5;		// reference smartstudent/CampusServiceManager.borrowedBooks
+					invokestatic 107;		// javacard/framework/ISOException.throwIt(S)V
+				L13:	getfield_a_this 5;		// reference smartstudent/CampusServiceManager.borrowedBooks
 					aload_0;
 					dup;
 					getfield_b 6;		// byte smartstudent/CampusServiceManager.borrowedBookCount
@@ -729,90 +763,87 @@
 					putfield_b 6;		// byte smartstudent/CampusServiceManager.borrowedBookCount
 					sload 7;
 					sastore;
-					goto L20;
-				L19:	invokestatic 41;		// javacard/framework/JCSystem.abortTransaction()V
+					goto L15;
+				L14:	invokestatic 135;		// javacard/framework/JCSystem.abortTransaction()V
 					sspush 27270;
-					invokestatic 125;		// javacard/framework/ISOException.throwIt(S)V
-				L20:	aload_3;
+					invokestatic 107;		// javacard/framework/ISOException.throwIt(S)V
+				L15:	aload_3;
 					sload 6;
 					aload 4;
 					sconst_5;
-					invokevirtual 43;		// append(B[BS)V
-					invokestatic 46;		// javacard/framework/JCSystem.commitTransaction()V
+					invokevirtual 42;		// append(B[BS)V
+					invokestatic 43;		// javacard/framework/JCSystem.commitTransaction()V
 					aload_2;
 					aload 4;
-					sconst_5;
 					sload 5;
-					aload 4;
-					sconst_0;
-					invokevirtual 47;		// signRsa([BSS[BS)S
+					invokevirtual 45;		// signReceipt([BS)S
 					sstore 8;
-				L21:	aload_1;
+					aload_1;
 					sconst_0;
 					sload 8;
-					invokevirtual 89;		// setOutgoingAndSend(SS)V
+					invokevirtual 97;		// setOutgoingAndSend(SS)V
 					return;
 		}
 
 		.method  handleReturnBook(Ljavacard/framework/APDU;Lsmartstudent/PinCryptoManager;Lsmartstudent/ActivityLogStore;)V 130 {
-			.stack 6;
+			.stack 5;
 			.locals 6;
 
 			.descriptor	Ljavacard/framework/APDU;	1.10;
 
 				L0:	aload_1;
-					invokevirtual 60;		// getBuffer()[B
+					invokevirtual 65;		// getBuffer()[B
 					astore 4;
-				L1:	aload_1;
-					invokevirtual 121;		// setIncomingAndReceive()S
+					aload_1;
+					invokevirtual 103;		// setIncomingAndReceive()S
 					sstore 5;
-				L2:	sload 5;
+					sload 5;
 					bspush 6;
-					if_scmpge L4;
-				L3:	sspush 26368;
-					invokestatic 125;		// javacard/framework/ISOException.throwIt(S)V
-				L4:	aload 4;
+					if_scmpge L2;
+				L1:	sspush 26368;
+					invokestatic 107;		// javacard/framework/ISOException.throwIt(S)V
+				L2:	aload 4;
 					sconst_2;
 					baload;
 					sstore 6;
-				L5:	aload 4;
+					aload 4;
 					sconst_5;
-					invokestatic 36;		// javacard/framework/Util.getShort([BS)S
+					invokestatic 132;		// javacard/framework/Util.getShort([BS)S
 					sstore 7;
-				L6:	invokestatic 38;		// javacard/framework/JCSystem.beginTransaction()V
+					invokestatic 134;		// javacard/framework/JCSystem.beginTransaction()V
 					sload 6;
 					sconst_1;
-					if_scmpne L22;
-				L7:	sconst_m1;
+					if_scmpne L14;
+				L3:	sconst_m1;
 					sstore 8;
-				L8:	sconst_0;
+					sconst_0;
 					sstore 9;
-				L9:	goto L13;
-				L10:	getfield_a_this 5;		// reference smartstudent/CampusServiceManager.borrowedBooks
+					goto L7;
+				L4:	getfield_a_this 5;		// reference smartstudent/CampusServiceManager.borrowedBooks
 					sload 9;
 					saload;
 					sload 7;
-					if_scmpne L12;
-				L11:	sload 9;
+					if_scmpne L6;
+				L5:	sload 9;
 					sstore 8;
-					goto L14;
-				L12:	sload 9;
+					goto L8;
+				L6:	sload 9;
 					sconst_1;
 					sadd;
 					s2b;
 					sstore 9;
-				L13:	sload 9;
+				L7:	sload 9;
 					getfield_b_this 6;		// byte smartstudent/CampusServiceManager.borrowedBookCount
-					if_scmplt L10;
-				L14:	sload 8;
-					ifge L16;
-				L15:	invokestatic 41;		// javacard/framework/JCSystem.abortTransaction()V
+					if_scmplt L4;
+				L8:	sload 8;
+					ifge L10;
+				L9:	invokestatic 135;		// javacard/framework/JCSystem.abortTransaction()V
 					sspush 27267;
-					invokestatic 125;		// javacard/framework/ISOException.throwIt(S)V
-				L16:	sload 8;
+					invokestatic 107;		// javacard/framework/ISOException.throwIt(S)V
+				L10:	sload 8;
 					sstore 9;
-				L17:	goto L19;
-				L18:	getfield_a_this 5;		// reference smartstudent/CampusServiceManager.borrowedBooks
+					goto L12;
+				L11:	getfield_a_this 5;		// reference smartstudent/CampusServiceManager.borrowedBooks
 					sload 9;
 					getfield_a_this 5;		// reference smartstudent/CampusServiceManager.borrowedBooks
 					sload 9;
@@ -826,13 +857,13 @@
 					sadd;
 					s2b;
 					sstore 9;
-				L19:	sload 9;
+				L12:	sload 9;
 					getfield_b_this 6;		// byte smartstudent/CampusServiceManager.borrowedBookCount
 					sconst_1;
 					ssub;
 					s2b;
-					if_scmplt L18;
-				L20:	aload_0;
+					if_scmplt L11;
+				L13:	aload_0;
 					dup;
 					getfield_b 6;		// byte smartstudent/CampusServiceManager.borrowedBookCount
 					sconst_1;
@@ -843,24 +874,21 @@
 					sconst_3;
 					aload 4;
 					sconst_5;
-					invokevirtual 43;		// append(B[BS)V
-				L21:	goto L23;
-				L22:	invokestatic 41;		// javacard/framework/JCSystem.abortTransaction()V
+					invokevirtual 42;		// append(B[BS)V
+					goto L15;
+				L14:	invokestatic 135;		// javacard/framework/JCSystem.abortTransaction()V
 					sspush 27270;
-					invokestatic 125;		// javacard/framework/ISOException.throwIt(S)V
-				L23:	invokestatic 46;		// javacard/framework/JCSystem.commitTransaction()V
+					invokestatic 107;		// javacard/framework/ISOException.throwIt(S)V
+				L15:	invokestatic 43;		// javacard/framework/JCSystem.commitTransaction()V
 					aload_2;
 					aload 4;
-					sconst_5;
 					sload 5;
-					aload 4;
-					sconst_0;
-					invokevirtual 47;		// signRsa([BSS[BS)S
+					invokevirtual 45;		// signReceipt([BS)S
 					sstore 8;
-				L24:	aload_1;
+					aload_1;
 					sconst_0;
 					sload 8;
-					invokevirtual 89;		// setOutgoingAndSend(SS)V
+					invokevirtual 97;		// setOutgoingAndSend(SS)V
 					return;
 		}
 
@@ -871,23 +899,29 @@
 		.fields {
 			private final 1.9 pin 0;		// Ljavacard/framework/OwnerPIN;
 			private final byte[] defaultPin 1;		// [B
-			private final byte[] adminPuk 2;		// [B
-			private final byte[] pinHash 3;		// [B
-			private final byte[] pinSalt 4;		// [B
-			private final boolean[] adminSessionValidated 5;		// [Z
-			private final 2.11 pinDigest 6;		// Ljavacard/security/MessageDigest;
-			private final byte[] keyHashBuffer 7;		// [B
-			private final 2.20 aesKey 8;		// Ljavacard/security/AESKey;
-			private final 3.1 aesCipher 9;		// Ljavacardx/crypto/Cipher;
-			private final byte[] wrappedAvatarKey 10;		// [B
-			private final byte[] avatarKeyScratch 11;		// [B
-			private final 2.16 rsaKeyPair 12;		// Ljavacard/security/KeyPair;
-			private 2.8 rsaPrivateKey 13;		// Ljavacard/security/RSAPrivateKey;
-			private 2.9 rsaPublicKey 14;		// Ljavacard/security/RSAPublicKey;
-			private final 2.15 rsaSigner 15;		// Ljavacard/security/Signature;
-			private final 3.1 rsaCipher 16;		// Ljavacardx/crypto/Cipher;
-			private boolean adminLocked 17;		// Z
-			private byte pukTriesRemaining 18;		// B
+			private final 1.9 puk 2;		// Ljavacard/framework/OwnerPIN;
+			private final byte[] pinSalt 3;		// [B
+			private final byte[] wrappedDekByPin 4;		// [B
+			private final byte[] wrappedDekByPuk 5;		// [B
+			private final boolean[] sessionFlags 6;		// [Z
+			private final 2.11 pinDigest 7;		// Ljavacard/security/MessageDigest;
+			private final 2.14 rng 8;		// Ljavacard/security/RandomData;
+			private final byte[] keyHashBuffer 9;		// [B
+			private final byte[] keyScratch 10;		// [B
+			private final 2.20 dataKey 11;		// Ljavacard/security/AESKey;
+			private final 2.20 workKey 12;		// Ljavacard/security/AESKey;
+			private final 3.1 aesCipher 13;		// Ljavacardx/crypto/Cipher;
+			private final byte[] wrappedAvatarKey 14;		// [B
+			private final 2.16 rsaKeyPair 15;		// Ljavacard/security/KeyPair;
+			private 2.8 rsaPrivateKey 16;		// Ljavacard/security/RSAPrivateKey;
+			private 2.9 rsaPublicKey 17;		// Ljavacard/security/RSAPublicKey;
+			private final 2.15 rsaSigner 18;		// Ljavacard/security/Signature;
+			private final 3.1 rsaCipher 19;		// Ljavacardx/crypto/Cipher;
+			private boolean pukPersonalized 20;		// Z
+			private boolean adminLocked 21;		// Z
+			private static final byte[] PUK_KEY_DOMAIN = {80,85,75};		// [B
+			private static final short SESSION_ADMIN = 0;		// S
+			private static final short SESSION_DEK_LOADED = 1;		// S
 		}
 
 		.publicMethodTable 1 {
@@ -896,28 +930,33 @@
 
 		.packageMethodTable 0 {
 			resetPinSession()V;
+			generateRandom([BSS)V;
 			getRemainingTriesForSelect()B;
 			requirePinValidated()V;
 			requirePinOrAdminSession()V;
 			clearApduData([B)V;
 			handleVerifyPin(Ljavacard/framework/APDU;)V;
-			handleChangePin(Ljavacard/framework/APDU;Lsmartstudent/StudentProfileStore;[B)V;
-			handleUnblockByPuk(Ljavacard/framework/APDU;Lsmartstudent/StudentProfileStore;[B)V;
+			handleChangePin(Ljavacard/framework/APDU;)V;
+			handleSetPuk(Ljavacard/framework/APDU;)V;
+			handleUnblockByPuk(Ljavacard/framework/APDU;)V;
 			encryptAesCbc([BSS[BS)V;
+			encryptWithFreshIv([BSS)V;
+			decryptWithIv([BSS[BS)V;
 			decryptAesCbc([BSS[BS)V;
-			xorAvatarWithAesCtr([BS[BSSS[BS)V;
+			xorAvatarWithAesCtr([BS[BSSS[BS[BS)V;
 			handleGetOrGenPublicKey(Ljavacard/framework/APDU;)V;
 			handleSignChallenge(Ljavacard/framework/APDU;)V;
 			signRsa([BSS[BS)S;
+			signReceipt([BS)S;
 			handleRsaDecrypt(Ljavacard/framework/APDU;[B)V;
 		}
 
 		.method  <init>()V {
 			.stack 6;
-			.locals 1;
+			.locals 0;
 
 				L0:	aload_0;
-					invokespecial 55;		// java/lang/Object.<init>()V
+					invokespecial 47;		// java/lang/Object.<init>()V
 					aload_0;
 					bspush 6;
 					newarray 11;
@@ -947,201 +986,305 @@
 					bastore;
 					putfield_a 7;		// reference smartstudent/PinCryptoManager.defaultPin
 					aload_0;
-					bspush 8;
-					newarray 11;
-					dup;
 					sconst_0;
-					bspush 56;
-					bastore;
-					dup;
-					sconst_1;
-					bspush 56;
-					bastore;
-					dup;
+					putfield_b 8;		// boolean smartstudent/PinCryptoManager.adminLocked
+					aload_0;
 					sconst_2;
-					bspush 56;
-					bastore;
-					dup;
-					sconst_3;
-					bspush 56;
-					bastore;
-					dup;
-					sconst_4;
-					bspush 56;
-					bastore;
-					dup;
-					sconst_5;
-					bspush 56;
-					bastore;
-					dup;
-					bspush 6;
-					bspush 56;
-					bastore;
-					dup;
-					bspush 7;
-					bspush 56;
-					bastore;
-					putfield_a 8;		// reference smartstudent/PinCryptoManager.adminPuk
-					aload_0;
-					sconst_0;
-					putfield_b 9;		// boolean smartstudent/PinCryptoManager.adminLocked
-					aload_0;
-					sconst_5;
-					putfield_b 10;		// byte smartstudent/PinCryptoManager.pukTriesRemaining
-					aload_0;
-					sconst_1;
 					sconst_2;
-					invokestatic 61;		// javacard/framework/JCSystem.makeTransientBooleanArray(SB)[Z
-					putfield_a 11;		// reference smartstudent/PinCryptoManager.adminSessionValidated
+					invokestatic 48;		// javacard/framework/JCSystem.makeTransientBooleanArray(SB)[Z
+					putfield_a 9;		// reference smartstudent/PinCryptoManager.sessionFlags
 					aload_0;
-					new 92;		// javacard/framework/OwnerPIN
+					new 60;		// javacard/framework/OwnerPIN
 					dup;
 					sconst_3;
 					bspush 6;
-					invokespecial 95;		// javacard/framework/OwnerPIN.<init>(BB)V
-					putfield_a 12;		// reference smartstudent/PinCryptoManager.pin
-					getfield_a_this 12;		// reference smartstudent/PinCryptoManager.pin
+					invokespecial 63;		// javacard/framework/OwnerPIN.<init>(BB)V
+					putfield_a 10;		// reference smartstudent/PinCryptoManager.pin
+					getfield_a_this 10;		// reference smartstudent/PinCryptoManager.pin
 					getfield_a_this 7;		// reference smartstudent/PinCryptoManager.defaultPin
 					sconst_0;
 					getfield_a_this 7;		// reference smartstudent/PinCryptoManager.defaultPin
 					arraylength;
 					s2b;
-					invokevirtual 99;		// update([BSB)V
+					invokevirtual 66;		// update([BSB)V
+					aload_0;
+					new 60;		// javacard/framework/OwnerPIN
+					dup;
+					sconst_5;
+					bspush 8;
+					invokespecial 63;		// javacard/framework/OwnerPIN.<init>(BB)V
+					putfield_a 11;		// reference smartstudent/PinCryptoManager.puk
+					aload_0;
+					sconst_0;
+					putfield_b 12;		// boolean smartstudent/PinCryptoManager.pukPersonalized
 					aload_0;
 					bspush 16;
 					newarray 11;
 					putfield_a 13;		// reference smartstudent/PinCryptoManager.pinSalt
+					aload_0;
 					sconst_2;
-					invokestatic 122;		// javacard/security/RandomData.getInstance(B)Ljavacard/security/RandomData;
-					astore_1;
-				L1:	aload_1;
+					invokestatic 106;		// javacard/security/RandomData.getInstance(B)Ljavacard/security/RandomData;
+					putfield_a 14;		// reference smartstudent/PinCryptoManager.rng
+					getfield_a_this 14;		// reference smartstudent/PinCryptoManager.rng
 					getfield_a_this 13;		// reference smartstudent/PinCryptoManager.pinSalt
 					sconst_0;
 					bspush 16;
-					invokevirtual 123;		// generateData([BSS)V
+					invokevirtual 130;		// generateData([BSS)V
 					aload_0;
 					sconst_1;
 					sconst_0;
-					invokestatic 124;		// javacard/security/MessageDigest.getInstance(BZ)Ljavacard/security/MessageDigest;
-					putfield_a 14;		// reference smartstudent/PinCryptoManager.pinDigest
-					aload_0;
-					bspush 20;
-					newarray 11;
-					putfield_a 15;		// reference smartstudent/PinCryptoManager.pinHash
+					invokestatic 131;		// javacard/security/MessageDigest.getInstance(BZ)Ljavacard/security/MessageDigest;
+					putfield_a 15;		// reference smartstudent/PinCryptoManager.pinDigest
 					aload_0;
 					bspush 20;
 					sconst_2;
-					invokestatic 37;		// javacard/framework/JCSystem.makeTransientByteArray(SB)[B
+					invokestatic 133;		// javacard/framework/JCSystem.makeTransientByteArray(SB)[B
 					putfield_a 16;		// reference smartstudent/PinCryptoManager.keyHashBuffer
+					aload_0;
+					bspush 32;
+					sconst_2;
+					invokestatic 133;		// javacard/framework/JCSystem.makeTransientByteArray(SB)[B
+					putfield_a 17;		// reference smartstudent/PinCryptoManager.keyScratch
 					aload_0;
 					bspush 14;
 					sspush 128;
 					sconst_0;
-					invokestatic 39;		// javacard/security/KeyBuilder.buildKey(BSZ)Ljavacard/security/Key;
-					checkcast 0 40;		// T_CLASSORINTERFACE javacard/security/AESKey
-					putfield_a 17;		// reference smartstudent/PinCryptoManager.aesKey
+					invokestatic 136;		// javacard/security/KeyBuilder.buildKey(BSZ)Ljavacard/security/Key;
+					checkcast 0 41;		// T_CLASSORINTERFACE javacard/security/AESKey
+					putfield_a 18;		// reference smartstudent/PinCryptoManager.dataKey
+					aload_0;
+					bspush 14;
+					sspush 128;
+					sconst_0;
+					invokestatic 136;		// javacard/security/KeyBuilder.buildKey(BSZ)Ljavacard/security/Key;
+					checkcast 0 41;		// T_CLASSORINTERFACE javacard/security/AESKey
+					putfield_a 19;		// reference smartstudent/PinCryptoManager.workKey
 					aload_0;
 					bspush 13;
 					sconst_0;
-					invokestatic 42;		// javacardx/crypto/Cipher.getInstance(BZ)Ljavacardx/crypto/Cipher;
-					putfield_a 18;		// reference smartstudent/PinCryptoManager.aesCipher
+					invokestatic 44;		// javacardx/crypto/Cipher.getInstance(BZ)Ljavacardx/crypto/Cipher;
+					putfield_a 20;		// reference smartstudent/PinCryptoManager.aesCipher
 					aload_0;
+					bspush 16;
+					newarray 11;
+					putfield_a 21;		// reference smartstudent/PinCryptoManager.wrappedDekByPin
+					aload_0;
+					bspush 16;
+					newarray 11;
+					putfield_a 22;		// reference smartstudent/PinCryptoManager.wrappedDekByPuk
+					aload_0;
+					bspush 16;
+					newarray 11;
+					putfield_a 23;		// reference smartstudent/PinCryptoManager.wrappedAvatarKey
+					getfield_a_this 14;		// reference smartstudent/PinCryptoManager.rng
+					getfield_a_this 17;		// reference smartstudent/PinCryptoManager.keyScratch
+					sconst_0;
+					bspush 16;
+					invokevirtual 130;		// generateData([BSS)V
+					getfield_a_this 18;		// reference smartstudent/PinCryptoManager.dataKey
+					getfield_a_this 17;		// reference smartstudent/PinCryptoManager.keyScratch
+					sconst_0;
+					invokeinterface 3 41 4;		// javacard/security/AESKey
+					getfield_a_this 9;		// reference smartstudent/PinCryptoManager.sessionFlags
+					sconst_1;
+					sconst_1;
+					bastore;
+					aload_0;
+					aconst_null;
 					getfield_a_this 7;		// reference smartstudent/PinCryptoManager.defaultPin
 					sconst_0;
 					getfield_a_this 7;		// reference smartstudent/PinCryptoManager.defaultPin
 					arraylength;
-					invokespecial 44;		// smartstudent/PinCryptoManager.derivePinHashToScratch([BSS)V
-					getfield_a_this 16;		// reference smartstudent/PinCryptoManager.keyHashBuffer
-					sconst_0;
-					getfield_a_this 15;		// reference smartstudent/PinCryptoManager.pinHash
-					sconst_0;
-					bspush 20;
-					invokestatic 51;		// javacard/framework/Util.arrayCopyNonAtomic([BS[BSS)S
-					pop;
-					getfield_a_this 16;		// reference smartstudent/PinCryptoManager.keyHashBuffer
-					sconst_0;
-					bspush 20;
-					sconst_0;
-					invokestatic 45;		// javacard/framework/Util.arrayFillNonAtomic([BSSB)S
-					pop;
+					invokespecial 49;		// smartstudent/PinCryptoManager.deriveKeyHash([B[BSS)V
 					aload_0;
+					getfield_a_this 21;		// reference smartstudent/PinCryptoManager.wrappedDekByPin
+					invokespecial 50;		// smartstudent/PinCryptoManager.wrapDataKey([B)V
+					getfield_a_this 14;		// reference smartstudent/PinCryptoManager.rng
+					getfield_a_this 17;		// reference smartstudent/PinCryptoManager.keyScratch
+					sconst_0;
 					bspush 16;
-					newarray 11;
-					putfield_a 19;		// reference smartstudent/PinCryptoManager.wrappedAvatarKey
+					invokevirtual 130;		// generateData([BSS)V
 					aload_0;
-					bspush 16;
-					sconst_2;
-					invokestatic 37;		// javacard/framework/JCSystem.makeTransientByteArray(SB)[B
-					putfield_a 20;		// reference smartstudent/PinCryptoManager.avatarKeyScratch
-					aload_1;
-					getfield_a_this 20;		// reference smartstudent/PinCryptoManager.avatarKeyScratch
+					getfield_a_this 17;		// reference smartstudent/PinCryptoManager.keyScratch
 					sconst_0;
 					bspush 16;
-					invokevirtual 123;		// generateData([BSS)V
+					getfield_a_this 23;		// reference smartstudent/PinCryptoManager.wrappedAvatarKey
+					sconst_0;
+					invokevirtual 51;		// encryptAesCbc([BSS[BS)V
 					aload_0;
-					getfield_a_this 20;		// reference smartstudent/PinCryptoManager.avatarKeyScratch
-					sconst_0;
-					bspush 16;
-					getfield_a_this 19;		// reference smartstudent/PinCryptoManager.wrappedAvatarKey
-					sconst_0;
-					invokevirtual 48;		// encryptAesCbc([BSS[BS)V
-					getfield_a_this 20;		// reference smartstudent/PinCryptoManager.avatarKeyScratch
-					sconst_0;
-					bspush 16;
-					sconst_0;
-					invokestatic 45;		// javacard/framework/Util.arrayFillNonAtomic([BSSB)S
-					pop;
+					invokespecial 52;		// smartstudent/PinCryptoManager.clearSecrets()V
 					aload_0;
-					new 49;		// javacard/security/KeyPair
+					invokespecial 53;		// smartstudent/PinCryptoManager.dropDataKey()V
+					aload_0;
+					new 54;		// javacard/security/KeyPair
 					dup;
 					sconst_1;
 					sspush 1024;
-					invokespecial 50;		// javacard/security/KeyPair.<init>(BS)V
-					putfield_a 21;		// reference smartstudent/PinCryptoManager.rsaKeyPair
-					getfield_a_this 21;		// reference smartstudent/PinCryptoManager.rsaKeyPair
-					invokevirtual 52;		// genKeyPair()V
+					invokespecial 55;		// javacard/security/KeyPair.<init>(BS)V
+					putfield_a 24;		// reference smartstudent/PinCryptoManager.rsaKeyPair
+					getfield_a_this 24;		// reference smartstudent/PinCryptoManager.rsaKeyPair
+					invokevirtual 57;		// genKeyPair()V
 					aload_0;
-					getfield_a_this 21;		// reference smartstudent/PinCryptoManager.rsaKeyPair
-					invokevirtual 53;		// getPrivate()Ljavacard/security/PrivateKey;
-					checkcast 0 54;		// T_CLASSORINTERFACE javacard/security/RSAPrivateKey
-					putfield_a 22;		// reference smartstudent/PinCryptoManager.rsaPrivateKey
+					getfield_a_this 24;		// reference smartstudent/PinCryptoManager.rsaKeyPair
+					invokevirtual 58;		// getPrivate()Ljavacard/security/PrivateKey;
+					checkcast 0 59;		// T_CLASSORINTERFACE javacard/security/RSAPrivateKey
+					putfield_a 25;		// reference smartstudent/PinCryptoManager.rsaPrivateKey
 					aload_0;
-					getfield_a_this 21;		// reference smartstudent/PinCryptoManager.rsaKeyPair
-					invokevirtual 56;		// getPublic()Ljavacard/security/PublicKey;
-					checkcast 0 57;		// T_CLASSORINTERFACE javacard/security/RSAPublicKey
-					putfield_a 23;		// reference smartstudent/PinCryptoManager.rsaPublicKey
-					aload_0;
-					bspush 10;
-					sconst_0;
-					invokestatic 59;		// javacard/security/Signature.getInstance(BZ)Ljavacard/security/Signature;
-					putfield_a 24;		// reference smartstudent/PinCryptoManager.rsaSigner
+					getfield_a_this 24;		// reference smartstudent/PinCryptoManager.rsaKeyPair
+					invokevirtual 61;		// getPublic()Ljavacard/security/PublicKey;
+					checkcast 0 62;		// T_CLASSORINTERFACE javacard/security/RSAPublicKey
+					putfield_a 26;		// reference smartstudent/PinCryptoManager.rsaPublicKey
 					aload_0;
 					bspush 10;
 					sconst_0;
-					invokestatic 42;		// javacardx/crypto/Cipher.getInstance(BZ)Ljavacardx/crypto/Cipher;
-					putfield_a 25;		// reference smartstudent/PinCryptoManager.rsaCipher
+					invokestatic 64;		// javacard/security/Signature.getInstance(BZ)Ljavacard/security/Signature;
+					putfield_a 27;		// reference smartstudent/PinCryptoManager.rsaSigner
+					aload_0;
+					bspush 10;
+					sconst_0;
+					invokestatic 44;		// javacardx/crypto/Cipher.getInstance(BZ)Ljavacardx/crypto/Cipher;
+					putfield_a 28;		// reference smartstudent/PinCryptoManager.rsaCipher
 					return;
 		}
 
-		.method private derivePinHashToScratch([BSS)V {
+		.method private deriveKeyHash([B[BSS)V {
 			.stack 6;
 			.locals 0;
 
-				L0:	getfield_a_this 14;		// reference smartstudent/PinCryptoManager.pinDigest
-					invokevirtual 62;		// reset()V
-					getfield_a_this 14;		// reference smartstudent/PinCryptoManager.pinDigest
+				L0:	getfield_a_this 15;		// reference smartstudent/PinCryptoManager.pinDigest
+					invokevirtual 67;		// reset()V
+					getfield_a_this 15;		// reference smartstudent/PinCryptoManager.pinDigest
 					getfield_a_this 13;		// reference smartstudent/PinCryptoManager.pinSalt
 					sconst_0;
 					bspush 16;
-					invokevirtual 63;		// update([BSS)V
-					getfield_a_this 14;		// reference smartstudent/PinCryptoManager.pinDigest
+					invokevirtual 68;		// update([BSS)V
 					aload_1;
-					sload_2;
+					ifnull L2;
+				L1:	getfield_a_this 15;		// reference smartstudent/PinCryptoManager.pinDigest
+					aload_1;
+					sconst_0;
+					aload_1;
+					arraylength;
+					invokevirtual 68;		// update([BSS)V
+				L2:	getfield_a_this 15;		// reference smartstudent/PinCryptoManager.pinDigest
+					aload_2;
 					sload_3;
+					sload 4;
 					getfield_a_this 16;		// reference smartstudent/PinCryptoManager.keyHashBuffer
 					sconst_0;
-					invokevirtual 64;		// doFinal([BSS[BS)S
+					invokevirtual 69;		// doFinal([BSS[BS)S
 					pop;
+					return;
+		}
+
+		.method private wrapDataKey([B)V {
+			.stack 6;
+			.locals 0;
+
+				L0:	getfield_a_this 19;		// reference smartstudent/PinCryptoManager.workKey
+					getfield_a_this 16;		// reference smartstudent/PinCryptoManager.keyHashBuffer
+					sconst_0;
+					invokeinterface 3 41 4;		// javacard/security/AESKey
+					getfield_a_this 18;		// reference smartstudent/PinCryptoManager.dataKey
+					getfield_a_this 17;		// reference smartstudent/PinCryptoManager.keyScratch
+					sconst_0;
+					invokeinterface 3 41 5;		// javacard/security/AESKey
+					pop;
+					getfield_a_this 20;		// reference smartstudent/PinCryptoManager.aesCipher
+					getfield_a_this 19;		// reference smartstudent/PinCryptoManager.workKey
+					sconst_2;
+					invokevirtual 70;		// init(Ljavacard/security/Key;B)V
+					getfield_a_this 20;		// reference smartstudent/PinCryptoManager.aesCipher
+					getfield_a_this 17;		// reference smartstudent/PinCryptoManager.keyScratch
+					sconst_0;
+					bspush 16;
+					getfield_a_this 17;		// reference smartstudent/PinCryptoManager.keyScratch
+					bspush 16;
+					invokevirtual 71;		// doFinal([BSS[BS)S
+					pop;
+					getfield_a_this 17;		// reference smartstudent/PinCryptoManager.keyScratch
+					sconst_0;
+					bspush 16;
+					sconst_0;
+					invokestatic 72;		// javacard/framework/Util.arrayFillNonAtomic([BSSB)S
+					pop;
+					aload_1;
+					ifnull L2;
+				L1:	getfield_a_this 17;		// reference smartstudent/PinCryptoManager.keyScratch
+					bspush 16;
+					aload_1;
+					sconst_0;
+					bspush 16;
+					invokestatic 46;		// javacard/framework/Util.arrayCopyNonAtomic([BS[BSS)S
+					pop;
+				L2:	return;
+		}
+
+		.method private unwrapDataKey([B)V {
+			.stack 6;
+			.locals 0;
+
+				L0:	getfield_a_this 19;		// reference smartstudent/PinCryptoManager.workKey
+					getfield_a_this 16;		// reference smartstudent/PinCryptoManager.keyHashBuffer
+					sconst_0;
+					invokeinterface 3 41 4;		// javacard/security/AESKey
+					getfield_a_this 20;		// reference smartstudent/PinCryptoManager.aesCipher
+					getfield_a_this 19;		// reference smartstudent/PinCryptoManager.workKey
+					sconst_1;
+					invokevirtual 70;		// init(Ljavacard/security/Key;B)V
+					getfield_a_this 20;		// reference smartstudent/PinCryptoManager.aesCipher
+					aload_1;
+					sconst_0;
+					bspush 16;
+					getfield_a_this 17;		// reference smartstudent/PinCryptoManager.keyScratch
+					sconst_0;
+					invokevirtual 71;		// doFinal([BSS[BS)S
+					pop;
+					getfield_a_this 18;		// reference smartstudent/PinCryptoManager.dataKey
+					getfield_a_this 17;		// reference smartstudent/PinCryptoManager.keyScratch
+					sconst_0;
+					invokeinterface 3 41 4;		// javacard/security/AESKey
+					getfield_a_this 9;		// reference smartstudent/PinCryptoManager.sessionFlags
+					sconst_1;
+					sconst_1;
+					bastore;
+					aload_0;
+					invokespecial 52;		// smartstudent/PinCryptoManager.clearSecrets()V
+					return;
+		}
+
+		.method private clearSecrets()V {
+			.stack 4;
+			.locals 0;
+
+				L0:	getfield_a_this 17;		// reference smartstudent/PinCryptoManager.keyScratch
+					sconst_0;
+					getfield_a_this 17;		// reference smartstudent/PinCryptoManager.keyScratch
+					arraylength;
+					sconst_0;
+					invokestatic 72;		// javacard/framework/Util.arrayFillNonAtomic([BSSB)S
+					pop;
+					getfield_a_this 16;		// reference smartstudent/PinCryptoManager.keyHashBuffer
+					sconst_0;
+					bspush 20;
+					sconst_0;
+					invokestatic 72;		// javacard/framework/Util.arrayFillNonAtomic([BSSB)S
+					pop;
+					getfield_a_this 19;		// reference smartstudent/PinCryptoManager.workKey
+					invokeinterface 1 41 0;		// javacard/security/AESKey
+					return;
+		}
+
+		.method private dropDataKey()V {
+			.stack 3;
+			.locals 0;
+
+				L0:	getfield_a_this 9;		// reference smartstudent/PinCryptoManager.sessionFlags
+					sconst_1;
+					sconst_0;
+					bastore;
+					getfield_a_this 18;		// reference smartstudent/PinCryptoManager.dataKey
+					invokeinterface 1 41 0;		// javacard/security/AESKey
 					return;
 		}
 
@@ -1149,64 +1292,115 @@
 			.stack 3;
 			.locals 0;
 
-				L0:	getfield_a_this 12;		// reference smartstudent/PinCryptoManager.pin
-					invokevirtual 65;		// reset()V
-					getfield_a_this 11;		// reference smartstudent/PinCryptoManager.adminSessionValidated
+				L0:	getfield_a_this 10;		// reference smartstudent/PinCryptoManager.pin
+					invokevirtual 73;		// reset()V
+					getfield_a_this 9;		// reference smartstudent/PinCryptoManager.sessionFlags
 					sconst_0;
 					sconst_0;
 					bastore;
+					aload_0;
+					invokespecial 53;		// smartstudent/PinCryptoManager.dropDataKey()V
+					aload_0;
+					invokespecial 52;		// smartstudent/PinCryptoManager.clearSecrets()V
 					return;
 		}
 
-		.method  getRemainingTriesForSelect()B 129 {
+		.method  generateRandom([BSS)V 129 {
+			.stack 4;
+			.locals 0;
+
+				L0:	getfield_a_this 14;		// reference smartstudent/PinCryptoManager.rng
+					aload_1;
+					sload_2;
+					sload_3;
+					invokevirtual 130;		// generateData([BSS)V
+					return;
+		}
+
+		.method  getRemainingTriesForSelect()B 130 {
 			.stack 1;
 			.locals 0;
 
-				L0:	getfield_b_this 9;		// boolean smartstudent/PinCryptoManager.adminLocked
+				L0:	getfield_b_this 8;		// boolean smartstudent/PinCryptoManager.adminLocked
 					ifeq L2;
 				L1:	sconst_0;
 					goto L3;
-				L2:	getfield_a_this 12;		// reference smartstudent/PinCryptoManager.pin
-					invokevirtual 66;		// getTriesRemaining()B
+				L2:	getfield_a_this 10;		// reference smartstudent/PinCryptoManager.pin
+					invokevirtual 74;		// getTriesRemaining()B
 				L3:	sreturn;
 		}
 
-		.method  requirePinValidated()V 130 {
+		.method  requirePinValidated()V 131 {
 			.stack 1;
 			.locals 0;
 
-				L0:	getfield_b_this 9;		// boolean smartstudent/PinCryptoManager.adminLocked
+				L0:	getfield_b_this 8;		// boolean smartstudent/PinCryptoManager.adminLocked
 					ifne L2;
-				L1:	getfield_a_this 12;		// reference smartstudent/PinCryptoManager.pin
-					invokevirtual 67;		// isValidated()Z
+				L1:	getfield_a_this 10;		// reference smartstudent/PinCryptoManager.pin
+					invokevirtual 75;		// isValidated()Z
 					ifne L3;
 				L2:	sspush 27010;
-					invokestatic 125;		// javacard/framework/ISOException.throwIt(S)V
+					invokestatic 107;		// javacard/framework/ISOException.throwIt(S)V
 				L3:	return;
 		}
 
-		.method  requirePinOrAdminSession()V 131 {
+		.method  requirePinOrAdminSession()V 132 {
 			.stack 2;
 			.locals 0;
 
-				L0:	getfield_b_this 9;		// boolean smartstudent/PinCryptoManager.adminLocked
-					ifne L2;
-				L1:	getfield_a_this 12;		// reference smartstudent/PinCryptoManager.pin
-					invokevirtual 67;		// isValidated()Z
+				L0:	getfield_b_this 8;		// boolean smartstudent/PinCryptoManager.adminLocked
 					ifne L4;
-				L2:	getfield_b_this 9;		// boolean smartstudent/PinCryptoManager.adminLocked
-					ifne L5;
-				L3:	getfield_a_this 11;		// reference smartstudent/PinCryptoManager.adminSessionValidated
+				L1:	getfield_a_this 10;		// reference smartstudent/PinCryptoManager.pin
+					invokevirtual 75;		// isValidated()Z
+					ifne L3;
+				L2:	getfield_a_this 9;		// reference smartstudent/PinCryptoManager.sessionFlags
 					sconst_0;
 					baload;
-					ifeq L5;
-				L4:	return;
-				L5:	sspush 27010;
-					invokestatic 125;		// javacard/framework/ISOException.throwIt(S)V
+					ifeq L4;
+				L3:	return;
+				L4:	sspush 27010;
+					invokestatic 107;		// javacard/framework/ISOException.throwIt(S)V
 					return;
 		}
 
-		.method  clearApduData([B)V 132 {
+		.method private requireDataKey()V {
+			.stack 2;
+			.locals 0;
+
+				L0:	getfield_a_this 9;		// reference smartstudent/PinCryptoManager.sessionFlags
+					sconst_1;
+					baload;
+					ifne L2;
+				L1:	sspush 27010;
+					invokestatic 107;		// javacard/framework/ISOException.throwIt(S)V
+				L2:	return;
+		}
+
+		.method private throwWrongPin()V {
+			.stack 3;
+			.locals 1;
+
+				L0:	getfield_a_this 9;		// reference smartstudent/PinCryptoManager.sessionFlags
+					sconst_0;
+					sconst_0;
+					bastore;
+					aload_0;
+					invokespecial 53;		// smartstudent/PinCryptoManager.dropDataKey()V
+					getfield_a_this 10;		// reference smartstudent/PinCryptoManager.pin
+					invokevirtual 74;		// getTriesRemaining()B
+					sstore_1;
+					sload_1;
+					ifne L2;
+				L1:	sspush 27011;
+					invokestatic 107;		// javacard/framework/ISOException.throwIt(S)V
+				L2:	sspush 25536;
+					sload_1;
+					sor;
+					invokestatic 107;		// javacard/framework/ISOException.throwIt(S)V
+					return;
+		}
+
+		.method  clearApduData([B)V 133 {
 			.stack 4;
 			.locals 0;
 
@@ -1217,558 +1411,634 @@
 					sconst_5;
 					ssub;
 					sconst_0;
-					invokestatic 45;		// javacard/framework/Util.arrayFillNonAtomic([BSSB)S
+					invokestatic 72;		// javacard/framework/Util.arrayFillNonAtomic([BSSB)S
 					pop;
 					return;
 		}
 
-		.method  handleVerifyPin(Ljavacard/framework/APDU;)V 133 {
-			.stack 4;
+		.method  handleVerifyPin(Ljavacard/framework/APDU;)V 134 {
+			.stack 5;
 			.locals 4;
 
 			.descriptor	Ljavacard/framework/APDU;	1.10;
 
 				L0:	aload_1;
-					invokevirtual 60;		// getBuffer()[B
+					invokevirtual 65;		// getBuffer()[B
 					astore_2;
 				L1:	aload_1;
-					invokevirtual 121;		// setIncomingAndReceive()S
+					invokevirtual 103;		// setIncomingAndReceive()S
 					sstore_3;
-				L2:	getfield_b_this 9;		// boolean smartstudent/PinCryptoManager.adminLocked
+					getfield_b_this 8;		// boolean smartstudent/PinCryptoManager.adminLocked
+					ifne L3;
+				L2:	getfield_a_this 10;		// reference smartstudent/PinCryptoManager.pin
+					invokevirtual 74;		// getTriesRemaining()B
 					ifne L4;
-				L3:	getfield_a_this 12;		// reference smartstudent/PinCryptoManager.pin
-					invokevirtual 66;		// getTriesRemaining()B
-					ifne L5;
-				L4:	sspush 27011;
-					invokestatic 125;		// javacard/framework/ISOException.throwIt(S)V
-				L5:	sload_3;
+				L3:	sspush 27011;
+					invokestatic 107;		// javacard/framework/ISOException.throwIt(S)V
+				L4:	sload_3;
 					bspush 6;
-					if_scmpeq L7;
-				L6:	sspush 26368;
-					invokestatic 125;		// javacard/framework/ISOException.throwIt(S)V
-				L7:	getfield_a_this 12;		// reference smartstudent/PinCryptoManager.pin
+					if_scmpeq L6;
+				L5:	sspush 26368;
+					invokestatic 107;		// javacard/framework/ISOException.throwIt(S)V
+				L6:	getfield_a_this 10;		// reference smartstudent/PinCryptoManager.pin
 					aload_2;
 					sconst_5;
 					sload_3;
 					s2b;
-					invokevirtual 68;		// check([BSB)Z
-					ifne L14;
-				L8:	getfield_a_this 12;		// reference smartstudent/PinCryptoManager.pin
-					invokevirtual 66;		// getTriesRemaining()B
-					sstore 4;
-				L9:	sload 4;
-					ifne L11;
-				L10:	sspush 27011;
-					invokestatic 125;		// javacard/framework/ISOException.throwIt(S)V
-				L11:	sspush 25536;
-					sload 4;
-					sor;
-					invokestatic 125;		// javacard/framework/ISOException.throwIt(S)V
-				L12:	goto L14;
-				L13:	astore 5;
+					invokevirtual 76;		// check([BSB)Z
+					ifne L8;
+				L7:	aload_0;
+					invokespecial 77;		// smartstudent/PinCryptoManager.throwWrongPin()V
+				L8:	aload_0;
+					aconst_null;
+					aload_2;
+					sconst_5;
+					sload_3;
+					invokespecial 49;		// smartstudent/PinCryptoManager.deriveKeyHash([B[BSS)V
+					aload_0;
+					getfield_a_this 21;		// reference smartstudent/PinCryptoManager.wrappedDekByPin
+					invokespecial 78;		// smartstudent/PinCryptoManager.unwrapDataKey([B)V
+					goto L12;
+				L9:	astore 5;
+					jsr L11;
+				L10:	aload 5;
+					athrow;
+				L11:	astore 4;
+					aload_0;
+					invokespecial 52;		// smartstudent/PinCryptoManager.clearSecrets()V
 					aload_0;
 					aload_2;
-					invokevirtual 69;		// clearApduData([B)V
-					aload 5;
-					athrow;
-				L14:	aload_0;
-					aload_2;
-					invokevirtual 69;		// clearApduData([B)V
-					return;
+					invokevirtual 79;		// clearApduData([B)V
+					ret 4;
+				L12:	jsr L11;
+				L13:	return;
 			.exceptionTable {
 				// start_block end_block handler_block catch_type_index
-				L1 L13 L13 0;
+				L1 L9 L9 0;
+				L12 L13 L9 0;
 			}
 		}
 
-		.method  handleChangePin(Ljavacard/framework/APDU;Lsmartstudent/StudentProfileStore;[B)V 134 {
-			.stack 7;
-			.locals 10;
+		.method  handleChangePin(Ljavacard/framework/APDU;)V 135 {
+			.stack 5;
+			.locals 12;
 
 			.descriptor	Ljavacard/framework/APDU;	1.10;
 
 				L0:	aload_0;
-					invokevirtual 70;		// requirePinValidated()V
+					invokevirtual 80;		// requirePinValidated()V
+					aload_0;
+					invokespecial 81;		// smartstudent/PinCryptoManager.requireDataKey()V
 					aload_1;
-					invokevirtual 60;		// getBuffer()[B
-					astore 4;
+					invokevirtual 65;		// getBuffer()[B
+					astore_2;
 				L1:	aload_1;
-					invokevirtual 121;		// setIncomingAndReceive()S
-					sstore 5;
-				L2:	sload 5;
+					invokevirtual 103;		// setIncomingAndReceive()S
+					sstore_3;
+					sload_3;
 					sconst_2;
-					if_scmplt L4;
-				L3:	sload 5;
+					if_scmplt L3;
+				L2:	sload_3;
 					aload_1;
-					invokevirtual 71;		// getIncomingLength()S
-					if_scmpeq L5;
-				L4:	sspush 26368;
-					invokestatic 125;		// javacard/framework/ISOException.throwIt(S)V
-				L5:	sconst_5;
-					sstore 6;
-				L6:	sconst_5;
-					sload 5;
+					invokevirtual 82;		// getIncomingLength()S
+					if_scmpeq L4;
+				L3:	sspush 26368;
+					invokestatic 107;		// javacard/framework/ISOException.throwIt(S)V
+				L4:	sconst_5;
+					sstore 4;
+					sconst_5;
+					sload_3;
 					sadd;
-					sstore 7;
-				L7:	aload 4;
-					sload 6;
+					sstore 5;
+					aload_2;
+					sload 4;
 					dup;
 					sconst_1;
 					sadd;
+					sstore 4;
+					baload;
 					sstore 6;
+					sload 6;
+					ifle L6;
+				L5:	sload 4;
+					sload 6;
+					sadd;
+					sload 5;
+					if_scmplt L7;
+				L6:	sspush 26368;
+					invokestatic 107;		// javacard/framework/ISOException.throwIt(S)V
+				L7:	sload 4;
+					sstore 7;
+					sload 4;
+					sload 6;
+					sadd;
+					sstore 4;
+					aload_2;
+					sload 4;
+					dup;
+					sconst_1;
+					sadd;
+					sstore 4;
 					baload;
 					sstore 8;
-				L8:	sload 8;
-					ifle L10;
-				L9:	sload 6;
 					sload 8;
-					sadd;
-					sload 7;
-					if_scmplt L11;
-				L10:	sspush 26368;
-					invokestatic 125;		// javacard/framework/ISOException.throwIt(S)V
-				L11:	sload 6;
-					sstore 9;
-				L12:	sload 6;
-					sload 8;
-					sadd;
-					sstore 6;
-					aload 4;
-					sload 6;
-					dup;
-					sconst_1;
-					sadd;
-					sstore 6;
-					baload;
-					sstore 10;
-				L13:	sload 10;
 					bspush 6;
-					if_scmpne L15;
-				L14:	sload 6;
-					sload 10;
+					if_scmpne L9;
+				L8:	sload 4;
+					sload 8;
 					sadd;
+					sload 5;
+					if_scmpeq L10;
+				L9:	sspush 26368;
+					invokestatic 107;		// javacard/framework/ISOException.throwIt(S)V
+				L10:	sload 4;
+					sstore 9;
+					getfield_a_this 10;		// reference smartstudent/PinCryptoManager.pin
+					aload_2;
 					sload 7;
-					if_scmpeq L16;
-				L15:	sspush 26368;
-					invokestatic 125;		// javacard/framework/ISOException.throwIt(S)V
-				L16:	sload 6;
-					sstore 11;
-				L17:	getfield_a_this 12;		// reference smartstudent/PinCryptoManager.pin
-					aload 4;
+					sload 6;
+					invokevirtual 76;		// check([BSB)Z
+					ifne L12;
+				L11:	aload_0;
+					invokespecial 77;		// smartstudent/PinCryptoManager.throwWrongPin()V
+				L12:	aload_0;
+					aconst_null;
+					aload_2;
 					sload 9;
 					sload 8;
-					invokevirtual 68;		// check([BSB)Z
-					ifne L22;
-				L18:	getfield_a_this 12;		// reference smartstudent/PinCryptoManager.pin
-					invokevirtual 66;		// getTriesRemaining()B
-					sstore 12;
-				L19:	sload 12;
-					ifne L21;
-				L20:	sspush 27011;
-					invokestatic 125;		// javacard/framework/ISOException.throwIt(S)V
-				L21:	sspush 25536;
-					sload 12;
-					sor;
-					invokestatic 125;		// javacard/framework/ISOException.throwIt(S)V
-				L22:	aload_0;
-					aload 4;
-					sload 11;
-					sload 10;
-					sconst_0;
+					invokespecial 49;		// smartstudent/PinCryptoManager.deriveKeyHash([B[BSS)V
+					aload_0;
+					aconst_null;
+					invokespecial 50;		// smartstudent/PinCryptoManager.wrapDataKey([B)V
+					invokestatic 134;		// javacard/framework/JCSystem.beginTransaction()V
+				L13:	getfield_a_this 10;		// reference smartstudent/PinCryptoManager.pin
 					aload_2;
-					aload_3;
-					invokespecial 72;		// smartstudent/PinCryptoManager.replacePinAndReencryptProfile([BSBZLsmartstudent/StudentProfileStore;[B)V
-					getfield_a_this 12;		// reference smartstudent/PinCryptoManager.pin
-					aload 4;
-					sload 11;
-					sload 10;
-					invokevirtual 68;		// check([BSB)Z
+					sload 9;
+					sload 8;
+					invokevirtual 66;		// update([BSB)V
+					getfield_a_this 17;		// reference smartstudent/PinCryptoManager.keyScratch
+					bspush 16;
+					getfield_a_this 21;		// reference smartstudent/PinCryptoManager.wrappedDekByPin
+					sconst_0;
+					bspush 16;
+					invokestatic 56;		// javacard/framework/Util.arrayCopy([BS[BSS)S
 					pop;
-				L23:	goto L25;
-				L24:	astore 13;
-					aload_0;
-					aload 4;
-					invokevirtual 69;		// clearApduData([B)V
-					aload 13;
+					invokestatic 43;		// javacard/framework/JCSystem.commitTransaction()V
+					goto L19;
+				L14:	astore 11;
+					jsr L16;
+				L15:	aload 11;
 					athrow;
-				L25:	aload_0;
-					aload 4;
-					invokevirtual 69;		// clearApduData([B)V
-					return;
+				L16:	astore 10;
+					invokestatic 83;		// javacard/framework/JCSystem.getTransactionDepth()B
+					ifeq L18;
+				L17:	invokestatic 135;		// javacard/framework/JCSystem.abortTransaction()V
+				L18:	ret 10;
+				L19:	jsr L16;
+				L20:	getfield_a_this 10;		// reference smartstudent/PinCryptoManager.pin
+					aload_2;
+					sload 9;
+					sload 8;
+					invokevirtual 76;		// check([BSB)Z
+					pop;
+					goto L24;
+				L21:	astore 13;
+					jsr L23;
+				L22:	aload 13;
+					athrow;
+				L23:	astore 12;
+					aload_0;
+					invokespecial 52;		// smartstudent/PinCryptoManager.clearSecrets()V
+					aload_0;
+					aload_2;
+					invokevirtual 79;		// clearApduData([B)V
+					ret 12;
+				L24:	jsr L23;
+				L25:	return;
 			.exceptionTable {
 				// start_block end_block handler_block catch_type_index
-				L1 L24 L24 0;
+				L13 L14 L14 0;
+				L19 L20 L14 0;
+				L1 L21 L21 0;
+				L24 L25 L21 0;
 			}
 		}
 
-		.method private replacePinAndReencryptProfile([BSBZLsmartstudent/StudentProfileStore;[B)V {
-			.stack 6;
-			.locals 3;
+		.method  handleSetPuk(Ljavacard/framework/APDU;)V 136 {
+			.stack 5;
+			.locals 6;
 
-				L0:	aload 5;
-					invokevirtual 73;		// hasEncryptedInfo()Z
-					sstore 7;
-				L1:	sload 7;
+			.descriptor	Ljavacard/framework/APDU;	1.10;
+
+				L0:	aload_0;
+					invokevirtual 80;		// requirePinValidated()V
+					aload_0;
+					invokespecial 81;		// smartstudent/PinCryptoManager.requireDataKey()V
+					aload_1;
+					invokevirtual 65;		// getBuffer()[B
+					astore_2;
+				L1:	getfield_b_this 12;		// boolean smartstudent/PinCryptoManager.pukPersonalized
 					ifeq L3;
-				L2:	aload 5;
-					aload_0;
-					aload 6;
-					invokevirtual 74;		// decryptToTransient(Lsmartstudent/PinCryptoManager;[B)V
-				L3:	aload_0;
-					getfield_a_this 19;		// reference smartstudent/PinCryptoManager.wrappedAvatarKey
-					sconst_0;
-					bspush 16;
-					getfield_a_this 20;		// reference smartstudent/PinCryptoManager.avatarKeyScratch
-					sconst_0;
-					invokevirtual 75;		// decryptAesCbc([BSS[BS)V
-					aload_0;
-					aload_1;
-					sload_2;
+				L2:	sspush 27013;
+					invokestatic 107;		// javacard/framework/ISOException.throwIt(S)V
+				L3:	aload_1;
+					invokevirtual 103;		// setIncomingAndReceive()S
+					sstore_3;
 					sload_3;
-					invokespecial 44;		// smartstudent/PinCryptoManager.derivePinHashToScratch([BSS)V
-					invokestatic 38;		// javacard/framework/JCSystem.beginTransaction()V
-				L4:	sload 4;
-					ifeq L6;
-				L5:	aload_0;
-					sconst_0;
-					putfield_b 9;		// boolean smartstudent/PinCryptoManager.adminLocked
-					getfield_a_this 12;		// reference smartstudent/PinCryptoManager.pin
-					invokevirtual 76;		// resetAndUnblock()V
-				L6:	getfield_a_this 12;		// reference smartstudent/PinCryptoManager.pin
+					bspush 8;
+					if_scmpne L5;
+				L4:	sload_3;
 					aload_1;
-					sload_2;
+					invokevirtual 82;		// getIncomingLength()S
+					if_scmpeq L6;
+				L5:	sspush 26368;
+					invokestatic 107;		// javacard/framework/ISOException.throwIt(S)V
+				L6:	aload_0;
+					getstatic_a 84;		// reference smartstudent/PinCryptoManager.PUK_KEY_DOMAIN
+					aload_2;
+					sconst_5;
 					sload_3;
-					invokevirtual 99;		// update([BSB)V
-					getfield_a_this 16;		// reference smartstudent/PinCryptoManager.keyHashBuffer
+					invokespecial 49;		// smartstudent/PinCryptoManager.deriveKeyHash([B[BSS)V
+					aload_0;
+					aconst_null;
+					invokespecial 50;		// smartstudent/PinCryptoManager.wrapDataKey([B)V
+					invokestatic 134;		// javacard/framework/JCSystem.beginTransaction()V
+				L7:	getfield_a_this 11;		// reference smartstudent/PinCryptoManager.puk
+					aload_2;
+					sconst_5;
+					bspush 8;
+					invokevirtual 66;		// update([BSB)V
+					getfield_a_this 17;		// reference smartstudent/PinCryptoManager.keyScratch
+					bspush 16;
+					getfield_a_this 22;		// reference smartstudent/PinCryptoManager.wrappedDekByPuk
 					sconst_0;
-					getfield_a_this 15;		// reference smartstudent/PinCryptoManager.pinHash
-					sconst_0;
-					bspush 20;
-					invokestatic 58;		// javacard/framework/Util.arrayCopy([BS[BSS)S
+					bspush 16;
+					invokestatic 56;		// javacard/framework/Util.arrayCopy([BS[BSS)S
 					pop;
 					aload_0;
-					getfield_a_this 20;		// reference smartstudent/PinCryptoManager.avatarKeyScratch
-					sconst_0;
-					bspush 16;
-					getfield_a_this 20;		// reference smartstudent/PinCryptoManager.avatarKeyScratch
-					sconst_0;
-					invokevirtual 48;		// encryptAesCbc([BSS[BS)V
-					getfield_a_this 20;		// reference smartstudent/PinCryptoManager.avatarKeyScratch
-					sconst_0;
-					getfield_a_this 19;		// reference smartstudent/PinCryptoManager.wrappedAvatarKey
-					sconst_0;
-					bspush 16;
-					invokestatic 58;		// javacard/framework/Util.arrayCopy([BS[BSS)S
-					pop;
-					sload 7;
-					ifeq L8;
-				L7:	aload 5;
+					sconst_1;
+					putfield_b 12;		// boolean smartstudent/PinCryptoManager.pukPersonalized
+					invokestatic 43;		// javacard/framework/JCSystem.commitTransaction()V
+					goto L13;
+				L8:	astore 5;
+					jsr L10;
+				L9:	aload 5;
+					athrow;
+				L10:	astore 4;
+					invokestatic 83;		// javacard/framework/JCSystem.getTransactionDepth()B
+					ifeq L12;
+				L11:	invokestatic 135;		// javacard/framework/JCSystem.abortTransaction()V
+				L12:	ret 4;
+				L13:	jsr L10;
+				L14:	goto L18;
+				L15:	astore 7;
+					jsr L17;
+				L16:	aload 7;
+					athrow;
+				L17:	astore 6;
 					aload_0;
-					aload 6;
-					invokevirtual 77;		// reEncryptFromTransientInTransaction(Lsmartstudent/PinCryptoManager;[B)V
-				L8:	invokestatic 46;		// javacard/framework/JCSystem.commitTransaction()V
-					goto L12;
-				L9:	astore 8;
-					invokestatic 78;		// javacard/framework/JCSystem.getTransactionDepth()B
-					ifeq L11;
-				L10:	invokestatic 41;		// javacard/framework/JCSystem.abortTransaction()V
-				L11:	aload 8;
-					athrow;
-				L12:	invokestatic 78;		// javacard/framework/JCSystem.getTransactionDepth()B
-					ifeq L16;
-				L13:	invokestatic 41;		// javacard/framework/JCSystem.abortTransaction()V
-				L14:	goto L16;
-				L15:	astore 9;
-					getfield_a_this 20;		// reference smartstudent/PinCryptoManager.avatarKeyScratch
-					sconst_0;
-					bspush 16;
-					sconst_0;
-					invokestatic 45;		// javacard/framework/Util.arrayFillNonAtomic([BSSB)S
-					pop;
-					getfield_a_this 16;		// reference smartstudent/PinCryptoManager.keyHashBuffer
-					sconst_0;
-					bspush 20;
-					sconst_0;
-					invokestatic 45;		// javacard/framework/Util.arrayFillNonAtomic([BSSB)S
-					pop;
-					aload 6;
-					sconst_0;
-					sspush 256;
-					sconst_0;
-					invokestatic 45;		// javacard/framework/Util.arrayFillNonAtomic([BSSB)S
-					pop;
-					aload 9;
-					athrow;
-				L16:	getfield_a_this 20;		// reference smartstudent/PinCryptoManager.avatarKeyScratch
-					sconst_0;
-					bspush 16;
-					sconst_0;
-					invokestatic 45;		// javacard/framework/Util.arrayFillNonAtomic([BSSB)S
-					pop;
-					getfield_a_this 16;		// reference smartstudent/PinCryptoManager.keyHashBuffer
-					sconst_0;
-					bspush 20;
-					sconst_0;
-					invokestatic 45;		// javacard/framework/Util.arrayFillNonAtomic([BSSB)S
-					pop;
-					aload 6;
-					sconst_0;
-					sspush 256;
-					sconst_0;
-					invokestatic 45;		// javacard/framework/Util.arrayFillNonAtomic([BSSB)S
-					pop;
-					return;
+					invokespecial 52;		// smartstudent/PinCryptoManager.clearSecrets()V
+					aload_0;
+					aload_2;
+					invokevirtual 79;		// clearApduData([B)V
+					ret 6;
+				L18:	jsr L17;
+				L19:	return;
 			.exceptionTable {
 				// start_block end_block handler_block catch_type_index
-				L4 L9 L9 0;
-				L0 L15 L15 0;
+				L7 L8 L8 0;
+				L13 L14 L8 0;
+				L1 L15 L15 0;
+				L18 L19 L15 0;
 			}
 		}
 
-		.method  handleUnblockByPuk(Ljavacard/framework/APDU;Lsmartstudent/StudentProfileStore;[B)V 135 {
-			.stack 7;
-			.locals 4;
+		.method  handleUnblockByPuk(Ljavacard/framework/APDU;)V 137 {
+			.stack 5;
+			.locals 9;
 
 			.descriptor	Ljavacard/framework/APDU;	1.10;
 
 				L0:	aload_1;
-					invokevirtual 60;		// getBuffer()[B
-					astore 4;
-				L1:	aload 4;
+					invokevirtual 65;		// getBuffer()[B
+					astore_2;
+					aload_2;
 					sconst_2;
 					baload;
-					sstore 5;
-				L2:	sload 5;
-					ifeq L6;
-				L3:	sload 5;
+					sstore_3;
+					sload_3;
+					ifeq L4;
+				L1:	sload_3;
 					sconst_1;
-					if_scmpeq L6;
-				L4:	sload 5;
+					if_scmpeq L4;
+				L2:	sload_3;
 					sconst_2;
-					if_scmpeq L6;
-				L5:	sspush 27270;
-					invokestatic 125;		// javacard/framework/ISOException.throwIt(S)V
-				L6:	aload_1;
-					invokevirtual 121;		// setIncomingAndReceive()S
-					sstore 6;
-				L7:	getfield_b_this 10;		// byte smartstudent/PinCryptoManager.pukTriesRemaining
-					ifne L9;
-				L8:	getfield_a_this 11;		// reference smartstudent/PinCryptoManager.adminSessionValidated
+					if_scmpeq L4;
+				L3:	sspush 27270;
+					invokestatic 107;		// javacard/framework/ISOException.throwIt(S)V
+				L4:	aload_1;
+					invokevirtual 103;		// setIncomingAndReceive()S
+					sstore 4;
+					getfield_a_this 9;		// reference smartstudent/PinCryptoManager.sessionFlags
 					sconst_0;
 					sconst_0;
 					bastore;
-					sspush 27012;
-					invokestatic 125;		// javacard/framework/ISOException.throwIt(S)V
-				L9:	sload 6;
+					getfield_b_this 12;		// boolean smartstudent/PinCryptoManager.pukPersonalized
+					ifne L6;
+				L5:	sspush 27013;
+					invokestatic 107;		// javacard/framework/ISOException.throwIt(S)V
+				L6:	getfield_a_this 11;		// reference smartstudent/PinCryptoManager.puk
+					invokevirtual 74;		// getTriesRemaining()B
+					ifne L8;
+				L7:	sspush 27012;
+					invokestatic 107;		// javacard/framework/ISOException.throwIt(S)V
+				L8:	sload 4;
 					bspush 8;
-					if_scmpne L11;
-				L10:	aload 4;
+					if_scmpne L10;
+				L9:	bspush 8;
+					goto L11;
+				L10:	sconst_0;
+				L11:	sstore 5;
+					getfield_a_this 11;		// reference smartstudent/PinCryptoManager.puk
+					aload_2;
 					sconst_5;
-					getfield_a_this 8;		// reference smartstudent/PinCryptoManager.adminPuk
-					sconst_0;
-					bspush 8;
-					invokestatic 79;		// javacard/framework/Util.arrayCompare([BS[BSS)B
-					ifeq L16;
-				L11:	getfield_a_this 11;		// reference smartstudent/PinCryptoManager.adminSessionValidated
-					sconst_0;
-					sconst_0;
-					bastore;
-					getfield_b_this 10;		// byte smartstudent/PinCryptoManager.pukTriesRemaining
-					ifle L13;
-				L12:	aload_0;
-					dup;
-					getfield_b 10;		// byte smartstudent/PinCryptoManager.pukTriesRemaining
-					sconst_1;
-					ssub;
-					s2b;
-					putfield_b 10;		// byte smartstudent/PinCryptoManager.pukTriesRemaining
-				L13:	getfield_b_this 10;		// byte smartstudent/PinCryptoManager.pukTriesRemaining
+					sload 5;
+					invokevirtual 76;		// check([BSB)Z
 					ifne L15;
-				L14:	sspush 27012;
-					invokestatic 125;		// javacard/framework/ISOException.throwIt(S)V
-				L15:	sspush 25536;
-					getfield_b_this 10;		// byte smartstudent/PinCryptoManager.pukTriesRemaining
+				L12:	getfield_a_this 11;		// reference smartstudent/PinCryptoManager.puk
+					invokevirtual 74;		// getTriesRemaining()B
+					sstore 6;
+					sload 6;
+					ifne L14;
+				L13:	sspush 27012;
+					invokestatic 107;		// javacard/framework/ISOException.throwIt(S)V
+				L14:	sspush 25536;
+					sload 6;
 					sor;
-					invokestatic 125;		// javacard/framework/ISOException.throwIt(S)V
+					invokestatic 107;		// javacard/framework/ISOException.throwIt(S)V
+				L15:	getfield_a_this 11;		// reference smartstudent/PinCryptoManager.puk
+					invokevirtual 73;		// reset()V
+					sload_3;
+					sconst_1;
+					if_scmpne L18;
 				L16:	aload_0;
-					sconst_5;
-					putfield_b 10;		// byte smartstudent/PinCryptoManager.pukTriesRemaining
-					sload 5;
-					sconst_2;
-					if_scmpne L19;
-				L17:	getfield_a_this 11;		// reference smartstudent/PinCryptoManager.adminSessionValidated
-					sconst_0;
-					sconst_1;
-					bastore;
-				L18:	aload_0;
-					aload 4;
-					invokevirtual 69;		// clearApduData([B)V
-					return;
-				L19:	getfield_a_this 11;		// reference smartstudent/PinCryptoManager.adminSessionValidated
-					sconst_0;
-					sconst_0;
-					bastore;
-					sload 5;
-					sconst_1;
-					if_scmpne L22;
-				L20:	invokestatic 38;		// javacard/framework/JCSystem.beginTransaction()V
+					invokespecial 53;		// smartstudent/PinCryptoManager.dropDataKey()V
+					invokestatic 134;		// javacard/framework/JCSystem.beginTransaction()V
 					aload_0;
 					sconst_1;
-					putfield_b 9;		// boolean smartstudent/PinCryptoManager.adminLocked
-					getfield_a_this 12;		// reference smartstudent/PinCryptoManager.pin
-					invokevirtual 65;		// reset()V
-					invokestatic 46;		// javacard/framework/JCSystem.commitTransaction()V
+					putfield_b 8;		// boolean smartstudent/PinCryptoManager.adminLocked
+					getfield_a_this 10;		// reference smartstudent/PinCryptoManager.pin
+					invokevirtual 73;		// reset()V
+					invokestatic 43;		// javacard/framework/JCSystem.commitTransaction()V
+					jsr L32;
+				L17:	return;
+				L18:	aload_0;
+					getstatic_a 84;		// reference smartstudent/PinCryptoManager.PUK_KEY_DOMAIN
+					aload_2;
+					sconst_5;
+					bspush 8;
+					invokespecial 49;		// smartstudent/PinCryptoManager.deriveKeyHash([B[BSS)V
+					aload_0;
+					getfield_a_this 22;		// reference smartstudent/PinCryptoManager.wrappedDekByPuk
+					invokespecial 78;		// smartstudent/PinCryptoManager.unwrapDataKey([B)V
+					sload_3;
+					sconst_2;
+					if_scmpne L21;
+				L19:	getfield_a_this 9;		// reference smartstudent/PinCryptoManager.sessionFlags
+					sconst_0;
+					sconst_1;
+					bastore;
+					jsr L32;
+				L20:	return;
 				L21:	aload_0;
-					aload 4;
-					invokevirtual 69;		// clearApduData([B)V
-					return;
+					aconst_null;
+					getfield_a_this 7;		// reference smartstudent/PinCryptoManager.defaultPin
+					sconst_0;
+					getfield_a_this 7;		// reference smartstudent/PinCryptoManager.defaultPin
+					arraylength;
+					invokespecial 49;		// smartstudent/PinCryptoManager.deriveKeyHash([B[BSS)V
+					aload_0;
+					aconst_null;
+					invokespecial 50;		// smartstudent/PinCryptoManager.wrapDataKey([B)V
+					invokestatic 134;		// javacard/framework/JCSystem.beginTransaction()V
 				L22:	aload_0;
+					sconst_0;
+					putfield_b 8;		// boolean smartstudent/PinCryptoManager.adminLocked
+					getfield_a_this 10;		// reference smartstudent/PinCryptoManager.pin
+					invokevirtual 85;		// resetAndUnblock()V
+					getfield_a_this 10;		// reference smartstudent/PinCryptoManager.pin
 					getfield_a_this 7;		// reference smartstudent/PinCryptoManager.defaultPin
 					sconst_0;
 					getfield_a_this 7;		// reference smartstudent/PinCryptoManager.defaultPin
 					arraylength;
 					s2b;
-					sconst_1;
-					aload_2;
-					aload_3;
-					invokespecial 72;		// smartstudent/PinCryptoManager.replacePinAndReencryptProfile([BSBZLsmartstudent/StudentProfileStore;[B)V
-				L23:	goto L25;
-				L24:	astore 7;
-					aload_0;
-					aload 4;
-					invokevirtual 69;		// clearApduData([B)V
-					aload 7;
+					invokevirtual 66;		// update([BSB)V
+					getfield_a_this 17;		// reference smartstudent/PinCryptoManager.keyScratch
+					bspush 16;
+					getfield_a_this 21;		// reference smartstudent/PinCryptoManager.wrappedDekByPin
+					sconst_0;
+					bspush 16;
+					invokestatic 56;		// javacard/framework/Util.arrayCopy([BS[BSS)S
+					pop;
+					invokestatic 43;		// javacard/framework/JCSystem.commitTransaction()V
+					goto L28;
+				L23:	astore 8;
+					jsr L25;
+				L24:	aload 8;
 					athrow;
-				L25:	aload_0;
-					aload 4;
-					invokevirtual 69;		// clearApduData([B)V
-					return;
+				L25:	astore 7;
+					invokestatic 83;		// javacard/framework/JCSystem.getTransactionDepth()B
+					ifeq L27;
+				L26:	invokestatic 135;		// javacard/framework/JCSystem.abortTransaction()V
+				L27:	ret 7;
+				L28:	jsr L25;
+				L29:	aload_0;
+					invokespecial 53;		// smartstudent/PinCryptoManager.dropDataKey()V
+					goto L33;
+				L30:	astore 10;
+					jsr L32;
+				L31:	aload 10;
+					athrow;
+				L32:	astore 9;
+					aload_0;
+					invokespecial 52;		// smartstudent/PinCryptoManager.clearSecrets()V
+					aload_0;
+					aload_2;
+					invokevirtual 79;		// clearApduData([B)V
+					ret 9;
+				L33:	jsr L32;
+				L34:	return;
 			.exceptionTable {
 				// start_block end_block handler_block catch_type_index
-				L6 L18 L24 0;
-				L19 L21 L24 0;
-				L22 L24 L24 0;
+				L22 L23 L23 0;
+				L28 L29 L23 0;
+				L4 L17 L30 0;
+				L18 L20 L30 0;
+				L21 L30 L30 0;
+				L33 L34 L30 0;
 			}
 		}
 
-		.method  encryptAesCbc([BSS[BS)V 136 {
+		.method  encryptAesCbc([BSS[BS)V 138 {
 			.stack 6;
 			.locals 0;
-
-				L0:	getfield_a_this 17;		// reference smartstudent/PinCryptoManager.aesKey
-					getfield_a_this 15;		// reference smartstudent/PinCryptoManager.pinHash
-					sconst_0;
-					invokeinterface 3 40 4;		// javacard/security/AESKey
-					getfield_a_this 18;		// reference smartstudent/PinCryptoManager.aesCipher
-					getfield_a_this 17;		// reference smartstudent/PinCryptoManager.aesKey
-					sconst_2;
-					invokevirtual 80;		// init(Ljavacard/security/Key;B)V
-					getfield_a_this 18;		// reference smartstudent/PinCryptoManager.aesCipher
-					aload_1;
-					sload_2;
-					sload_3;
-					aload 4;
-					sload 5;
-					invokevirtual 81;		// doFinal([BSS[BS)S
-					pop;
-					return;
-		}
-
-		.method  decryptAesCbc([BSS[BS)V 137 {
-			.stack 6;
-			.locals 0;
-
-				L0:	getfield_a_this 17;		// reference smartstudent/PinCryptoManager.aesKey
-					getfield_a_this 15;		// reference smartstudent/PinCryptoManager.pinHash
-					sconst_0;
-					invokeinterface 3 40 4;		// javacard/security/AESKey
-					getfield_a_this 18;		// reference smartstudent/PinCryptoManager.aesCipher
-					getfield_a_this 17;		// reference smartstudent/PinCryptoManager.aesKey
-					sconst_1;
-					invokevirtual 80;		// init(Ljavacard/security/Key;B)V
-					getfield_a_this 18;		// reference smartstudent/PinCryptoManager.aesCipher
-					aload_1;
-					sload_2;
-					sload_3;
-					aload 4;
-					sload 5;
-					invokevirtual 81;		// doFinal([BSS[BS)S
-					pop;
-					return;
-		}
-
-		.method  xorAvatarWithAesCtr([BS[BSSS[BS)V 138 {
-			.stack 6;
-			.locals 6;
 
 				L0:	aload_0;
-					getfield_a_this 19;		// reference smartstudent/PinCryptoManager.wrappedAvatarKey
+					invokespecial 81;		// smartstudent/PinCryptoManager.requireDataKey()V
+					getfield_a_this 20;		// reference smartstudent/PinCryptoManager.aesCipher
+					getfield_a_this 18;		// reference smartstudent/PinCryptoManager.dataKey
+					sconst_2;
+					invokevirtual 70;		// init(Ljavacard/security/Key;B)V
+					getfield_a_this 20;		// reference smartstudent/PinCryptoManager.aesCipher
+					aload_1;
+					sload_2;
+					sload_3;
+					aload 4;
+					sload 5;
+					invokevirtual 71;		// doFinal([BSS[BS)S
+					pop;
+					return;
+		}
+
+		.method  encryptWithFreshIv([BSS)V 139 {
+			.stack 6;
+			.locals 1;
+
+				L0:	aload_0;
+					invokespecial 81;		// smartstudent/PinCryptoManager.requireDataKey()V
+					getfield_a_this 14;		// reference smartstudent/PinCryptoManager.rng
+					aload_1;
+					sload_2;
+					bspush 16;
+					invokevirtual 130;		// generateData([BSS)V
+					getfield_a_this 20;		// reference smartstudent/PinCryptoManager.aesCipher
+					getfield_a_this 18;		// reference smartstudent/PinCryptoManager.dataKey
+					sconst_2;
+					aload_1;
+					sload_2;
+					bspush 16;
+					invokevirtual 86;		// init(Ljavacard/security/Key;B[BSS)V
+					sload_2;
+					bspush 16;
+					sadd;
+					sstore 4;
+					getfield_a_this 20;		// reference smartstudent/PinCryptoManager.aesCipher
+					aload_1;
+					sload 4;
+					sload_3;
+					aload_1;
+					sload 4;
+					invokevirtual 71;		// doFinal([BSS[BS)S
+					pop;
+					return;
+		}
+
+		.method  decryptWithIv([BSS[BS)V 140 {
+			.stack 6;
+			.locals 0;
+
+				L0:	aload_0;
+					invokespecial 81;		// smartstudent/PinCryptoManager.requireDataKey()V
+					getfield_a_this 20;		// reference smartstudent/PinCryptoManager.aesCipher
+					getfield_a_this 18;		// reference smartstudent/PinCryptoManager.dataKey
+					sconst_1;
+					aload_1;
+					sload_2;
+					bspush 16;
+					invokevirtual 86;		// init(Ljavacard/security/Key;B[BSS)V
+					getfield_a_this 20;		// reference smartstudent/PinCryptoManager.aesCipher
+					aload_1;
+					sload_2;
+					bspush 16;
+					sadd;
+					sload_3;
+					bspush 16;
+					ssub;
+					aload 4;
+					sload 5;
+					invokevirtual 71;		// doFinal([BSS[BS)S
+					pop;
+					return;
+		}
+
+		.method  decryptAesCbc([BSS[BS)V 141 {
+			.stack 6;
+			.locals 0;
+
+				L0:	aload_0;
+					invokespecial 81;		// smartstudent/PinCryptoManager.requireDataKey()V
+					getfield_a_this 20;		// reference smartstudent/PinCryptoManager.aesCipher
+					getfield_a_this 18;		// reference smartstudent/PinCryptoManager.dataKey
+					sconst_1;
+					invokevirtual 70;		// init(Ljavacard/security/Key;B)V
+					getfield_a_this 20;		// reference smartstudent/PinCryptoManager.aesCipher
+					aload_1;
+					sload_2;
+					sload_3;
+					aload 4;
+					sload 5;
+					invokevirtual 71;		// doFinal([BSS[BS)S
+					pop;
+					return;
+		}
+
+		.method  xorAvatarWithAesCtr([BS[BSSS[BS[BS)V 142 {
+			.stack 6;
+			.locals 7;
+
+				L0:	aload_0;
+					getfield_a_this 23;		// reference smartstudent/PinCryptoManager.wrappedAvatarKey
 					sconst_0;
 					bspush 16;
-					getfield_a_this 20;		// reference smartstudent/PinCryptoManager.avatarKeyScratch
+					getfield_a_this 17;		// reference smartstudent/PinCryptoManager.keyScratch
 					sconst_0;
-					invokevirtual 75;		// decryptAesCbc([BSS[BS)V
-					getfield_a_this 17;		// reference smartstudent/PinCryptoManager.aesKey
-					getfield_a_this 20;		// reference smartstudent/PinCryptoManager.avatarKeyScratch
+					invokevirtual 87;		// decryptAesCbc([BSS[BS)V
+					getfield_a_this 19;		// reference smartstudent/PinCryptoManager.workKey
+					getfield_a_this 17;		// reference smartstudent/PinCryptoManager.keyScratch
 					sconst_0;
-					invokeinterface 3 40 4;		// javacard/security/AESKey
+					invokeinterface 3 41 4;		// javacard/security/AESKey
 					sconst_m1;
-					sstore 9;
-				L1:	sconst_0;
-					sstore 10;
-				L2:	goto_w L10;
-				L3:	sload 5;
-					sload 10;
-					sadd;
 					sstore 11;
-				L4:	sload 11;
+					sconst_0;
+					sstore 12;
+					goto_w L4;
+				L1:	sload 5;
+					sload 12;
+					sadd;
+					sstore 13;
+					sload 13;
 					sconst_4;
 					sshr;
 					sspush 4095;
 					sand;
-					sstore 12;
-				L5:	sload 11;
+					sstore 14;
+					sload 13;
 					bspush 15;
 					sand;
-					sstore 13;
-				L6:	sload 12;
-					sload 9;
-					if_scmpeq L8;
-				L7:	sload 12;
-					sstore 9;
+					sstore 15;
+					sload 14;
+					sload 11;
+					if_scmpeq L3;
+				L2:	sload 14;
+					sstore 11;
 					aload 7;
 					sload 8;
 					bspush 16;
 					sconst_0;
-					invokestatic 45;		// javacard/framework/Util.arrayFillNonAtomic([BSSB)S
+					invokestatic 72;		// javacard/framework/Util.arrayFillNonAtomic([BSSB)S
 					pop;
+					aload 9;
+					sload 10;
 					aload 7;
 					sload 8;
-					bspush 65;
-					bastore;
-					aload 7;
-					sload 8;
-					sconst_1;
-					sadd;
-					bspush 86;
-					bastore;
-					aload 7;
-					sload 8;
-					sconst_2;
-					sadd;
-					bspush 65;
-					bastore;
-					aload 7;
-					sload 8;
-					sconst_3;
-					sadd;
-					bspush 84;
-					bastore;
+					bspush 8;
+					invokestatic 46;		// javacard/framework/Util.arrayCopyNonAtomic([BS[BSS)S
+					pop;
 					aload 7;
 					sload 8;
 					bspush 14;
 					sadd;
-					sload 12;
+					sload 14;
 					bspush 8;
 					sshr;
 					sspush 255;
@@ -1779,274 +2049,286 @@
 					sload 8;
 					bspush 15;
 					sadd;
-					sload 12;
+					sload 14;
 					sspush 255;
 					sand;
 					s2b;
 					bastore;
-					getfield_a_this 18;		// reference smartstudent/PinCryptoManager.aesCipher
-					getfield_a_this 17;		// reference smartstudent/PinCryptoManager.aesKey
+					getfield_a_this 20;		// reference smartstudent/PinCryptoManager.aesCipher
+					getfield_a_this 19;		// reference smartstudent/PinCryptoManager.workKey
 					sconst_2;
-					invokevirtual 80;		// init(Ljavacard/security/Key;B)V
-					getfield_a_this 18;		// reference smartstudent/PinCryptoManager.aesCipher
+					invokevirtual 70;		// init(Ljavacard/security/Key;B)V
+					getfield_a_this 20;		// reference smartstudent/PinCryptoManager.aesCipher
 					aload 7;
 					sload 8;
 					bspush 16;
 					aload 7;
 					sload 8;
-					invokevirtual 81;		// doFinal([BSS[BS)S
+					invokevirtual 71;		// doFinal([BSS[BS)S
 					pop;
-				L8:	aload_3;
+				L3:	aload_3;
 					sload 4;
-					sload 10;
+					sload 12;
 					sadd;
 					aload_1;
 					sload_2;
-					sload 10;
+					sload 12;
 					sadd;
 					baload;
 					aload 7;
 					sload 8;
-					sload 13;
+					sload 15;
 					sadd;
 					baload;
 					sxor;
 					bastore;
-				L9:	sinc 10 1;
-				L10:	sload 10;
+					sinc 12 1;
+				L4:	sload 12;
 					sload 6;
-					if_scmplt_w L3;
-				L11:	goto L13;
-				L12:	astore 14;
-					getfield_a_this 20;		// reference smartstudent/PinCryptoManager.avatarKeyScratch
-					sconst_0;
-					bspush 16;
-					sconst_0;
-					invokestatic 45;		// javacard/framework/Util.arrayFillNonAtomic([BSSB)S
-					pop;
-					aload 7;
-					sload 8;
-					bspush 16;
-					sconst_0;
-					invokestatic 45;		// javacard/framework/Util.arrayFillNonAtomic([BSSB)S
-					pop;
-					aload 14;
+					if_scmplt_w L1;
+				L5:	goto L9;
+				L6:	astore 17;
+					jsr L8;
+				L7:	aload 17;
 					athrow;
-				L13:	getfield_a_this 20;		// reference smartstudent/PinCryptoManager.avatarKeyScratch
-					sconst_0;
-					bspush 16;
-					sconst_0;
-					invokestatic 45;		// javacard/framework/Util.arrayFillNonAtomic([BSSB)S
-					pop;
+				L8:	astore 16;
+					aload_0;
+					invokespecial 52;		// smartstudent/PinCryptoManager.clearSecrets()V
 					aload 7;
 					sload 8;
 					bspush 16;
 					sconst_0;
-					invokestatic 45;		// javacard/framework/Util.arrayFillNonAtomic([BSSB)S
+					invokestatic 72;		// javacard/framework/Util.arrayFillNonAtomic([BSSB)S
 					pop;
-					return;
+					ret 16;
+				L9:	jsr L8;
+				L10:	return;
 			.exceptionTable {
 				// start_block end_block handler_block catch_type_index
-				L0 L12 L12 0;
+				L0 L6 L6 0;
+				L9 L10 L6 0;
 			}
 		}
 
-		.method  handleGetOrGenPublicKey(Ljavacard/framework/APDU;)V 139 {
+		.method  handleGetOrGenPublicKey(Ljavacard/framework/APDU;)V 143 {
 			.stack 3;
 			.locals 3;
 
 			.descriptor	Ljavacard/framework/APDU;	1.10;
 
 				L0:	aload_1;
-					invokevirtual 60;		// getBuffer()[B
+					invokevirtual 65;		// getBuffer()[B
 					astore_2;
-				L1:	aload_2;
+					aload_2;
 					sconst_2;
 					baload;
 					sstore_3;
+					sload_3;
+					ifne L2;
+				L1:	aload_0;
+					invokevirtual 88;		// requirePinOrAdminSession()V
+					getfield_a_this 24;		// reference smartstudent/PinCryptoManager.rsaKeyPair
+					invokevirtual 57;		// genKeyPair()V
+					aload_0;
+					getfield_a_this 24;		// reference smartstudent/PinCryptoManager.rsaKeyPair
+					invokevirtual 58;		// getPrivate()Ljavacard/security/PrivateKey;
+					checkcast 0 59;		// T_CLASSORINTERFACE javacard/security/RSAPrivateKey
+					putfield_a 25;		// reference smartstudent/PinCryptoManager.rsaPrivateKey
+					aload_0;
+					getfield_a_this 24;		// reference smartstudent/PinCryptoManager.rsaKeyPair
+					invokevirtual 61;		// getPublic()Ljavacard/security/PublicKey;
+					checkcast 0 62;		// T_CLASSORINTERFACE javacard/security/RSAPublicKey
+					putfield_a 26;		// reference smartstudent/PinCryptoManager.rsaPublicKey
+					getfield_a_this 26;		// reference smartstudent/PinCryptoManager.rsaPublicKey
+					aload_2;
+					sconst_0;
+					invokeinterface 3 62 5;		// javacard/security/RSAPublicKey
+					sstore 4;
+					aload_1;
+					sconst_0;
+					sload 4;
+					invokevirtual 97;		// setOutgoingAndSend(SS)V
+					goto L7;
 				L2:	sload_3;
-					ifne L6;
-				L3:	aload_0;
-					invokevirtual 82;		// requirePinOrAdminSession()V
-					getfield_a_this 21;		// reference smartstudent/PinCryptoManager.rsaKeyPair
-					invokevirtual 52;		// genKeyPair()V
-					aload_0;
-					getfield_a_this 21;		// reference smartstudent/PinCryptoManager.rsaKeyPair
-					invokevirtual 53;		// getPrivate()Ljavacard/security/PrivateKey;
-					checkcast 0 54;		// T_CLASSORINTERFACE javacard/security/RSAPrivateKey
-					putfield_a 22;		// reference smartstudent/PinCryptoManager.rsaPrivateKey
-					aload_0;
-					getfield_a_this 21;		// reference smartstudent/PinCryptoManager.rsaKeyPair
-					invokevirtual 56;		// getPublic()Ljavacard/security/PublicKey;
-					checkcast 0 57;		// T_CLASSORINTERFACE javacard/security/RSAPublicKey
-					putfield_a 23;		// reference smartstudent/PinCryptoManager.rsaPublicKey
-					getfield_a_this 23;		// reference smartstudent/PinCryptoManager.rsaPublicKey
-					aload_2;
-					sconst_0;
-					invokeinterface 3 57 5;		// javacard/security/RSAPublicKey
-					sstore 4;
-				L4:	aload_1;
-					sconst_0;
-					sload 4;
-					invokevirtual 89;		// setOutgoingAndSend(SS)V
-				L5:	goto L15;
-				L6:	sload_3;
 					sconst_1;
-					if_scmpne L10;
-				L7:	getfield_a_this 23;		// reference smartstudent/PinCryptoManager.rsaPublicKey
+					if_scmpne L4;
+				L3:	getfield_a_this 26;		// reference smartstudent/PinCryptoManager.rsaPublicKey
 					aload_2;
 					sconst_0;
-					invokeinterface 3 57 5;		// javacard/security/RSAPublicKey
+					invokeinterface 3 62 5;		// javacard/security/RSAPublicKey
 					sstore 4;
-				L8:	aload_1;
+					aload_1;
 					sconst_0;
 					sload 4;
-					invokevirtual 89;		// setOutgoingAndSend(SS)V
-				L9:	goto L15;
-				L10:	sload_3;
+					invokevirtual 97;		// setOutgoingAndSend(SS)V
+					goto L7;
+				L4:	sload_3;
 					sconst_2;
-					if_scmpne L14;
-				L11:	getfield_a_this 23;		// reference smartstudent/PinCryptoManager.rsaPublicKey
+					if_scmpne L6;
+				L5:	getfield_a_this 26;		// reference smartstudent/PinCryptoManager.rsaPublicKey
 					aload_2;
 					sconst_0;
-					invokeinterface 3 57 4;		// javacard/security/RSAPublicKey
+					invokeinterface 3 62 4;		// javacard/security/RSAPublicKey
 					sstore 4;
-				L12:	aload_1;
+					aload_1;
 					sconst_0;
 					sload 4;
-					invokevirtual 89;		// setOutgoingAndSend(SS)V
-				L13:	goto L15;
-				L14:	sspush 27270;
-					invokestatic 125;		// javacard/framework/ISOException.throwIt(S)V
-				L15:	return;
+					invokevirtual 97;		// setOutgoingAndSend(SS)V
+					goto L7;
+				L6:	sspush 27270;
+					invokestatic 107;		// javacard/framework/ISOException.throwIt(S)V
+				L7:	return;
 		}
 
-		.method  handleSignChallenge(Ljavacard/framework/APDU;)V 140 {
+		.method  handleSignChallenge(Ljavacard/framework/APDU;)V 144 {
 			.stack 6;
 			.locals 3;
 
 			.descriptor	Ljavacard/framework/APDU;	1.10;
 
-				L0:	aload_1;
-					invokevirtual 60;		// getBuffer()[B
+				L0:	getfield_b_this 8;		// boolean smartstudent/PinCryptoManager.adminLocked
+					ifne L2;
+				L1:	getfield_a_this 10;		// reference smartstudent/PinCryptoManager.pin
+					invokevirtual 74;		// getTriesRemaining()B
+					ifne L3;
+				L2:	sspush 27011;
+					invokestatic 107;		// javacard/framework/ISOException.throwIt(S)V
+				L3:	aload_1;
+					invokevirtual 65;		// getBuffer()[B
 					astore_2;
-				L1:	aload_1;
-					invokevirtual 121;		// setIncomingAndReceive()S
+					aload_1;
+					invokevirtual 103;		// setIncomingAndReceive()S
 					sstore_3;
-				L2:	sload_3;
+					sload_3;
 					bspush 16;
-					if_scmpge L4;
-				L3:	sspush 26368;
-					invokestatic 125;		// javacard/framework/ISOException.throwIt(S)V
-				L4:	sload_3;
+					if_scmpge L5;
+				L4:	sspush 26368;
+					invokestatic 107;		// javacard/framework/ISOException.throwIt(S)V
+				L5:	sload_3;
 					bspush 16;
-					if_scmple L6;
-				L5:	aload_0;
-					invokevirtual 70;		// requirePinValidated()V
+					if_scmple L7;
 				L6:	aload_0;
+					invokevirtual 80;		// requirePinValidated()V
+				L7:	aload_0;
 					aload_2;
 					sconst_5;
 					sload_3;
 					aload_2;
 					sconst_0;
-					invokevirtual 47;		// signRsa([BSS[BS)S
+					invokevirtual 89;		// signRsa([BSS[BS)S
 					sstore 4;
-				L7:	aload_1;
+					aload_1;
 					sconst_0;
 					sload 4;
-					invokevirtual 89;		// setOutgoingAndSend(SS)V
+					invokevirtual 97;		// setOutgoingAndSend(SS)V
 					return;
 		}
 
-		.method  signRsa([BSS[BS)S 141 {
+		.method  signRsa([BSS[BS)S 145 {
 			.stack 6;
 			.locals 0;
 
-				L0:	getfield_a_this 24;		// reference smartstudent/PinCryptoManager.rsaSigner
-					getfield_a_this 22;		// reference smartstudent/PinCryptoManager.rsaPrivateKey
+				L0:	getfield_a_this 27;		// reference smartstudent/PinCryptoManager.rsaSigner
+					getfield_a_this 25;		// reference smartstudent/PinCryptoManager.rsaPrivateKey
 					sconst_1;
-					invokevirtual 83;		// init(Ljavacard/security/Key;B)V
-					getfield_a_this 24;		// reference smartstudent/PinCryptoManager.rsaSigner
+					invokevirtual 90;		// init(Ljavacard/security/Key;B)V
+					getfield_a_this 27;		// reference smartstudent/PinCryptoManager.rsaSigner
 					aload_1;
 					sload_2;
 					sload_3;
 					aload 4;
 					sload 5;
-					invokevirtual 84;		// sign([BSS[BS)S
+					invokevirtual 91;		// sign([BSS[BS)S
 					sreturn;
 		}
 
-		.method  handleRsaDecrypt(Ljavacard/framework/APDU;[B)V 142 {
+		.method  signReceipt([BS)S 146 {
 			.stack 6;
-			.locals 4;
+			.locals 0;
+
+				L0:	getfield_a_this 27;		// reference smartstudent/PinCryptoManager.rsaSigner
+					getfield_a_this 25;		// reference smartstudent/PinCryptoManager.rsaPrivateKey
+					sconst_1;
+					invokevirtual 90;		// init(Ljavacard/security/Key;B)V
+					getfield_a_this 27;		// reference smartstudent/PinCryptoManager.rsaSigner
+					aload_1;
+					sconst_1;
+					sconst_2;
+					invokevirtual 92;		// update([BSS)V
+					getfield_a_this 27;		// reference smartstudent/PinCryptoManager.rsaSigner
+					aload_1;
+					sconst_5;
+					sload_2;
+					aload_1;
+					sconst_0;
+					invokevirtual 91;		// sign([BSS[BS)S
+					sreturn;
+		}
+
+		.method  handleRsaDecrypt(Ljavacard/framework/APDU;[B)V 147 {
+			.stack 6;
+			.locals 5;
 
 			.descriptor	Ljavacard/framework/APDU;	1.10;
 
 				L0:	aload_1;
-					invokevirtual 60;		// getBuffer()[B
+					invokevirtual 65;		// getBuffer()[B
 					astore_3;
-				L1:	aload_1;
-					invokevirtual 121;		// setIncomingAndReceive()S
+					aload_1;
+					invokevirtual 103;		// setIncomingAndReceive()S
 					sstore 4;
-				L2:	sload 4;
+					sload 4;
 					sspush 128;
-					if_scmpeq L4;
-				L3:	sspush 26368;
-					invokestatic 125;		// javacard/framework/ISOException.throwIt(S)V
-				L4:	getfield_a_this 25;		// reference smartstudent/PinCryptoManager.rsaCipher
-					getfield_a_this 22;		// reference smartstudent/PinCryptoManager.rsaPrivateKey
+					if_scmpeq L2;
+				L1:	sspush 26368;
+					invokestatic 107;		// javacard/framework/ISOException.throwIt(S)V
+				L2:	getfield_a_this 28;		// reference smartstudent/PinCryptoManager.rsaCipher
+					getfield_a_this 25;		// reference smartstudent/PinCryptoManager.rsaPrivateKey
 					sconst_1;
-					invokevirtual 80;		// init(Ljavacard/security/Key;B)V
-					getfield_a_this 25;		// reference smartstudent/PinCryptoManager.rsaCipher
+					invokevirtual 70;		// init(Ljavacard/security/Key;B)V
+					getfield_a_this 28;		// reference smartstudent/PinCryptoManager.rsaCipher
 					aload_3;
 					sconst_5;
 					sload 4;
 					aload_2;
 					sconst_0;
-					invokevirtual 81;		// doFinal([BSS[BS)S
+					invokevirtual 71;		// doFinal([BSS[BS)S
 					sstore 5;
-				L5:	aload_2;
+					aload_2;
 					sconst_0;
 					aload_3;
 					sconst_0;
 					sload 5;
-					invokestatic 51;		// javacard/framework/Util.arrayCopyNonAtomic([BS[BSS)S
+					invokestatic 46;		// javacard/framework/Util.arrayCopyNonAtomic([BS[BSS)S
 					pop;
 					aload_1;
 					sconst_0;
 					sload 5;
-					invokevirtual 89;		// setOutgoingAndSend(SS)V
-				L6:	goto L10;
-				L7:	pop;
+					invokevirtual 97;		// setOutgoingAndSend(SS)V
+				L3:	goto L9;
+				L4:	pop;
 					sspush 27012;
-					invokestatic 125;		// javacard/framework/ISOException.throwIt(S)V
-				L8:	aload_2;
-					sconst_0;
-					sspush 256;
-					sconst_0;
-					invokestatic 45;		// javacard/framework/Util.arrayFillNonAtomic([BSSB)S
-					pop;
-					goto L11;
-				L9:	astore 6;
+					invokestatic 107;		// javacard/framework/ISOException.throwIt(S)V
+				L5:	goto L9;
+				L6:	astore 7;
+					jsr L8;
+				L7:	aload 7;
+					athrow;
+				L8:	astore 6;
 					aload_2;
 					sconst_0;
 					sspush 256;
 					sconst_0;
-					invokestatic 45;		// javacard/framework/Util.arrayFillNonAtomic([BSSB)S
+					invokestatic 72;		// javacard/framework/Util.arrayFillNonAtomic([BSSB)S
 					pop;
-					aload 6;
-					athrow;
-				L10:	aload_2;
-					sconst_0;
-					sspush 256;
-					sconst_0;
-					invokestatic 45;		// javacard/framework/Util.arrayFillNonAtomic([BSSB)S
-					pop;
-				L11:	return;
+					ret 6;
+				L9:	jsr L8;
+				L10:	return;
 			.exceptionTable {
 				// start_block end_block handler_block catch_type_index
-				L4 L6 L7 85;
-				L4 L8 L9 0;
+				L2 L3 L4 93;
+				L2 L5 L6 0;
+				L9 L10 L6 0;
 			}
 		}
 
@@ -2081,34 +2363,34 @@
 			.locals 0;
 
 				L0:	aload_0;
-					invokespecial 86;		// javacard/framework/Applet.<init>()V
+					invokespecial 94;		// javacard/framework/Applet.<init>()V
 					aload_0;
-					new 87;		// smartstudent/PinCryptoManager
+					new 95;		// smartstudent/PinCryptoManager
 					dup;
-					invokespecial 88;		// smartstudent/PinCryptoManager.<init>()V
-					putfield_a 26;		// reference smartstudent/SmartCampusApplet.pinCryptoManager
+					invokespecial 96;		// smartstudent/PinCryptoManager.<init>()V
+					putfield_a 29;		// reference smartstudent/SmartCampusApplet.pinCryptoManager
 					aload_0;
-					new 90;		// smartstudent/StudentProfileStore
+					new 98;		// smartstudent/StudentProfileStore
 					dup;
-					invokespecial 91;		// smartstudent/StudentProfileStore.<init>()V
-					putfield_a 27;		// reference smartstudent/SmartCampusApplet.profileStore
+					invokespecial 99;		// smartstudent/StudentProfileStore.<init>()V
+					putfield_a 30;		// reference smartstudent/SmartCampusApplet.profileStore
 					aload_0;
-					new 93;		// smartstudent/CampusServiceManager
+					new 101;		// smartstudent/CampusServiceManager
 					dup;
-					invokespecial 94;		// smartstudent/CampusServiceManager.<init>()V
-					putfield_a 28;		// reference smartstudent/SmartCampusApplet.campusServiceManager
+					invokespecial 102;		// smartstudent/CampusServiceManager.<init>()V
+					putfield_a 31;		// reference smartstudent/SmartCampusApplet.campusServiceManager
 					aload_0;
-					new 96;		// smartstudent/ActivityLogStore
+					new 104;		// smartstudent/ActivityLogStore
 					dup;
-					invokespecial 97;		// smartstudent/ActivityLogStore.<init>()V
-					putfield_a 29;		// reference smartstudent/SmartCampusApplet.activityLogStore
+					invokespecial 105;		// smartstudent/ActivityLogStore.<init>()V
+					putfield_a 32;		// reference smartstudent/SmartCampusApplet.activityLogStore
 					aload_0;
 					sspush 256;
 					sconst_2;
-					invokestatic 37;		// javacard/framework/JCSystem.makeTransientByteArray(SB)[B
-					putfield_a 30;		// reference smartstudent/SmartCampusApplet.transientBuffer
+					invokestatic 133;		// javacard/framework/JCSystem.makeTransientByteArray(SB)[B
+					putfield_a 33;		// reference smartstudent/SmartCampusApplet.transientBuffer
 					aload_0;
-					invokevirtual 100;		// register()V
+					invokevirtual 108;		// register()V
 					return;
 		}
 
@@ -2116,8 +2398,8 @@
 			.stack 1;
 			.locals 0;
 
-				L0:	new 101;		// smartstudent/SmartCampusApplet
-					invokespecial 102;		// smartstudent/SmartCampusApplet.<init>()V
+				L0:	new 109;		// smartstudent/SmartCampusApplet
+					invokespecial 110;		// smartstudent/SmartCampusApplet.<init>()V
 					return;
 		}
 
@@ -2133,8 +2415,8 @@
 			.stack 1;
 			.locals 0;
 
-				L0:	getfield_a_this 26;		// reference smartstudent/SmartCampusApplet.pinCryptoManager
-					invokevirtual 103;		// resetPinSession()V
+				L0:	getfield_a_this 29;		// reference smartstudent/SmartCampusApplet.pinCryptoManager
+					invokevirtual 111;		// resetPinSession()V
 					return;
 		}
 
@@ -2145,137 +2427,137 @@
 			.descriptor	Ljavacard/framework/APDU;	1.10;
 
 				L0:	aload_1;
-					invokevirtual 60;		// getBuffer()[B
+					invokevirtual 65;		// getBuffer()[B
 					astore_2;
-				L1:	aload_0;
-					invokevirtual 104;		// selectingApplet()Z
-					ifeq L6;
-				L2:	aload_2;
+					aload_0;
+					invokevirtual 112;		// selectingApplet()Z
+					ifeq L5;
+				L1:	aload_2;
 					sconst_0;
-					getfield_a_this 26;		// reference smartstudent/SmartCampusApplet.pinCryptoManager
-					invokevirtual 105;		// getRemainingTriesForSelect()B
+					getfield_a_this 29;		// reference smartstudent/SmartCampusApplet.pinCryptoManager
+					invokevirtual 113;		// getRemainingTriesForSelect()B
 					bastore;
 					aload_2;
 					sconst_1;
-					getfield_a_this 27;		// reference smartstudent/SmartCampusApplet.profileStore
-					invokevirtual 106;		// isInitialized()Z
-					ifeq L4;
-				L3:	sconst_1;
-					goto L5;
-				L4:	sconst_0;
-				L5:	bastore;
+					getfield_a_this 30;		// reference smartstudent/SmartCampusApplet.profileStore
+					invokevirtual 114;		// isInitialized()Z
+					ifeq L3;
+				L2:	sconst_1;
+					goto L4;
+				L3:	sconst_0;
+				L4:	bastore;
 					aload_1;
 					sconst_0;
 					sconst_2;
-					invokevirtual 89;		// setOutgoingAndSend(SS)V
+					invokevirtual 97;		// setOutgoingAndSend(SS)V
 					return;
-				L6:	aload_2;
+				L5:	aload_2;
 					sconst_0;
 					baload;
 					bspush -128;
-					if_scmpeq L8;
-				L7:	sspush 28160;
-					invokestatic 125;		// javacard/framework/ISOException.throwIt(S)V
-				L8:	aload_2;
+					if_scmpeq L7;
+				L6:	sspush 28160;
+					invokestatic 107;		// javacard/framework/ISOException.throwIt(S)V
+				L7:	aload_2;
 					sconst_1;
 					baload;
 					sstore_3;
-				L9:	sload_3;
-					slookupswitch L24 14 16 L10 17 L11 18 L12 19 L13 20 L14 21 L15 32 L16 33 L17 34 L18 35 L19 48 L20 49 L21 50 L22 51 L23;
-				L10:	getfield_a_this 26;		// reference smartstudent/SmartCampusApplet.pinCryptoManager
+					sload_3;
+					stableswitch L23 16 51 L8 L9 L10 L12 L13 L14 L11 L23 L23 L23 L23 L23 L23 L23 L23 L23 L15 L16 L17 L18 L23 L23 L23 L23 L23 L23 L23 L23 L23 L23 L23 L23 L19 L20 L21 L22;
+				L8:	getfield_a_this 29;		// reference smartstudent/SmartCampusApplet.pinCryptoManager
 					aload_1;
-					invokevirtual 107;		// handleVerifyPin(Ljavacard/framework/APDU;)V
-					goto_w L25;
-				L11:	getfield_a_this 26;		// reference smartstudent/SmartCampusApplet.pinCryptoManager
-					invokevirtual 70;		// requirePinValidated()V
-					getfield_a_this 26;		// reference smartstudent/SmartCampusApplet.pinCryptoManager
+					invokevirtual 115;		// handleVerifyPin(Ljavacard/framework/APDU;)V
+					goto_w L24;
+				L9:	getfield_a_this 29;		// reference smartstudent/SmartCampusApplet.pinCryptoManager
+					invokevirtual 80;		// requirePinValidated()V
+					getfield_a_this 29;		// reference smartstudent/SmartCampusApplet.pinCryptoManager
 					aload_1;
-					getfield_a_this 27;		// reference smartstudent/SmartCampusApplet.profileStore
-					getfield_a_this 30;		// reference smartstudent/SmartCampusApplet.transientBuffer
-					invokevirtual 108;		// handleChangePin(Ljavacard/framework/APDU;Lsmartstudent/StudentProfileStore;[B)V
-					goto_w L25;
-				L12:	getfield_a_this 26;		// reference smartstudent/SmartCampusApplet.pinCryptoManager
+					invokevirtual 116;		// handleChangePin(Ljavacard/framework/APDU;)V
+					goto_w L24;
+				L10:	getfield_a_this 29;		// reference smartstudent/SmartCampusApplet.pinCryptoManager
 					aload_1;
-					getfield_a_this 27;		// reference smartstudent/SmartCampusApplet.profileStore
-					getfield_a_this 30;		// reference smartstudent/SmartCampusApplet.transientBuffer
-					invokevirtual 109;		// handleUnblockByPuk(Ljavacard/framework/APDU;Lsmartstudent/StudentProfileStore;[B)V
-					goto_w L25;
-				L13:	getfield_a_this 26;		// reference smartstudent/SmartCampusApplet.pinCryptoManager
+					invokevirtual 117;		// handleUnblockByPuk(Ljavacard/framework/APDU;)V
+					goto_w L24;
+				L11:	getfield_a_this 29;		// reference smartstudent/SmartCampusApplet.pinCryptoManager
 					aload_1;
-					invokevirtual 110;		// handleGetOrGenPublicKey(Ljavacard/framework/APDU;)V
-					goto_w L25;
-				L14:	getfield_a_this 26;		// reference smartstudent/SmartCampusApplet.pinCryptoManager
+					invokevirtual 118;		// handleSetPuk(Ljavacard/framework/APDU;)V
+					goto_w L24;
+				L12:	getfield_a_this 29;		// reference smartstudent/SmartCampusApplet.pinCryptoManager
 					aload_1;
-					invokevirtual 111;		// handleSignChallenge(Ljavacard/framework/APDU;)V
-					goto_w L25;
-				L15:	getfield_a_this 26;		// reference smartstudent/SmartCampusApplet.pinCryptoManager
-					invokevirtual 70;		// requirePinValidated()V
-					getfield_a_this 26;		// reference smartstudent/SmartCampusApplet.pinCryptoManager
+					invokevirtual 119;		// handleGetOrGenPublicKey(Ljavacard/framework/APDU;)V
+					goto_w L24;
+				L13:	getfield_a_this 29;		// reference smartstudent/SmartCampusApplet.pinCryptoManager
 					aload_1;
-					getfield_a_this 30;		// reference smartstudent/SmartCampusApplet.transientBuffer
-					invokevirtual 112;		// handleRsaDecrypt(Ljavacard/framework/APDU;[B)V
-					goto_w L25;
-				L16:	getfield_a_this 26;		// reference smartstudent/SmartCampusApplet.pinCryptoManager
-					invokevirtual 82;		// requirePinOrAdminSession()V
-					getfield_a_this 27;		// reference smartstudent/SmartCampusApplet.profileStore
+					invokevirtual 120;		// handleSignChallenge(Ljavacard/framework/APDU;)V
+					goto_w L24;
+				L14:	getfield_a_this 29;		// reference smartstudent/SmartCampusApplet.pinCryptoManager
+					invokevirtual 80;		// requirePinValidated()V
+					getfield_a_this 29;		// reference smartstudent/SmartCampusApplet.pinCryptoManager
 					aload_1;
-					getfield_a_this 26;		// reference smartstudent/SmartCampusApplet.pinCryptoManager
-					getfield_a_this 30;		// reference smartstudent/SmartCampusApplet.transientBuffer
-					invokevirtual 113;		// handleSetStudentInfo(Ljavacard/framework/APDU;Lsmartstudent/PinCryptoManager;[B)V
-					goto_w L25;
-				L17:	getfield_a_this 27;		// reference smartstudent/SmartCampusApplet.profileStore
+					getfield_a_this 33;		// reference smartstudent/SmartCampusApplet.transientBuffer
+					invokevirtual 121;		// handleRsaDecrypt(Ljavacard/framework/APDU;[B)V
+					goto_w L24;
+				L15:	getfield_a_this 29;		// reference smartstudent/SmartCampusApplet.pinCryptoManager
+					invokevirtual 88;		// requirePinOrAdminSession()V
+					getfield_a_this 30;		// reference smartstudent/SmartCampusApplet.profileStore
 					aload_1;
-					getfield_a_this 26;		// reference smartstudent/SmartCampusApplet.pinCryptoManager
-					getfield_a_this 30;		// reference smartstudent/SmartCampusApplet.transientBuffer
-					invokevirtual 114;		// handleGetStudentInfo(Ljavacard/framework/APDU;Lsmartstudent/PinCryptoManager;[B)V
-					goto L25;
-				L18:	getfield_a_this 26;		// reference smartstudent/SmartCampusApplet.pinCryptoManager
-					invokevirtual 82;		// requirePinOrAdminSession()V
-					getfield_a_this 27;		// reference smartstudent/SmartCampusApplet.profileStore
+					getfield_a_this 29;		// reference smartstudent/SmartCampusApplet.pinCryptoManager
+					getfield_a_this 33;		// reference smartstudent/SmartCampusApplet.transientBuffer
+					invokevirtual 122;		// handleSetStudentInfo(Ljavacard/framework/APDU;Lsmartstudent/PinCryptoManager;[B)V
+					goto_w L24;
+				L16:	getfield_a_this 30;		// reference smartstudent/SmartCampusApplet.profileStore
 					aload_1;
-					getfield_a_this 26;		// reference smartstudent/SmartCampusApplet.pinCryptoManager
-					getfield_a_this 30;		// reference smartstudent/SmartCampusApplet.transientBuffer
-					invokevirtual 115;		// handleUploadAvatarChunk(Ljavacard/framework/APDU;Lsmartstudent/PinCryptoManager;[B)V
-					goto L25;
-				L19:	getfield_a_this 26;		// reference smartstudent/SmartCampusApplet.pinCryptoManager
-					invokevirtual 70;		// requirePinValidated()V
-					getfield_a_this 27;		// reference smartstudent/SmartCampusApplet.profileStore
+					getfield_a_this 29;		// reference smartstudent/SmartCampusApplet.pinCryptoManager
+					getfield_a_this 33;		// reference smartstudent/SmartCampusApplet.transientBuffer
+					invokevirtual 123;		// handleGetStudentInfo(Ljavacard/framework/APDU;Lsmartstudent/PinCryptoManager;[B)V
+					goto L24;
+				L17:	getfield_a_this 29;		// reference smartstudent/SmartCampusApplet.pinCryptoManager
+					invokevirtual 88;		// requirePinOrAdminSession()V
+					getfield_a_this 30;		// reference smartstudent/SmartCampusApplet.profileStore
 					aload_1;
-					getfield_a_this 26;		// reference smartstudent/SmartCampusApplet.pinCryptoManager
-					getfield_a_this 30;		// reference smartstudent/SmartCampusApplet.transientBuffer
-					invokevirtual 116;		// handleDownloadAvatarChunk(Ljavacard/framework/APDU;Lsmartstudent/PinCryptoManager;[B)V
-					goto L25;
-				L20:	getfield_a_this 26;		// reference smartstudent/SmartCampusApplet.pinCryptoManager
-					invokevirtual 70;		// requirePinValidated()V
-					getfield_a_this 28;		// reference smartstudent/SmartCampusApplet.campusServiceManager
+					getfield_a_this 29;		// reference smartstudent/SmartCampusApplet.pinCryptoManager
+					getfield_a_this 33;		// reference smartstudent/SmartCampusApplet.transientBuffer
+					invokevirtual 124;		// handleUploadAvatarChunk(Ljavacard/framework/APDU;Lsmartstudent/PinCryptoManager;[B)V
+					goto L24;
+				L18:	getfield_a_this 29;		// reference smartstudent/SmartCampusApplet.pinCryptoManager
+					invokevirtual 80;		// requirePinValidated()V
+					getfield_a_this 30;		// reference smartstudent/SmartCampusApplet.profileStore
 					aload_1;
-					invokevirtual 117;		// handleGetAcademicAndLibraryStatus(Ljavacard/framework/APDU;)V
-					goto L25;
-				L21:	getfield_a_this 26;		// reference smartstudent/SmartCampusApplet.pinCryptoManager
-					invokevirtual 70;		// requirePinValidated()V
-					getfield_a_this 28;		// reference smartstudent/SmartCampusApplet.campusServiceManager
+					getfield_a_this 29;		// reference smartstudent/SmartCampusApplet.pinCryptoManager
+					getfield_a_this 33;		// reference smartstudent/SmartCampusApplet.transientBuffer
+					invokevirtual 125;		// handleDownloadAvatarChunk(Ljavacard/framework/APDU;Lsmartstudent/PinCryptoManager;[B)V
+					goto L24;
+				L19:	getfield_a_this 29;		// reference smartstudent/SmartCampusApplet.pinCryptoManager
+					invokevirtual 80;		// requirePinValidated()V
+					getfield_a_this 31;		// reference smartstudent/SmartCampusApplet.campusServiceManager
 					aload_1;
-					getfield_a_this 26;		// reference smartstudent/SmartCampusApplet.pinCryptoManager
-					getfield_a_this 29;		// reference smartstudent/SmartCampusApplet.activityLogStore
-					invokevirtual 118;		// handleBorrowOrAttendance(Ljavacard/framework/APDU;Lsmartstudent/PinCryptoManager;Lsmartstudent/ActivityLogStore;)V
-					goto L25;
-				L22:	getfield_a_this 26;		// reference smartstudent/SmartCampusApplet.pinCryptoManager
-					invokevirtual 70;		// requirePinValidated()V
-					getfield_a_this 28;		// reference smartstudent/SmartCampusApplet.campusServiceManager
+					invokevirtual 126;		// handleGetAcademicAndLibraryStatus(Ljavacard/framework/APDU;)V
+					goto L24;
+				L20:	getfield_a_this 29;		// reference smartstudent/SmartCampusApplet.pinCryptoManager
+					invokevirtual 80;		// requirePinValidated()V
+					getfield_a_this 31;		// reference smartstudent/SmartCampusApplet.campusServiceManager
 					aload_1;
-					getfield_a_this 26;		// reference smartstudent/SmartCampusApplet.pinCryptoManager
-					getfield_a_this 29;		// reference smartstudent/SmartCampusApplet.activityLogStore
-					invokevirtual 119;		// handleReturnBook(Ljavacard/framework/APDU;Lsmartstudent/PinCryptoManager;Lsmartstudent/ActivityLogStore;)V
-					goto L25;
-				L23:	getfield_a_this 26;		// reference smartstudent/SmartCampusApplet.pinCryptoManager
-					invokevirtual 70;		// requirePinValidated()V
-					getfield_a_this 29;		// reference smartstudent/SmartCampusApplet.activityLogStore
+					getfield_a_this 29;		// reference smartstudent/SmartCampusApplet.pinCryptoManager
+					getfield_a_this 32;		// reference smartstudent/SmartCampusApplet.activityLogStore
+					invokevirtual 127;		// handleBorrowOrAttendance(Ljavacard/framework/APDU;Lsmartstudent/PinCryptoManager;Lsmartstudent/ActivityLogStore;)V
+					goto L24;
+				L21:	getfield_a_this 29;		// reference smartstudent/SmartCampusApplet.pinCryptoManager
+					invokevirtual 80;		// requirePinValidated()V
+					getfield_a_this 31;		// reference smartstudent/SmartCampusApplet.campusServiceManager
 					aload_1;
-					invokevirtual 120;		// handleGetActivityLog(Ljavacard/framework/APDU;)V
-					goto L25;
-				L24:	sspush 27904;
-					invokestatic 125;		// javacard/framework/ISOException.throwIt(S)V
-				L25:	return;
+					getfield_a_this 29;		// reference smartstudent/SmartCampusApplet.pinCryptoManager
+					getfield_a_this 32;		// reference smartstudent/SmartCampusApplet.activityLogStore
+					invokevirtual 128;		// handleReturnBook(Ljavacard/framework/APDU;Lsmartstudent/PinCryptoManager;Lsmartstudent/ActivityLogStore;)V
+					goto L24;
+				L22:	getfield_a_this 29;		// reference smartstudent/SmartCampusApplet.pinCryptoManager
+					invokevirtual 80;		// requirePinValidated()V
+					getfield_a_this 32;		// reference smartstudent/SmartCampusApplet.activityLogStore
+					aload_1;
+					invokevirtual 129;		// handleGetActivityLog(Ljavacard/framework/APDU;)V
+					goto L24;
+				L23:	sspush 27904;
+					invokestatic 107;		// javacard/framework/ISOException.throwIt(S)V
+				L24:	return;
 		}
 
 	}
@@ -2285,9 +2567,11 @@
 		.fields {
 			private final byte[] encryptedStudentInfo 0;		// [B
 			private final byte[] avatarBuffer 1;		// [B
-			private short encryptedInfoLength 2;		// S
-			private short plainInfoLength 3;		// S
-			private short avatarLength 4;		// S
+			private final byte[] avatarNonce 2;		// [B
+			private final byte[] nonceScratch 3;		// [B
+			private short encryptedInfoLength 4;		// S
+			private short plainInfoLength 5;		// S
+			private short avatarLength 6;		// S
 		}
 
 		.publicMethodTable 1 {
@@ -2296,38 +2580,44 @@
 
 		.packageMethodTable 0 {
 			isInitialized()Z;
-			hasEncryptedInfo()Z;
 			handleSetStudentInfo(Ljavacard/framework/APDU;Lsmartstudent/PinCryptoManager;[B)V;
 			handleGetStudentInfo(Ljavacard/framework/APDU;Lsmartstudent/PinCryptoManager;[B)V;
-			decryptToTransient(Lsmartstudent/PinCryptoManager;[B)V;
-			reEncryptFromTransientInTransaction(Lsmartstudent/PinCryptoManager;[B)V;
 			handleUploadAvatarChunk(Ljavacard/framework/APDU;Lsmartstudent/PinCryptoManager;[B)V;
 			handleDownloadAvatarChunk(Ljavacard/framework/APDU;Lsmartstudent/PinCryptoManager;[B)V;
 		}
 
 		.method  <init>()V {
-			.stack 2;
+			.stack 3;
 			.locals 0;
 
 				L0:	aload_0;
-					invokespecial 55;		// java/lang/Object.<init>()V
+					invokespecial 47;		// java/lang/Object.<init>()V
 					aload_0;
 					sspush 256;
 					newarray 11;
-					putfield_a 31;		// reference smartstudent/StudentProfileStore.encryptedStudentInfo
+					putfield_a 34;		// reference smartstudent/StudentProfileStore.encryptedStudentInfo
 					aload_0;
 					sconst_0;
-					putfield_s 32;		// short smartstudent/StudentProfileStore.encryptedInfoLength
+					putfield_s 35;		// short smartstudent/StudentProfileStore.encryptedInfoLength
 					aload_0;
 					sconst_0;
-					putfield_s 33;		// short smartstudent/StudentProfileStore.plainInfoLength
+					putfield_s 36;		// short smartstudent/StudentProfileStore.plainInfoLength
 					aload_0;
 					sspush 8192;
 					newarray 11;
-					putfield_a 34;		// reference smartstudent/StudentProfileStore.avatarBuffer
+					putfield_a 37;		// reference smartstudent/StudentProfileStore.avatarBuffer
 					aload_0;
 					sconst_0;
-					putfield_s 35;		// short smartstudent/StudentProfileStore.avatarLength
+					putfield_s 38;		// short smartstudent/StudentProfileStore.avatarLength
+					aload_0;
+					bspush 8;
+					newarray 11;
+					putfield_a 39;		// reference smartstudent/StudentProfileStore.avatarNonce
+					aload_0;
+					bspush 8;
+					sconst_2;
+					invokestatic 133;		// javacard/framework/JCSystem.makeTransientByteArray(SB)[B
+					putfield_a 40;		// reference smartstudent/StudentProfileStore.nonceScratch
 					return;
 		}
 
@@ -2335,7 +2625,7 @@
 			.stack 1;
 			.locals 0;
 
-				L0:	getfield_s_this 33;		// short smartstudent/StudentProfileStore.plainInfoLength
+				L0:	getfield_s_this 36;		// short smartstudent/StudentProfileStore.plainInfoLength
 					ifle L2;
 				L1:	sconst_1;
 					sreturn;
@@ -2343,42 +2633,30 @@
 					sreturn;
 		}
 
-		.method  hasEncryptedInfo()Z 129 {
-			.stack 1;
-			.locals 0;
-
-				L0:	getfield_s_this 32;		// short smartstudent/StudentProfileStore.encryptedInfoLength
-					ifle L2;
-				L1:	sconst_1;
-					sreturn;
-				L2:	sconst_0;
-					sreturn;
-		}
-
-		.method  handleSetStudentInfo(Ljavacard/framework/APDU;Lsmartstudent/PinCryptoManager;[B)V 130 {
-			.stack 6;
-			.locals 6;
+		.method  handleSetStudentInfo(Ljavacard/framework/APDU;Lsmartstudent/PinCryptoManager;[B)V 129 {
+			.stack 5;
+			.locals 10;
 
 			.descriptor	Ljavacard/framework/APDU;	1.10;
 
 				L0:	aload_1;
-					invokevirtual 60;		// getBuffer()[B
+					invokevirtual 65;		// getBuffer()[B
 					astore 4;
 				L1:	aload_1;
-					invokevirtual 121;		// setIncomingAndReceive()S
+					invokevirtual 103;		// setIncomingAndReceive()S
 					sstore 5;
+					sload 5;
+					ifle L4;
 				L2:	sload 5;
-					ifle L5;
+					sspush 239;
+					if_scmpgt L4;
 				L3:	sload 5;
-					sspush 240;
-					if_scmpgt L5;
-				L4:	sload 5;
 					aload_1;
-					invokevirtual 71;		// getIncomingLength()S
-					if_scmpeq L6;
-				L5:	sspush 26368;
-					invokestatic 125;		// javacard/framework/ISOException.throwIt(S)V
-				L6:	sload 5;
+					invokevirtual 82;		// getIncomingLength()S
+					if_scmpeq L5;
+				L4:	sspush 26368;
+					invokestatic 107;		// javacard/framework/ISOException.throwIt(S)V
+				L5:	sload 5;
 					bspush 16;
 					sadd;
 					bspush 16;
@@ -2386,238 +2664,221 @@
 					bspush 16;
 					smul;
 					sstore 6;
-				L7:	sload 6;
+					sload 6;
 					sload 5;
 					ssub;
 					s2b;
 					sstore 7;
-				L8:	aload 4;
+					bspush 16;
+					sstore 8;
+					aload 4;
 					sconst_5;
 					aload_3;
-					sconst_0;
+					sload 8;
 					sload 5;
-					invokestatic 51;		// javacard/framework/Util.arrayCopyNonAtomic([BS[BSS)S
+					invokestatic 46;		// javacard/framework/Util.arrayCopyNonAtomic([BS[BSS)S
 					pop;
 					aload_3;
+					sload 8;
 					sload 5;
+					sadd;
 					sload 7;
 					sload 7;
-					invokestatic 45;		// javacard/framework/Util.arrayFillNonAtomic([BSSB)S
+					invokestatic 72;		// javacard/framework/Util.arrayFillNonAtomic([BSSB)S
 					pop;
 					aload_2;
 					aload_3;
 					sconst_0;
 					sload 6;
-					aload_3;
-					sconst_0;
-					invokevirtual 48;		// encryptAesCbc([BSS[BS)V
-					invokestatic 38;		// javacard/framework/JCSystem.beginTransaction()V
-				L9:	aload_3;
-					sconst_0;
-					getfield_a_this 31;		// reference smartstudent/StudentProfileStore.encryptedStudentInfo
-					sconst_0;
+					invokevirtual 137;		// encryptWithFreshIv([BSS)V
+					sload 8;
 					sload 6;
-					invokestatic 58;		// javacard/framework/Util.arrayCopy([BS[BSS)S
+					sadd;
+					sstore 9;
+					invokestatic 134;		// javacard/framework/JCSystem.beginTransaction()V
+				L6:	aload_3;
+					sconst_0;
+					getfield_a_this 34;		// reference smartstudent/StudentProfileStore.encryptedStudentInfo
+					sconst_0;
+					sload 9;
+					invokestatic 56;		// javacard/framework/Util.arrayCopy([BS[BSS)S
 					pop;
 					aload_0;
-					sload 6;
-					putfield_s 32;		// short smartstudent/StudentProfileStore.encryptedInfoLength
+					sload 9;
+					putfield_s 35;		// short smartstudent/StudentProfileStore.encryptedInfoLength
 					aload_0;
 					sload 5;
-					putfield_s 33;		// short smartstudent/StudentProfileStore.plainInfoLength
-					invokestatic 46;		// javacard/framework/JCSystem.commitTransaction()V
-					goto L13;
-				L10:	astore 8;
-					invokestatic 78;		// javacard/framework/JCSystem.getTransactionDepth()B
-					ifeq L12;
-				L11:	invokestatic 41;		// javacard/framework/JCSystem.abortTransaction()V
-				L12:	aload 8;
+					putfield_s 36;		// short smartstudent/StudentProfileStore.plainInfoLength
+					invokestatic 43;		// javacard/framework/JCSystem.commitTransaction()V
+					goto L12;
+				L7:	astore 11;
+					jsr L9;
+				L8:	aload 11;
 					athrow;
-				L13:	invokestatic 78;		// javacard/framework/JCSystem.getTransactionDepth()B
-					ifeq L17;
-				L14:	invokestatic 41;		// javacard/framework/JCSystem.abortTransaction()V
-				L15:	goto L17;
-				L16:	astore 9;
+				L9:	astore 10;
+					invokestatic 83;		// javacard/framework/JCSystem.getTransactionDepth()B
+					ifeq L11;
+				L10:	invokestatic 135;		// javacard/framework/JCSystem.abortTransaction()V
+				L11:	ret 10;
+				L12:	jsr L9;
+				L13:	goto L17;
+				L14:	astore 13;
+					jsr L16;
+				L15:	aload 13;
+					athrow;
+				L16:	astore 12;
 					aload_3;
 					sconst_0;
 					sspush 256;
 					sconst_0;
-					invokestatic 45;		// javacard/framework/Util.arrayFillNonAtomic([BSSB)S
+					invokestatic 72;		// javacard/framework/Util.arrayFillNonAtomic([BSSB)S
 					pop;
 					aload_2;
 					aload 4;
-					invokevirtual 69;		// clearApduData([B)V
-					aload 9;
-					athrow;
-				L17:	aload_3;
-					sconst_0;
-					sspush 256;
-					sconst_0;
-					invokestatic 45;		// javacard/framework/Util.arrayFillNonAtomic([BSSB)S
-					pop;
-					aload_2;
-					aload 4;
-					invokevirtual 69;		// clearApduData([B)V
-					return;
+					invokevirtual 79;		// clearApduData([B)V
+					ret 12;
+				L17:	jsr L16;
+				L18:	return;
 			.exceptionTable {
 				// start_block end_block handler_block catch_type_index
-				L9 L10 L10 0;
-				L1 L16 L16 0;
+				L6 L7 L7 0;
+				L12 L13 L7 0;
+				L1 L14 L14 0;
+				L17 L18 L14 0;
 			}
 		}
 
-		.method  handleGetStudentInfo(Ljavacard/framework/APDU;Lsmartstudent/PinCryptoManager;[B)V 131 {
-			.stack 5;
-			.locals 3;
+		.method  handleGetStudentInfo(Ljavacard/framework/APDU;Lsmartstudent/PinCryptoManager;[B)V 130 {
+			.stack 6;
+			.locals 4;
 
 			.descriptor	Ljavacard/framework/APDU;	1.10;
 
 				L0:	aload_1;
-					invokevirtual 60;		// getBuffer()[B
+					invokevirtual 65;		// getBuffer()[B
 					astore 4;
-				L1:	aload 4;
+					aload 4;
 					sconst_2;
 					baload;
 					sstore 5;
-				L2:	getfield_s_this 32;		// short smartstudent/StudentProfileStore.encryptedInfoLength
-					ifne L4;
-				L3:	sspush 27267;
-					invokestatic 125;		// javacard/framework/ISOException.throwIt(S)V
-				L4:	sload 5;
+					getfield_s_this 35;		// short smartstudent/StudentProfileStore.encryptedInfoLength
+					ifne L2;
+				L1:	sspush 27267;
+					invokestatic 107;		// javacard/framework/ISOException.throwIt(S)V
+				L2:	sload 5;
 					sconst_1;
-					if_scmpne L6;
-				L5:	getfield_a_this 31;		// reference smartstudent/StudentProfileStore.encryptedStudentInfo
+					if_scmpne L4;
+				L3:	aload_2;
+					invokevirtual 88;		// requirePinOrAdminSession()V
+					getfield_a_this 34;		// reference smartstudent/StudentProfileStore.encryptedStudentInfo
 					sconst_0;
 					aload 4;
 					sconst_0;
-					getfield_s_this 32;		// short smartstudent/StudentProfileStore.encryptedInfoLength
-					invokestatic 51;		// javacard/framework/Util.arrayCopyNonAtomic([BS[BSS)S
+					getfield_s_this 35;		// short smartstudent/StudentProfileStore.encryptedInfoLength
+					invokestatic 46;		// javacard/framework/Util.arrayCopyNonAtomic([BS[BSS)S
 					pop;
 					aload_1;
 					sconst_0;
-					getfield_s_this 32;		// short smartstudent/StudentProfileStore.encryptedInfoLength
-					invokevirtual 89;		// setOutgoingAndSend(SS)V
+					getfield_s_this 35;		// short smartstudent/StudentProfileStore.encryptedInfoLength
+					invokevirtual 97;		// setOutgoingAndSend(SS)V
 					return;
-				L6:	aload_2;
-					invokevirtual 70;		// requirePinValidated()V
-				L7:	aload_0;
-					aload_2;
+				L4:	aload_2;
+					invokevirtual 80;		// requirePinValidated()V
+				L5:	aload_2;
+					getfield_a_this 34;		// reference smartstudent/StudentProfileStore.encryptedStudentInfo
+					sconst_0;
+					getfield_s_this 35;		// short smartstudent/StudentProfileStore.encryptedInfoLength
 					aload_3;
-					invokevirtual 74;		// decryptToTransient(Lsmartstudent/PinCryptoManager;[B)V
+					sconst_0;
+					invokevirtual 138;		// decryptWithIv([BSS[BS)V
 					aload_1;
-					invokevirtual 126;		// setOutgoing()S
+					invokevirtual 139;		// setOutgoing()S
 					pop;
 					aload_1;
-					getfield_s_this 33;		// short smartstudent/StudentProfileStore.plainInfoLength
-					invokevirtual 127;		// setOutgoingLength(S)V
+					getfield_s_this 36;		// short smartstudent/StudentProfileStore.plainInfoLength
+					invokevirtual 140;		// setOutgoingLength(S)V
 					aload_1;
 					aload_3;
 					sconst_0;
-					getfield_s_this 33;		// short smartstudent/StudentProfileStore.plainInfoLength
-					invokevirtual 128;		// sendBytesLong([BSS)V
+					getfield_s_this 36;		// short smartstudent/StudentProfileStore.plainInfoLength
+					invokevirtual 141;		// sendBytesLong([BSS)V
 					goto L9;
+				L6:	astore 7;
+					jsr L8;
+				L7:	aload 7;
+					athrow;
 				L8:	astore 6;
 					aload_3;
 					sconst_0;
 					sspush 256;
 					sconst_0;
-					invokestatic 45;		// javacard/framework/Util.arrayFillNonAtomic([BSSB)S
+					invokestatic 72;		// javacard/framework/Util.arrayFillNonAtomic([BSSB)S
 					pop;
 					aload_2;
 					aload 4;
-					invokevirtual 69;		// clearApduData([B)V
-					aload 6;
-					athrow;
-				L9:	aload_3;
-					sconst_0;
-					sspush 256;
-					sconst_0;
-					invokestatic 45;		// javacard/framework/Util.arrayFillNonAtomic([BSSB)S
-					pop;
-					aload_2;
-					aload 4;
-					invokevirtual 69;		// clearApduData([B)V
-					return;
+					invokevirtual 79;		// clearApduData([B)V
+					ret 6;
+				L9:	jsr L8;
+				L10:	return;
 			.exceptionTable {
 				// start_block end_block handler_block catch_type_index
-				L7 L8 L8 0;
+				L5 L6 L6 0;
+				L9 L10 L6 0;
 			}
 		}
 
-		.method  decryptToTransient(Lsmartstudent/PinCryptoManager;[B)V 132 {
-			.stack 6;
-			.locals 0;
-
-				L0:	getfield_s_this 32;		// short smartstudent/StudentProfileStore.encryptedInfoLength
-					ifle L2;
-				L1:	aload_1;
-					getfield_a_this 31;		// reference smartstudent/StudentProfileStore.encryptedStudentInfo
-					sconst_0;
-					getfield_s_this 32;		// short smartstudent/StudentProfileStore.encryptedInfoLength
-					aload_2;
-					sconst_0;
-					invokevirtual 75;		// decryptAesCbc([BSS[BS)V
-				L2:	return;
-		}
-
-		.method  reEncryptFromTransientInTransaction(Lsmartstudent/PinCryptoManager;[B)V 133 {
-			.stack 6;
-			.locals 0;
-
-				L0:	getfield_s_this 32;		// short smartstudent/StudentProfileStore.encryptedInfoLength
-					ifle L2;
-				L1:	aload_1;
-					aload_2;
-					sconst_0;
-					getfield_s_this 32;		// short smartstudent/StudentProfileStore.encryptedInfoLength
-					aload_2;
-					sconst_0;
-					invokevirtual 48;		// encryptAesCbc([BSS[BS)V
-					aload_2;
-					sconst_0;
-					getfield_a_this 31;		// reference smartstudent/StudentProfileStore.encryptedStudentInfo
-					sconst_0;
-					getfield_s_this 32;		// short smartstudent/StudentProfileStore.encryptedInfoLength
-					invokestatic 58;		// javacard/framework/Util.arrayCopy([BS[BSS)S
-					pop;
-				L2:	return;
-		}
-
-		.method  handleUploadAvatarChunk(Ljavacard/framework/APDU;Lsmartstudent/PinCryptoManager;[B)V 134 {
-			.stack 9;
-			.locals 5;
+		.method  handleUploadAvatarChunk(Ljavacard/framework/APDU;Lsmartstudent/PinCryptoManager;[B)V 131 {
+			.stack 11;
+			.locals 11;
 
 			.descriptor	Ljavacard/framework/APDU;	1.10;
 
 				L0:	aload_1;
-					invokevirtual 60;		// getBuffer()[B
+					invokevirtual 65;		// getBuffer()[B
 					astore 4;
 				L1:	aload_1;
-					invokevirtual 121;		// setIncomingAndReceive()S
+					invokevirtual 103;		// setIncomingAndReceive()S
 					sstore 5;
-				L2:	aload 4;
+					aload 4;
 					sconst_2;
-					invokestatic 36;		// javacard/framework/Util.getShort([BS)S
+					invokestatic 132;		// javacard/framework/Util.getShort([BS)S
 					sstore 6;
-				L3:	sload 5;
-					iflt L5;
-				L4:	sload 5;
+					sload 5;
+					iflt L3;
+				L2:	sload 5;
 					sspush 240;
-					if_scmple L6;
-				L5:	sspush 26368;
-					invokestatic 125;		// javacard/framework/ISOException.throwIt(S)V
-				L6:	sload 6;
-					iflt L8;
-				L7:	sload 6;
+					if_scmple L4;
+				L3:	sspush 26368;
+					invokestatic 107;		// javacard/framework/ISOException.throwIt(S)V
+				L4:	sload 6;
+					iflt L6;
+				L5:	sload 6;
 					sload 5;
 					sadd;
 					sspush 8192;
-					if_scmple L9;
-				L8:	sspush 27268;
-					invokestatic 125;		// javacard/framework/ISOException.throwIt(S)V
-				L9:	sload 5;
-					ifle L11;
-				L10:	aload_2;
+					if_scmple L7;
+				L6:	sspush 27268;
+					invokestatic 107;		// javacard/framework/ISOException.throwIt(S)V
+				L7:	sload 6;
+					ifne L9;
+				L8:	sconst_1;
+					goto L10;
+				L9:	sconst_0;
+				L10:	sstore 7;
+					getfield_a_this 39;		// reference smartstudent/StudentProfileStore.avatarNonce
+					astore 8;
+					sload 7;
+					ifeq L12;
+				L11:	aload_2;
+					getfield_a_this 40;		// reference smartstudent/StudentProfileStore.nonceScratch
+					sconst_0;
+					bspush 8;
+					invokevirtual 142;		// generateRandom([BSS)V
+					getfield_a_this 40;		// reference smartstudent/StudentProfileStore.nonceScratch
+					astore 8;
+				L12:	sload 5;
+					ifle L14;
+				L13:	aload_2;
 					aload 4;
 					sconst_5;
 					aload_3;
@@ -2626,93 +2887,127 @@
 					sload 5;
 					aload_3;
 					sspush 240;
-					invokevirtual 129;		// xorAvatarWithAesCtr([BS[BSSS[BS)V
-					aload_3;
+					aload 8;
 					sconst_0;
-					getfield_a_this 34;		// reference smartstudent/StudentProfileStore.avatarBuffer
-					sload 6;
-					sload 5;
-					invokestatic 51;		// javacard/framework/Util.arrayCopyNonAtomic([BS[BSS)S
-					pop;
-				L11:	sload 6;
+					invokevirtual 143;		// xorAvatarWithAesCtr([BS[BSSS[BS[BS)V
+				L14:	sload 6;
 					sload 5;
 					sadd;
-					sstore 7;
-				L12:	sload 7;
-					getfield_s_this 35;		// short smartstudent/StudentProfileStore.avatarLength
-					if_scmpgt L14;
-				L13:	sload 6;
-					ifne L17;
-				L14:	aload_0;
-					sload 7;
-					putfield_s 35;		// short smartstudent/StudentProfileStore.avatarLength
-				L15:	goto L17;
-				L16:	astore 8;
+					sstore 9;
+					sload 9;
+					getfield_s_this 38;		// short smartstudent/StudentProfileStore.avatarLength
+					if_scmpgt L16;
+				L15:	sload 7;
+					ifeq L17;
+				L16:	sload 9;
+					goto L18;
+				L17:	getfield_s_this 38;		// short smartstudent/StudentProfileStore.avatarLength
+				L18:	sstore 10;
+					invokestatic 134;		// javacard/framework/JCSystem.beginTransaction()V
+				L19:	sload 7;
+					ifeq L21;
+				L20:	getfield_a_this 40;		// reference smartstudent/StudentProfileStore.nonceScratch
+					sconst_0;
+					getfield_a_this 39;		// reference smartstudent/StudentProfileStore.avatarNonce
+					sconst_0;
+					bspush 8;
+					invokestatic 56;		// javacard/framework/Util.arrayCopy([BS[BSS)S
+					pop;
+				L21:	sload 5;
+					ifle L23;
+				L22:	aload_3;
+					sconst_0;
+					getfield_a_this 37;		// reference smartstudent/StudentProfileStore.avatarBuffer
+					sload 6;
+					sload 5;
+					invokestatic 56;		// javacard/framework/Util.arrayCopy([BS[BSS)S
+					pop;
+				L23:	aload_0;
+					sload 10;
+					putfield_s 38;		// short smartstudent/StudentProfileStore.avatarLength
+					invokestatic 43;		// javacard/framework/JCSystem.commitTransaction()V
+					goto L29;
+				L24:	astore 12;
+					jsr L26;
+				L25:	aload 12;
+					athrow;
+				L26:	astore 11;
+					invokestatic 83;		// javacard/framework/JCSystem.getTransactionDepth()B
+					ifeq L28;
+				L27:	invokestatic 135;		// javacard/framework/JCSystem.abortTransaction()V
+				L28:	ret 11;
+				L29:	jsr L26;
+				L30:	goto L34;
+				L31:	astore 14;
+					jsr L33;
+				L32:	aload 14;
+					athrow;
+				L33:	astore 13;
 					aload_3;
 					sconst_0;
 					sspush 256;
 					sconst_0;
-					invokestatic 45;		// javacard/framework/Util.arrayFillNonAtomic([BSSB)S
+					invokestatic 72;		// javacard/framework/Util.arrayFillNonAtomic([BSSB)S
+					pop;
+					getfield_a_this 40;		// reference smartstudent/StudentProfileStore.nonceScratch
+					sconst_0;
+					bspush 8;
+					sconst_0;
+					invokestatic 72;		// javacard/framework/Util.arrayFillNonAtomic([BSSB)S
 					pop;
 					aload_2;
 					aload 4;
-					invokevirtual 69;		// clearApduData([B)V
-					aload 8;
-					athrow;
-				L17:	aload_3;
-					sconst_0;
-					sspush 256;
-					sconst_0;
-					invokestatic 45;		// javacard/framework/Util.arrayFillNonAtomic([BSSB)S
-					pop;
-					aload_2;
-					aload 4;
-					invokevirtual 69;		// clearApduData([B)V
-					return;
+					invokevirtual 79;		// clearApduData([B)V
+					ret 13;
+				L34:	jsr L33;
+				L35:	return;
 			.exceptionTable {
 				// start_block end_block handler_block catch_type_index
-				L1 L16 L16 0;
+				L19 L24 L24 0;
+				L29 L30 L24 0;
+				L1 L31 L31 0;
+				L34 L35 L31 0;
 			}
 		}
 
-		.method  handleDownloadAvatarChunk(Ljavacard/framework/APDU;Lsmartstudent/PinCryptoManager;[B)V 135 {
-			.stack 9;
-			.locals 5;
+		.method  handleDownloadAvatarChunk(Ljavacard/framework/APDU;Lsmartstudent/PinCryptoManager;[B)V 132 {
+			.stack 11;
+			.locals 6;
 
 			.descriptor	Ljavacard/framework/APDU;	1.10;
 
 				L0:	aload_2;
-					invokevirtual 70;		// requirePinValidated()V
+					invokevirtual 80;		// requirePinValidated()V
 					aload_1;
-					invokevirtual 60;		// getBuffer()[B
+					invokevirtual 65;		// getBuffer()[B
 					astore 4;
-				L1:	aload 4;
+					aload 4;
 					sconst_2;
-					invokestatic 36;		// javacard/framework/Util.getShort([BS)S
+					invokestatic 132;		// javacard/framework/Util.getShort([BS)S
 					sstore 5;
-				L2:	sload 5;
-					iflt L4;
-				L3:	sload 5;
-					getfield_s_this 35;		// short smartstudent/StudentProfileStore.avatarLength
-					if_scmplt L5;
-				L4:	aload_1;
+					sload 5;
+					iflt L2;
+				L1:	sload 5;
+					getfield_s_this 38;		// short smartstudent/StudentProfileStore.avatarLength
+					if_scmplt L3;
+				L2:	aload_1;
 					sconst_0;
 					sconst_0;
-					invokevirtual 89;		// setOutgoingAndSend(SS)V
+					invokevirtual 97;		// setOutgoingAndSend(SS)V
 					return;
-				L5:	getfield_s_this 35;		// short smartstudent/StudentProfileStore.avatarLength
+				L3:	getfield_s_this 38;		// short smartstudent/StudentProfileStore.avatarLength
 					sload 5;
 					ssub;
 					sstore 6;
-				L6:	sload 6;
+					sload 6;
 					sspush 240;
-					if_scmpge L8;
-				L7:	sload 6;
-					goto L9;
-				L8:	sspush 240;
-				L9:	sstore 7;
-				L10:	aload_2;
-					getfield_a_this 34;		// reference smartstudent/StudentProfileStore.avatarBuffer
+					if_scmpge L5;
+				L4:	sload 6;
+					goto L6;
+				L5:	sspush 240;
+				L6:	sstore 7;
+				L7:	aload_2;
+					getfield_a_this 37;		// reference smartstudent/StudentProfileStore.avatarBuffer
 					sload 5;
 					aload_3;
 					sconst_0;
@@ -2720,38 +3015,39 @@
 					sload 7;
 					aload_3;
 					sspush 240;
-					invokevirtual 129;		// xorAvatarWithAesCtr([BS[BSSS[BS)V
+					getfield_a_this 39;		// reference smartstudent/StudentProfileStore.avatarNonce
+					sconst_0;
+					invokevirtual 143;		// xorAvatarWithAesCtr([BS[BSSS[BS[BS)V
 					aload_1;
-					invokevirtual 126;		// setOutgoing()S
+					invokevirtual 139;		// setOutgoing()S
 					pop;
 					aload_1;
 					sload 7;
-					invokevirtual 127;		// setOutgoingLength(S)V
+					invokevirtual 140;		// setOutgoingLength(S)V
 					aload_1;
 					aload_3;
 					sconst_0;
 					sload 7;
-					invokevirtual 128;		// sendBytesLong([BSS)V
-					goto L12;
-				L11:	astore 8;
-					aload_3;
-					sconst_0;
-					sspush 256;
-					sconst_0;
-					invokestatic 45;		// javacard/framework/Util.arrayFillNonAtomic([BSSB)S
-					pop;
-					aload 8;
+					invokevirtual 141;		// sendBytesLong([BSS)V
+					goto L11;
+				L8:	astore 9;
+					jsr L10;
+				L9:	aload 9;
 					athrow;
-				L12:	aload_3;
+				L10:	astore 8;
+					aload_3;
 					sconst_0;
 					sspush 256;
 					sconst_0;
-					invokestatic 45;		// javacard/framework/Util.arrayFillNonAtomic([BSSB)S
+					invokestatic 72;		// javacard/framework/Util.arrayFillNonAtomic([BSSB)S
 					pop;
-					return;
+					ret 8;
+				L11:	jsr L10;
+				L12:	return;
 			.exceptionTable {
 				// start_block end_block handler_block catch_type_index
-				L10 L11 L11 0;
+				L7 L8 L8 0;
+				L11 L12 L8 0;
 			}
 		}
 

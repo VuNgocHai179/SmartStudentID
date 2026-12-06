@@ -1,5 +1,5 @@
 // converted by version 1.3
-// on Sat Dec 05 10:38:33 ICT 2026
+// on Sun Dec 06 11:58:56 ICT 2026
 
 .package bankwallet {
 	.aid 0xA0:0x0:0x0:0x0:0x62:0x3:0x1:0xC:0x7;
@@ -33,166 +33,210 @@
 		// 7
 		instanceFieldRef byte[] WalletPinCrypto/defaultPin;
 		// 8
-		instanceFieldRef byte[] WalletPinCrypto/adminPuk;
-		// 9
 		instanceFieldRef boolean WalletPinCrypto/adminLocked;
+		// 9
+		instanceFieldRef 0.9 WalletPinCrypto/puk;
 		// 10
-		instanceFieldRef byte WalletPinCrypto/pukTriesRemaining;
+		instanceFieldRef boolean WalletPinCrypto/pukPersonalized;
 		// 11
 		instanceFieldRef 0.9 WalletPinCrypto/pin;
 		// 12
 		instanceFieldRef boolean[] WalletPinCrypto/transactionAuthorized;
 		// 13
-		instanceFieldRef 2.16 WalletPinCrypto/rsaKeyPair;
+		instanceFieldRef byte[] WalletPinCrypto/creditChallenge;
 		// 14
-		instanceFieldRef 2.8 WalletPinCrypto/rsaPrivateKey;
+		instanceFieldRef 2.14 WalletPinCrypto/rng;
 		// 15
-		instanceFieldRef 2.9 WalletPinCrypto/rsaPublicKey;
+		instanceFieldRef 2.9 WalletPinCrypto/issuerKey;
 		// 16
-		instanceFieldRef 2.15 WalletPinCrypto/rsaSigner;
+		instanceFieldRef boolean WalletPinCrypto/issuerModulusSet;
 		// 17
-		virtualMethodRef 0.10.8(SS)V;		// setOutgoingAndSend(SS)V
+		instanceFieldRef boolean WalletPinCrypto/issuerExponentSet;
 		// 18
-		staticMethodRef 0.7.1(S)V;		// javacard/framework/ISOException.throwIt(S)V
+		instanceFieldRef 2.15 WalletPinCrypto/issuerVerifier;
 		// 19
-		virtualMethodRef WalletPinCrypto/handleVerifyPin(Ljavacard/framework/APDU;)V;
-			.descriptor	Ljavacard/framework/APDU;	0.10;
-
+		instanceFieldRef 2.16 WalletPinCrypto/rsaKeyPair;
 		// 20
-		virtualMethodRef WalletPinCrypto/requirePinValidated()V;
+		instanceFieldRef 2.8 WalletPinCrypto/rsaPrivateKey;
 		// 21
-		virtualMethodRef WalletPinCrypto/handleChangePin(Ljavacard/framework/APDU;)V;
-			.descriptor	Ljavacard/framework/APDU;	0.10;
-
+		instanceFieldRef 2.9 WalletPinCrypto/rsaPublicKey;
 		// 22
-		virtualMethodRef WalletPinCrypto/handleUnblockByPuk(Ljavacard/framework/APDU;)V;
-			.descriptor	Ljavacard/framework/APDU;	0.10;
-
+		instanceFieldRef 2.15 WalletPinCrypto/rsaSigner;
 		// 23
 		virtualMethodRef WalletPinCrypto/handleGetOrGenPublicKey(Ljavacard/framework/APDU;)V;
 			.descriptor	Ljavacard/framework/APDU;	0.10;
 
 		// 24
-		virtualMethodRef WalletLedgerStore/handleGetTxLog(Ljavacard/framework/APDU;)V;
+		virtualMethodRef WalletPinCrypto/handlePersonalize(Ljavacard/framework/APDU;)V;
 			.descriptor	Ljavacard/framework/APDU;	0.10;
 
 		// 25
-		virtualMethodRef WalletPinCrypto/requireTransactionAuthorized()V;
+		virtualMethodRef WalletPinCrypto/handleGetCreditChallenge(Ljavacard/framework/APDU;)V;
+			.descriptor	Ljavacard/framework/APDU;	0.10;
+
 		// 26
-		virtualMethodRef WalletLedgerStore/handleCredit(Ljavacard/framework/APDU;Lbankwallet/WalletPinCrypto;[B)V;
+		virtualMethodRef WalletLedgerStore/handleGetTxLog(Ljavacard/framework/APDU;)V;
 			.descriptor	Ljavacard/framework/APDU;	0.10;
 
 		// 27
-		virtualMethodRef WalletLedgerStore/handleDebit(Ljavacard/framework/APDU;Lbankwallet/WalletPinCrypto;[B)V;
-			.descriptor	Ljavacard/framework/APDU;	0.10;
-
+		virtualMethodRef WalletPinCrypto/requireTransactionAuthorized()V;
 		// 28
-		virtualMethodRef WalletLedgerStore/handleGetBalance(Ljavacard/framework/APDU;)V;
+		virtualMethodRef WalletLedgerStore/handleCredit(Ljavacard/framework/APDU;Lbankwallet/WalletPinCrypto;[B)V;
 			.descriptor	Ljavacard/framework/APDU;	0.10;
 
 		// 29
-		staticMethodRef 1.0.0()V;		// java/lang/Object.<init>()V
+		virtualMethodRef WalletLedgerStore/handleDebit(Ljavacard/framework/APDU;Lbankwallet/WalletPinCrypto;[B)V;
+			.descriptor	Ljavacard/framework/APDU;	0.10;
+
 		// 30
-		staticMethodRef 0.3.0()V;		// javacard/framework/Applet.<init>()V
+		virtualMethodRef WalletLedgerStore/handleGetBalance(Ljavacard/framework/APDU;)V;
+			.descriptor	Ljavacard/framework/APDU;	0.10;
+
 		// 31
-		classRef WalletLedgerStore;
+		staticMethodRef 1.0.0()V;		// java/lang/Object.<init>()V
 		// 32
-		staticMethodRef WalletLedgerStore/<init>()V;
+		staticMethodRef 0.3.0()V;		// javacard/framework/Applet.<init>()V
 		// 33
-		classRef WalletPinCrypto;
+		classRef WalletLedgerStore;
 		// 34
-		staticMethodRef 0.16.2([BS[BSS)S;		// javacard/framework/Util.arrayCopyNonAtomic([BS[BSS)S
+		staticMethodRef WalletLedgerStore/<init>()V;
 		// 35
-		virtualMethodRef 0.10.6()S;		// setIncomingAndReceive()S
+		classRef WalletPinCrypto;
 		// 36
-		staticMethodRef WalletLedgerStore/isNonPositiveAmount([BS)Z;
+		staticMethodRef 0.16.2([BS[BSS)S;		// javacard/framework/Util.arrayCopyNonAtomic([BS[BSS)S
 		// 37
-		staticMethodRef WalletLedgerStore/exceedsMaxWalletBalance([B)Z;
+		staticMethodRef WalletPinCrypto/receiveAll(Ljavacard/framework/APDU;)S;
+			.descriptor	Ljavacard/framework/APDU;	0.10;
+
 		// 38
-		virtualMethodRef WalletPinCrypto/consumeTransactionAuthorization()V;
+		virtualMethodRef 0.10.15()S;		// getIncomingLength()S
 		// 39
-		staticMethodRef 0.8.1()V;		// javacard/framework/JCSystem.beginTransaction()V
+		virtualMethodRef WalletPinCrypto/requireIssuerCreditSignature([BSS[BS)V;
 		// 40
-		staticMethodRef 0.16.1([BS[BSS)S;		// javacard/framework/Util.arrayCopy([BS[BSS)S
+		staticMethodRef WalletLedgerStore/isNonPositiveAmount([BS)Z;
 		// 41
-		staticMethodRef WalletLedgerStore/appendLogInTransaction(B[BS)V;
+		staticMethodRef WalletLedgerStore/exceedsMaxWalletBalance([B)Z;
 		// 42
-		staticMethodRef 0.8.2()V;		// javacard/framework/JCSystem.commitTransaction()V
+		virtualMethodRef WalletPinCrypto/consumeTransactionAuthorization()V;
 		// 43
+		staticMethodRef 0.8.1()V;		// javacard/framework/JCSystem.beginTransaction()V
+		// 44
+		staticMethodRef 0.16.1([BS[BSS)S;		// javacard/framework/Util.arrayCopy([BS[BSS)S
+		// 45
+		staticMethodRef WalletLedgerStore/appendLogInTransaction(B[BS)V;
+		// 46
+		staticMethodRef 0.8.2()V;		// javacard/framework/JCSystem.commitTransaction()V
+		// 47
 		staticMethodRef WalletLedgerStore/signCanonicalWalletReceipt(Ljavacard/framework/APDU;Lbankwallet/WalletPinCrypto;B[B[B)V;
 			.descriptor	Ljavacard/framework/APDU;	0.10;
 
-		// 44
-		virtualMethodRef WalletPinCrypto/signRsa([BSS[BS)S;
-		// 45
-		staticFieldRef byte[] WalletLedgerStore/MAX_WALLET_BALANCE;
-		// 46
-		staticMethodRef 0.8.13(SB)[B;		// javacard/framework/JCSystem.makeTransientByteArray(SB)[B
-		// 47
-		staticMethodRef WalletPinCrypto/<init>()V;
 		// 48
-		virtualMethodRef 0.3.1()V;		// register()V
+		virtualMethodRef 0.10.6()S;		// setIncomingAndReceive()S
 		// 49
-		classRef BankWalletApplet;
+		virtualMethodRef WalletPinCrypto/signRsa([BSS[BS)S;
 		// 50
-		classRef 0.9;		// javacard/framework/OwnerPIN
+		staticFieldRef byte[] WalletLedgerStore/MAX_WALLET_BALANCE;
 		// 51
-		staticMethodRef 0.9.0(BB)V;		// javacard/framework/OwnerPIN.<init>(BB)V
+		staticMethodRef 0.8.13(SB)[B;		// javacard/framework/JCSystem.makeTransientByteArray(SB)[B
 		// 52
-		staticMethodRef BankWalletApplet/<init>()V;
+		staticMethodRef WalletPinCrypto/<init>()V;
 		// 53
-		virtualMethodRef 0.9.8([BSB)V;		// update([BSB)V
+		classRef 0.9;		// javacard/framework/OwnerPIN
 		// 54
-		staticMethodRef 0.8.12(SB)[Z;		// javacard/framework/JCSystem.makeTransientBooleanArray(SB)[Z
+		staticMethodRef 0.9.0(BB)V;		// javacard/framework/OwnerPIN.<init>(BB)V
 		// 55
-		virtualMethodRef WalletPinCrypto/resetPinSession()V;
+		virtualMethodRef 0.3.1()V;		// register()V
 		// 56
-		classRef 2.16;		// javacard/security/KeyPair
+		classRef BankWalletApplet;
 		// 57
-		staticMethodRef 2.16.0(BS)V;		// javacard/security/KeyPair.<init>(BS)V
+		staticMethodRef BankWalletApplet/<init>()V;
 		// 58
-		virtualMethodRef 0.10.1()[B;		// getBuffer()[B
+		virtualMethodRef 0.9.8([BSB)V;		// update([BSB)V
 		// 59
-		virtualMethodRef 2.16.1()V;		// genKeyPair()V
+		staticMethodRef 0.8.12(SB)[Z;		// javacard/framework/JCSystem.makeTransientBooleanArray(SB)[Z
 		// 60
-		virtualMethodRef 2.16.2()Ljavacard/security/PrivateKey;;		// getPrivate()Ljavacard/security/PrivateKey;
-			.descriptor	Ljavacard/security/PrivateKey;	2.2;
-
+		virtualMethodRef WalletPinCrypto/resetPinSession()V;
 		// 61
-		classRef 2.8;		// javacard/security/RSAPrivateKey
+		virtualMethodRef 0.10.1()[B;		// getBuffer()[B
 		// 62
-		virtualMethodRef 0.3.3()Z;		// selectingApplet()Z
+		staticMethodRef 2.14.0(B)Ljavacard/security/RandomData;;		// javacard/security/RandomData.getInstance(B)Ljavacard/security/RandomData;
+			.descriptor	Ljavacard/security/RandomData;	2.14;
+
 		// 63
-		virtualMethodRef 2.16.3()Ljavacard/security/PublicKey;;		// getPublic()Ljavacard/security/PublicKey;
-			.descriptor	Ljavacard/security/PublicKey;	2.3;
-
+		virtualMethodRef 0.3.3()Z;		// selectingApplet()Z
 		// 64
-		classRef 2.9;		// javacard/security/RSAPublicKey
-		// 65
-		virtualMethodRef WalletPinCrypto/getRemainingTriesForSelect()B;
-		// 66
-		staticMethodRef 2.15.0(BZ)Ljavacard/security/Signature;;		// javacard/security/Signature.getInstance(BZ)Ljavacard/security/Signature;
-			.descriptor	Ljavacard/security/Signature;	2.15;
+		staticMethodRef 2.13.0(BSZ)Ljavacard/security/Key;;		// javacard/security/KeyBuilder.buildKey(BSZ)Ljavacard/security/Key;
+			.descriptor	Ljavacard/security/Key;	2.0;
 
+		// 65
+		classRef 2.9;		// javacard/security/RSAPublicKey
+		// 66
+		virtualMethodRef WalletPinCrypto/getRemainingTriesForSelect()B;
 		// 67
 		virtualMethodRef WalletPinCrypto/isAdminLocked()Z;
 		// 68
-		virtualMethodRef 0.9.5()V;		// reset()V
+		virtualMethodRef 0.10.8(SS)V;		// setOutgoingAndSend(SS)V
 		// 69
-		virtualMethodRef 0.9.2()B;		// getTriesRemaining()B
+		staticMethodRef 2.15.0(BZ)Ljavacard/security/Signature;;		// javacard/security/Signature.getInstance(BZ)Ljavacard/security/Signature;
+			.descriptor	Ljavacard/security/Signature;	2.15;
+
 		// 70
-		virtualMethodRef 0.9.4()Z;		// isValidated()Z
+		staticMethodRef 0.7.1(S)V;		// javacard/framework/ISOException.throwIt(S)V
 		// 71
-		virtualMethodRef 0.9.1([BSB)Z;		// check([BSB)Z
+		classRef 2.16;		// javacard/security/KeyPair
 		// 72
-		staticMethodRef 0.16.0([BS[BSS)B;		// javacard/framework/Util.arrayCompare([BS[BSS)B
+		staticMethodRef 2.16.0(BS)V;		// javacard/security/KeyPair.<init>(BS)V
 		// 73
-		virtualMethodRef 0.9.6()V;		// resetAndUnblock()V
+		virtualMethodRef WalletPinCrypto/handleVerifyPin(Ljavacard/framework/APDU;)V;
+			.descriptor	Ljavacard/framework/APDU;	0.10;
+
 		// 74
+		virtualMethodRef 2.16.1()V;		// genKeyPair()V
+		// 75
+		virtualMethodRef 2.16.2()Ljavacard/security/PrivateKey;;		// getPrivate()Ljavacard/security/PrivateKey;
+			.descriptor	Ljavacard/security/PrivateKey;	2.2;
+
+		// 76
+		classRef 2.8;		// javacard/security/RSAPrivateKey
+		// 77
+		virtualMethodRef WalletPinCrypto/requirePinValidated()V;
+		// 78
+		virtualMethodRef 2.16.3()Ljavacard/security/PublicKey;;		// getPublic()Ljavacard/security/PublicKey;
+			.descriptor	Ljavacard/security/PublicKey;	2.3;
+
+		// 79
+		virtualMethodRef WalletPinCrypto/handleChangePin(Ljavacard/framework/APDU;)V;
+			.descriptor	Ljavacard/framework/APDU;	0.10;
+
+		// 80
+		virtualMethodRef WalletPinCrypto/handleUnblockByPuk(Ljavacard/framework/APDU;)V;
+			.descriptor	Ljavacard/framework/APDU;	0.10;
+
+		// 81
+		virtualMethodRef 0.9.5()V;		// reset()V
+		// 82
+		virtualMethodRef 0.9.2()B;		// getTriesRemaining()B
+		// 83
+		virtualMethodRef 0.9.4()Z;		// isValidated()Z
+		// 84
+		staticMethodRef 0.16.3([BSSB)S;		// javacard/framework/Util.arrayFillNonAtomic([BSSB)S
+		// 85
+		virtualMethodRef 0.10.3(S)S;		// receiveBytes(S)S
+		// 86
+		virtualMethodRef 0.9.1([BSB)Z;		// check([BSB)Z
+		// 87
+		virtualMethodRef WalletPinCrypto/clearApduData([B)V;
+		// 88
+		virtualMethodRef 0.9.6()V;		// resetAndUnblock()V
+		// 89
+		virtualMethodRef 2.14.1([BSS)V;		// generateData([BSS)V
+		// 90
 		virtualMethodRef 2.15.3(Ljavacard/security/Key;B)V;		// init(Ljavacard/security/Key;B)V
 			.descriptor	Ljavacard/security/Key;	2.0;
 
-		// 75
+		// 91
+		virtualMethodRef 2.15.7([BSS[BSS)Z;		// verify([BSS[BSS)Z
+		// 92
 		virtualMethodRef 2.15.5([BSS[BS)S;		// sign([BSS[BS)S
 	}
 
@@ -223,24 +267,24 @@
 			.locals 0;
 
 				L0:	aload_0;
-					invokespecial 30;		// javacard/framework/Applet.<init>()V
+					invokespecial 32;		// javacard/framework/Applet.<init>()V
 					aload_0;
-					new 33;		// bankwallet/WalletPinCrypto
+					new 35;		// bankwallet/WalletPinCrypto
 					dup;
-					invokespecial 47;		// bankwallet/WalletPinCrypto.<init>()V
+					invokespecial 52;		// bankwallet/WalletPinCrypto.<init>()V
 					putfield_a 0;		// reference bankwallet/BankWalletApplet.pinCrypto
 					aload_0;
-					new 31;		// bankwallet/WalletLedgerStore
+					new 33;		// bankwallet/WalletLedgerStore
 					dup;
-					invokespecial 32;		// bankwallet/WalletLedgerStore.<init>()V
+					invokespecial 34;		// bankwallet/WalletLedgerStore.<init>()V
 					putfield_a 1;		// reference bankwallet/BankWalletApplet.ledgerStore
 					aload_0;
 					bspush 64;
 					sconst_2;
-					invokestatic 46;		// javacard/framework/JCSystem.makeTransientByteArray(SB)[B
+					invokestatic 51;		// javacard/framework/JCSystem.makeTransientByteArray(SB)[B
 					putfield_a 2;		// reference bankwallet/BankWalletApplet.transientBuffer
 					aload_0;
-					invokevirtual 48;		// register()V
+					invokevirtual 55;		// register()V
 					return;
 		}
 
@@ -248,8 +292,8 @@
 			.stack 1;
 			.locals 0;
 
-				L0:	new 49;		// bankwallet/BankWalletApplet
-					invokespecial 52;		// bankwallet/BankWalletApplet.<init>()V
+				L0:	new 56;		// bankwallet/BankWalletApplet
+					invokespecial 57;		// bankwallet/BankWalletApplet.<init>()V
 					return;
 		}
 
@@ -266,7 +310,7 @@
 			.locals 0;
 
 				L0:	getfield_a_this 0;		// reference bankwallet/BankWalletApplet.pinCrypto
-					invokevirtual 55;		// resetPinSession()V
+					invokevirtual 60;		// resetPinSession()V
 					return;
 		}
 
@@ -277,91 +321,99 @@
 			.descriptor	Ljavacard/framework/APDU;	0.10;
 
 				L0:	aload_1;
-					invokevirtual 58;		// getBuffer()[B
+					invokevirtual 61;		// getBuffer()[B
 					astore_2;
-				L1:	aload_0;
-					invokevirtual 62;		// selectingApplet()Z
-					ifeq L6;
-				L2:	aload_2;
+					aload_0;
+					invokevirtual 63;		// selectingApplet()Z
+					ifeq L5;
+				L1:	aload_2;
 					sconst_0;
 					getfield_a_this 0;		// reference bankwallet/BankWalletApplet.pinCrypto
-					invokevirtual 65;		// getRemainingTriesForSelect()B
+					invokevirtual 66;		// getRemainingTriesForSelect()B
 					bastore;
 					aload_2;
 					sconst_1;
 					getfield_a_this 0;		// reference bankwallet/BankWalletApplet.pinCrypto
 					invokevirtual 67;		// isAdminLocked()Z
-					ifeq L4;
-				L3:	sconst_0;
-					goto L5;
-				L4:	sconst_1;
-				L5:	bastore;
+					ifeq L3;
+				L2:	sconst_0;
+					goto L4;
+				L3:	sconst_1;
+				L4:	bastore;
 					aload_1;
 					sconst_0;
 					sconst_2;
-					invokevirtual 17;		// setOutgoingAndSend(SS)V
+					invokevirtual 68;		// setOutgoingAndSend(SS)V
 					return;
-				L6:	aload_2;
+				L5:	aload_2;
 					sconst_0;
 					baload;
 					bspush -128;
-					if_scmpeq L8;
-				L7:	sspush 28160;
-					invokestatic 18;		// javacard/framework/ISOException.throwIt(S)V
-				L8:	aload_2;
+					if_scmpeq L7;
+				L6:	sspush 28160;
+					invokestatic 70;		// javacard/framework/ISOException.throwIt(S)V
+				L7:	aload_2;
 					sconst_1;
 					baload;
 					sstore_3;
-				L9:	sload_3;
-					slookupswitch L18 8 16 L10 17 L11 18 L12 19 L13 51 L14 64 L15 65 L16 66 L17;
-				L10:	getfield_a_this 0;		// reference bankwallet/BankWalletApplet.pinCrypto
+					sload_3;
+					slookupswitch L18 10 16 L8 17 L9 18 L10 19 L11 22 L12 51 L14 64 L15 65 L16 66 L17 67 L13;
+				L8:	getfield_a_this 0;		// reference bankwallet/BankWalletApplet.pinCrypto
 					aload_1;
-					invokevirtual 19;		// handleVerifyPin(Ljavacard/framework/APDU;)V
-					goto L19;
-				L11:	getfield_a_this 0;		// reference bankwallet/BankWalletApplet.pinCrypto
-					invokevirtual 20;		// requirePinValidated()V
+					invokevirtual 73;		// handleVerifyPin(Ljavacard/framework/APDU;)V
+					goto_w L19;
+				L9:	getfield_a_this 0;		// reference bankwallet/BankWalletApplet.pinCrypto
+					invokevirtual 77;		// requirePinValidated()V
 					getfield_a_this 0;		// reference bankwallet/BankWalletApplet.pinCrypto
 					aload_1;
-					invokevirtual 21;		// handleChangePin(Ljavacard/framework/APDU;)V
+					invokevirtual 79;		// handleChangePin(Ljavacard/framework/APDU;)V
 					goto L19;
-				L12:	getfield_a_this 0;		// reference bankwallet/BankWalletApplet.pinCrypto
+				L10:	getfield_a_this 0;		// reference bankwallet/BankWalletApplet.pinCrypto
 					aload_1;
-					invokevirtual 22;		// handleUnblockByPuk(Ljavacard/framework/APDU;)V
+					invokevirtual 80;		// handleUnblockByPuk(Ljavacard/framework/APDU;)V
 					goto L19;
-				L13:	getfield_a_this 0;		// reference bankwallet/BankWalletApplet.pinCrypto
+				L11:	getfield_a_this 0;		// reference bankwallet/BankWalletApplet.pinCrypto
 					aload_1;
 					invokevirtual 23;		// handleGetOrGenPublicKey(Ljavacard/framework/APDU;)V
 					goto L19;
+				L12:	getfield_a_this 0;		// reference bankwallet/BankWalletApplet.pinCrypto
+					aload_1;
+					invokevirtual 24;		// handlePersonalize(Ljavacard/framework/APDU;)V
+					goto L19;
+				L13:	getfield_a_this 0;		// reference bankwallet/BankWalletApplet.pinCrypto
+					aload_1;
+					invokevirtual 25;		// handleGetCreditChallenge(Ljavacard/framework/APDU;)V
+					goto L19;
 				L14:	getfield_a_this 0;		// reference bankwallet/BankWalletApplet.pinCrypto
-					invokevirtual 20;		// requirePinValidated()V
+					invokevirtual 77;		// requirePinValidated()V
 					getfield_a_this 1;		// reference bankwallet/BankWalletApplet.ledgerStore
 					aload_1;
-					invokevirtual 24;		// handleGetTxLog(Ljavacard/framework/APDU;)V
+					invokevirtual 26;		// handleGetTxLog(Ljavacard/framework/APDU;)V
 					goto L19;
 				L15:	getfield_a_this 0;		// reference bankwallet/BankWalletApplet.pinCrypto
-					invokevirtual 25;		// requireTransactionAuthorized()V
+					invokevirtual 27;		// requireTransactionAuthorized()V
 					getfield_a_this 1;		// reference bankwallet/BankWalletApplet.ledgerStore
 					aload_1;
 					getfield_a_this 0;		// reference bankwallet/BankWalletApplet.pinCrypto
 					getfield_a_this 2;		// reference bankwallet/BankWalletApplet.transientBuffer
-					invokevirtual 26;		// handleCredit(Ljavacard/framework/APDU;Lbankwallet/WalletPinCrypto;[B)V
+					invokevirtual 28;		// handleCredit(Ljavacard/framework/APDU;Lbankwallet/WalletPinCrypto;[B)V
 					goto L19;
 				L16:	getfield_a_this 0;		// reference bankwallet/BankWalletApplet.pinCrypto
-					invokevirtual 25;		// requireTransactionAuthorized()V
+					invokevirtual 27;		// requireTransactionAuthorized()V
 					getfield_a_this 1;		// reference bankwallet/BankWalletApplet.ledgerStore
 					aload_1;
 					getfield_a_this 0;		// reference bankwallet/BankWalletApplet.pinCrypto
 					getfield_a_this 2;		// reference bankwallet/BankWalletApplet.transientBuffer
-					invokevirtual 27;		// handleDebit(Ljavacard/framework/APDU;Lbankwallet/WalletPinCrypto;[B)V
+					invokevirtual 29;		// handleDebit(Ljavacard/framework/APDU;Lbankwallet/WalletPinCrypto;[B)V
 					goto L19;
 				L17:	getfield_a_this 0;		// reference bankwallet/BankWalletApplet.pinCrypto
-					invokevirtual 20;		// requirePinValidated()V
+					invokevirtual 77;		// requirePinValidated()V
 					getfield_a_this 1;		// reference bankwallet/BankWalletApplet.ledgerStore
 					aload_1;
-					invokevirtual 28;		// handleGetBalance(Ljavacard/framework/APDU;)V
+					invokevirtual 30;		// handleGetBalance(Ljavacard/framework/APDU;)V
 					goto L19;
 				L18:	sspush 27904;
-					invokestatic 18;		// javacard/framework/ISOException.throwIt(S)V
+					invokestatic 70;		// javacard/framework/ISOException.throwIt(S)V
 				L19:	return;
 		}
 
@@ -375,13 +427,17 @@
 			static final byte INS_CHANGE_PIN = 17;		// B
 			static final byte INS_UNBLOCK_PUK = 18;		// B
 			static final byte INS_GET_PUBLIC_KEY = 19;		// B
+			static final byte INS_PERSONALIZE = 22;		// B
 			static final byte INS_GET_TX_LOG = 51;		// B
 			static final byte INS_WALLET_CREDIT = 64;		// B
 			static final byte INS_WALLET_DEBIT = 65;		// B
 			static final byte INS_WALLET_GET_BALANCE = 66;		// B
+			static final byte INS_GET_CREDIT_CHALLENGE = 67;		// B
 			static final byte P1_PUK_UNBLOCK = 0;		// B
 			static final byte P1_PUK_LOCK = 1;		// B
-			static final byte P1_PUK_ADMIN_SESSION = 2;		// B
+			static final byte P1_SET_PUK = 0;		// B
+			static final byte P1_SET_ISSUER_MODULUS = 1;		// B
+			static final byte P1_SET_ISSUER_EXPONENT = 2;		// B
 			static final byte P1_RSA_GEN_AND_GET_MOD = 0;		// B
 			static final byte P1_RSA_GET_MOD = 1;		// B
 			static final byte P1_RSA_GET_EXP = 2;		// B
@@ -393,6 +449,8 @@
 			static final byte PUK_TRY_LIMIT = 5;		// B
 			static final byte PIN_SIZE = 6;		// B
 			static final byte PUK_SIZE = 8;		// B
+			static final short RSA_1024_BLOCK_SIZE = 128;		// S
+			static final short CREDIT_CHALLENGE_SIZE = 8;		// S
 			static final short TRANSIENT_BUFFER_SIZE = 64;		// S
 			static final short SW_PIN_TRIES_PREFIX = 25536;		// S
 			static final short SW_WRONG_PUK = 25344;		// S
@@ -412,7 +470,7 @@
 			.locals 0;
 
 				L0:	aload_0;
-					invokespecial 29;		// java/lang/Object.<init>()V
+					invokespecial 31;		// java/lang/Object.<init>()V
 					return;
 		}
 
@@ -444,7 +502,7 @@
 			.locals 0;
 
 				L0:	aload_0;
-					invokespecial 29;		// java/lang/Object.<init>()V
+					invokespecial 31;		// java/lang/Object.<init>()V
 					aload_0;
 					sconst_4;
 					newarray 11;
@@ -481,19 +539,19 @@
 			.descriptor	Ljavacard/framework/APDU;	0.10;
 
 				L0:	aload_1;
-					invokevirtual 58;		// getBuffer()[B
+					invokevirtual 61;		// getBuffer()[B
 					astore_2;
-				L1:	getfield_a_this 3;		// reference bankwallet/WalletLedgerStore.walletBalance
+					getfield_a_this 3;		// reference bankwallet/WalletLedgerStore.walletBalance
 					sconst_0;
 					aload_2;
 					sconst_0;
 					sconst_4;
-					invokestatic 34;		// javacard/framework/Util.arrayCopyNonAtomic([BS[BSS)S
+					invokestatic 36;		// javacard/framework/Util.arrayCopyNonAtomic([BS[BSS)S
 					pop;
 					aload_1;
 					sconst_0;
 					sconst_4;
-					invokevirtual 17;		// setOutgoingAndSend(SS)V
+					invokevirtual 68;		// setOutgoingAndSend(SS)V
 					return;
 		}
 
@@ -504,29 +562,40 @@
 			.descriptor	Ljavacard/framework/APDU;	0.10;
 
 				L0:	aload_1;
-					invokevirtual 58;		// getBuffer()[B
+					invokevirtual 61;		// getBuffer()[B
 					astore 4;
-				L1:	aload_1;
-					invokevirtual 35;		// setIncomingAndReceive()S
+					aload_1;
+					invokestatic 37;		// bankwallet/WalletPinCrypto.receiveAll(Ljavacard/framework/APDU;)S
 					sstore 5;
-				L2:	sload 5;
-					bspush 8;
-					if_scmpge L4;
-				L3:	sspush 26368;
-					invokestatic 18;		// javacard/framework/ISOException.throwIt(S)V
-				L4:	aload_0;
+					sload 5;
+					sspush 136;
+					if_scmpne L2;
+				L1:	sload 5;
+					aload_1;
+					invokevirtual 38;		// getIncomingLength()S
+					if_scmpeq L3;
+				L2:	sspush 26368;
+					invokestatic 70;		// javacard/framework/ISOException.throwIt(S)V
+				L3:	aload_2;
 					aload 4;
 					sconst_5;
-					invokespecial 36;		// bankwallet/WalletLedgerStore.isNonPositiveAmount([BS)Z
-					ifeq L6;
-				L5:	sspush 27012;
-					invokestatic 18;		// javacard/framework/ISOException.throwIt(S)V
-				L6:	sconst_0;
+					bspush 13;
+					aload_3;
+					bspush 48;
+					invokevirtual 39;		// requireIssuerCreditSignature([BSS[BS)V
+					aload_0;
+					aload 4;
+					sconst_5;
+					invokespecial 40;		// bankwallet/WalletLedgerStore.isNonPositiveAmount([BS)Z
+					ifeq L5;
+				L4:	sspush 27012;
+					invokestatic 70;		// javacard/framework/ISOException.throwIt(S)V
+				L5:	sconst_0;
 					sstore 6;
-				L7:	sconst_3;
+					sconst_3;
 					sstore 7;
-				L8:	goto L12;
-				L9:	getfield_a_this 3;		// reference bankwallet/WalletLedgerStore.walletBalance
+					goto L7;
+				L6:	getfield_a_this 3;		// reference bankwallet/WalletLedgerStore.walletBalance
 					sload 7;
 					baload;
 					sspush 255;
@@ -542,7 +611,7 @@
 					sload 6;
 					sadd;
 					sstore 8;
-				L10:	aload_3;
+					aload_3;
 					sload 7;
 					sload 8;
 					sspush 255;
@@ -555,28 +624,28 @@
 					sconst_1;
 					sand;
 					sstore 6;
-				L11:	sload 7;
+					sload 7;
 					sconst_1;
 					ssub;
 					s2b;
 					sstore 7;
-				L12:	sload 7;
-					ifge L9;
-				L13:	sload 6;
-					ifne L16;
-				L14:	aload_3;
+				L7:	sload 7;
+					ifge L6;
+				L8:	sload 6;
+					ifne L11;
+				L9:	aload_3;
 					sconst_0;
 					baload;
 					bspush -128;
 					sand;
-					ifne L16;
-				L15:	aload_0;
+					ifne L11;
+				L10:	aload_0;
 					aload_3;
-					invokespecial 37;		// bankwallet/WalletLedgerStore.exceedsMaxWalletBalance([B)Z
-					ifeq L17;
-				L16:	sspush 27268;
-					invokestatic 18;		// javacard/framework/ISOException.throwIt(S)V
-				L17:	aload_3;
+					invokespecial 41;		// bankwallet/WalletLedgerStore.exceedsMaxWalletBalance([B)Z
+					ifeq L12;
+				L11:	sspush 27268;
+					invokestatic 70;		// javacard/framework/ISOException.throwIt(S)V
+				L12:	aload_3;
 					bspush 16;
 					sconst_0;
 					bastore;
@@ -589,31 +658,31 @@
 					aload_3;
 					bspush 18;
 					sconst_4;
-					invokestatic 34;		// javacard/framework/Util.arrayCopyNonAtomic([BS[BSS)S
+					invokestatic 36;		// javacard/framework/Util.arrayCopyNonAtomic([BS[BSS)S
 					pop;
 					aload_2;
-					invokevirtual 38;		// consumeTransactionAuthorization()V
-					invokestatic 39;		// javacard/framework/JCSystem.beginTransaction()V
+					invokevirtual 42;		// consumeTransactionAuthorization()V
+					invokestatic 43;		// javacard/framework/JCSystem.beginTransaction()V
 					aload_3;
 					sconst_0;
 					getfield_a_this 3;		// reference bankwallet/WalletLedgerStore.walletBalance
 					sconst_0;
 					sconst_4;
-					invokestatic 40;		// javacard/framework/Util.arrayCopy([BS[BSS)S
+					invokestatic 44;		// javacard/framework/Util.arrayCopy([BS[BSS)S
 					pop;
 					aload_0;
 					sconst_5;
 					aload_3;
 					bspush 16;
-					invokespecial 41;		// bankwallet/WalletLedgerStore.appendLogInTransaction(B[BS)V
-					invokestatic 42;		// javacard/framework/JCSystem.commitTransaction()V
+					invokespecial 45;		// bankwallet/WalletLedgerStore.appendLogInTransaction(B[BS)V
+					invokestatic 46;		// javacard/framework/JCSystem.commitTransaction()V
 					aload_0;
 					aload_1;
 					aload_2;
 					bspush 64;
 					aload 4;
 					aload_3;
-					invokespecial 43;		// bankwallet/WalletLedgerStore.signCanonicalWalletReceipt(Ljavacard/framework/APDU;Lbankwallet/WalletPinCrypto;B[B[B)V
+					invokespecial 47;		// bankwallet/WalletLedgerStore.signCanonicalWalletReceipt(Ljavacard/framework/APDU;Lbankwallet/WalletPinCrypto;B[B[B)V
 					return;
 		}
 
@@ -624,33 +693,33 @@
 			.descriptor	Ljavacard/framework/APDU;	0.10;
 
 				L0:	aload_1;
-					invokevirtual 58;		// getBuffer()[B
+					invokevirtual 61;		// getBuffer()[B
 					astore 4;
-				L1:	aload_1;
-					invokevirtual 35;		// setIncomingAndReceive()S
+					aload_1;
+					invokevirtual 48;		// setIncomingAndReceive()S
 					sstore 5;
-				L2:	sload 5;
+					sload 5;
 					bspush 8;
-					if_scmpge L4;
-				L3:	sspush 26368;
-					invokestatic 18;		// javacard/framework/ISOException.throwIt(S)V
-				L4:	aload_0;
+					if_scmpge L2;
+				L1:	sspush 26368;
+					invokestatic 70;		// javacard/framework/ISOException.throwIt(S)V
+				L2:	aload_0;
 					aload 4;
 					sconst_5;
-					invokespecial 36;		// bankwallet/WalletLedgerStore.isNonPositiveAmount([BS)Z
-					ifeq L6;
-				L5:	sspush 27012;
-					invokestatic 18;		// javacard/framework/ISOException.throwIt(S)V
-				L6:	sconst_0;
+					invokespecial 40;		// bankwallet/WalletLedgerStore.isNonPositiveAmount([BS)Z
+					ifeq L4;
+				L3:	sspush 27012;
+					invokestatic 70;		// javacard/framework/ISOException.throwIt(S)V
+				L4:	sconst_0;
 					sstore 6;
-				L7:	goto L15;
-				L8:	getfield_a_this 3;		// reference bankwallet/WalletLedgerStore.walletBalance
+					goto L10;
+				L5:	getfield_a_this 3;		// reference bankwallet/WalletLedgerStore.walletBalance
 					sload 6;
 					baload;
 					sspush 255;
 					sand;
 					sstore 7;
-				L9:	aload 4;
+					aload 4;
 					sconst_5;
 					sload 6;
 					sadd;
@@ -658,30 +727,30 @@
 					sspush 255;
 					sand;
 					sstore 8;
-				L10:	sload 7;
+					sload 7;
 					sload 8;
-					if_scmpge L12;
-				L11:	sspush 27013;
-					invokestatic 18;		// javacard/framework/ISOException.throwIt(S)V
-					goto L14;
-				L12:	sload 7;
+					if_scmpge L7;
+				L6:	sspush 27013;
+					invokestatic 70;		// javacard/framework/ISOException.throwIt(S)V
+					goto L9;
+				L7:	sload 7;
 					sload 8;
-					if_scmple L14;
-				L13:	goto L16;
-				L14:	sload 6;
+					if_scmple L9;
+				L8:	goto L11;
+				L9:	sload 6;
 					sconst_1;
 					sadd;
 					s2b;
 					sstore 6;
-				L15:	sload 6;
+				L10:	sload 6;
 					sconst_4;
-					if_scmplt L8;
-				L16:	sconst_0;
+					if_scmplt L5;
+				L11:	sconst_0;
 					sstore 6;
-				L17:	sconst_3;
+					sconst_3;
 					sstore 7;
-				L18:	goto L25;
-				L19:	getfield_a_this 3;		// reference bankwallet/WalletLedgerStore.walletBalance
+					goto L16;
+				L12:	getfield_a_this 3;		// reference bankwallet/WalletLedgerStore.walletBalance
 					sload 7;
 					baload;
 					sspush 255;
@@ -697,32 +766,32 @@
 					sload 6;
 					ssub;
 					sstore 8;
-				L20:	sload 8;
-					ifge L22;
-				L21:	sload 8;
+					sload 8;
+					ifge L14;
+				L13:	sload 8;
 					sspush 256;
 					sadd;
 					sstore 8;
 					sconst_1;
 					sstore 6;
-					goto L23;
-				L22:	sconst_0;
+					goto L15;
+				L14:	sconst_0;
 					sstore 6;
-				L23:	aload_3;
+				L15:	aload_3;
 					sload 7;
 					sload 8;
 					sspush 255;
 					sand;
 					s2b;
 					bastore;
-				L24:	sload 7;
+					sload 7;
 					sconst_1;
 					ssub;
 					s2b;
 					sstore 7;
-				L25:	sload 7;
-					ifge L19;
-				L26:	aload_3;
+				L16:	sload 7;
+					ifge L12;
+				L17:	aload_3;
 					bspush 16;
 					sconst_0;
 					bastore;
@@ -735,31 +804,31 @@
 					aload_3;
 					bspush 18;
 					sconst_4;
-					invokestatic 34;		// javacard/framework/Util.arrayCopyNonAtomic([BS[BSS)S
+					invokestatic 36;		// javacard/framework/Util.arrayCopyNonAtomic([BS[BSS)S
 					pop;
 					aload_2;
-					invokevirtual 38;		// consumeTransactionAuthorization()V
-					invokestatic 39;		// javacard/framework/JCSystem.beginTransaction()V
+					invokevirtual 42;		// consumeTransactionAuthorization()V
+					invokestatic 43;		// javacard/framework/JCSystem.beginTransaction()V
 					aload_3;
 					sconst_0;
 					getfield_a_this 3;		// reference bankwallet/WalletLedgerStore.walletBalance
 					sconst_0;
 					sconst_4;
-					invokestatic 40;		// javacard/framework/Util.arrayCopy([BS[BSS)S
+					invokestatic 44;		// javacard/framework/Util.arrayCopy([BS[BSS)S
 					pop;
 					aload_0;
 					bspush 6;
 					aload_3;
 					bspush 16;
-					invokespecial 41;		// bankwallet/WalletLedgerStore.appendLogInTransaction(B[BS)V
-					invokestatic 42;		// javacard/framework/JCSystem.commitTransaction()V
+					invokespecial 45;		// bankwallet/WalletLedgerStore.appendLogInTransaction(B[BS)V
+					invokestatic 46;		// javacard/framework/JCSystem.commitTransaction()V
 					aload_0;
 					aload_1;
 					aload_2;
 					bspush 65;
 					aload 4;
 					aload_3;
-					invokespecial 43;		// bankwallet/WalletLedgerStore.signCanonicalWalletReceipt(Ljavacard/framework/APDU;Lbankwallet/WalletPinCrypto;B[B[B)V
+					invokespecial 47;		// bankwallet/WalletLedgerStore.signCanonicalWalletReceipt(Ljavacard/framework/APDU;Lbankwallet/WalletPinCrypto;B[B[B)V
 					return;
 		}
 
@@ -770,11 +839,11 @@
 			.descriptor	Ljavacard/framework/APDU;	0.10;
 
 				L0:	aload_1;
-					invokevirtual 58;		// getBuffer()[B
+					invokevirtual 61;		// getBuffer()[B
 					astore_2;
-				L1:	sconst_0;
+					sconst_0;
 					sstore_3;
-				L2:	aload_2;
+					aload_2;
 					sload_3;
 					dup;
 					sconst_1;
@@ -784,8 +853,8 @@
 					bastore;
 					sconst_0;
 					sstore 4;
-				L3:	goto L8;
-				L4:	getfield_b_this 5;		// byte bankwallet/WalletLedgerStore.logHeadIndex
+					goto L2;
+				L1:	getfield_b_this 5;		// byte bankwallet/WalletLedgerStore.logHeadIndex
 					s2i;
 					iconst_1;
 					isub;
@@ -798,30 +867,30 @@
 					irem;
 					i2s;
 					sstore 5;
-				L5:	sload 5;
+					sload 5;
 					bspush 7;
 					smul;
 					sstore 6;
-				L6:	getfield_a_this 4;		// reference bankwallet/WalletLedgerStore.txLogBuffer
+					getfield_a_this 4;		// reference bankwallet/WalletLedgerStore.txLogBuffer
 					sload 6;
 					aload_2;
 					sload_3;
 					bspush 7;
-					invokestatic 34;		// javacard/framework/Util.arrayCopyNonAtomic([BS[BSS)S
+					invokestatic 36;		// javacard/framework/Util.arrayCopyNonAtomic([BS[BSS)S
 					pop;
 					sinc 3 7;
-				L7:	sload 4;
+					sload 4;
 					sconst_1;
 					sadd;
 					s2b;
 					sstore 4;
-				L8:	sload 4;
+				L2:	sload 4;
 					getfield_b_this 6;		// byte bankwallet/WalletLedgerStore.logCount
-					if_scmplt L4;
-				L9:	aload_1;
+					if_scmplt L1;
+				L3:	aload_1;
 					sconst_0;
 					sload_3;
-					invokevirtual 17;		// setOutgoingAndSend(SS)V
+					invokevirtual 68;		// setOutgoingAndSend(SS)V
 					return;
 		}
 
@@ -833,7 +902,7 @@
 					bspush 7;
 					smul;
 					sstore 4;
-				L1:	getfield_a_this 4;		// reference bankwallet/WalletLedgerStore.txLogBuffer
+					getfield_a_this 4;		// reference bankwallet/WalletLedgerStore.txLogBuffer
 					sload 4;
 					sload_1;
 					bastore;
@@ -844,7 +913,7 @@
 					sconst_1;
 					sadd;
 					bspush 6;
-					invokestatic 40;		// javacard/framework/Util.arrayCopy([BS[BSS)S
+					invokestatic 44;		// javacard/framework/Util.arrayCopy([BS[BSS)S
 					pop;
 					aload_0;
 					getfield_b_this 5;		// byte bankwallet/WalletLedgerStore.logHeadIndex
@@ -855,15 +924,15 @@
 					putfield_b 5;		// byte bankwallet/WalletLedgerStore.logHeadIndex
 					getfield_b_this 6;		// byte bankwallet/WalletLedgerStore.logCount
 					bspush 10;
-					if_scmpge L3;
-				L2:	aload_0;
+					if_scmpge L2;
+				L1:	aload_0;
 					dup;
 					getfield_b 6;		// byte bankwallet/WalletLedgerStore.logCount
 					sconst_1;
 					sadd;
 					s2b;
 					putfield_b 6;		// byte bankwallet/WalletLedgerStore.logCount
-				L3:	return;
+				L2:	return;
 		}
 
 		.method private signCanonicalWalletReceipt(Ljavacard/framework/APDU;Lbankwallet/WalletPinCrypto;B[B[B)V {
@@ -881,21 +950,21 @@
 					aload 5;
 					bspush 33;
 					sconst_4;
-					invokestatic 34;		// javacard/framework/Util.arrayCopyNonAtomic([BS[BSS)S
+					invokestatic 36;		// javacard/framework/Util.arrayCopyNonAtomic([BS[BSS)S
 					pop;
 					getfield_a_this 3;		// reference bankwallet/WalletLedgerStore.walletBalance
 					sconst_0;
 					aload 5;
 					bspush 37;
 					sconst_4;
-					invokestatic 34;		// javacard/framework/Util.arrayCopyNonAtomic([BS[BSS)S
+					invokestatic 36;		// javacard/framework/Util.arrayCopyNonAtomic([BS[BSS)S
 					pop;
 					aload 4;
 					bspush 9;
 					aload 5;
 					bspush 41;
 					sconst_4;
-					invokestatic 34;		// javacard/framework/Util.arrayCopyNonAtomic([BS[BSS)S
+					invokestatic 36;		// javacard/framework/Util.arrayCopyNonAtomic([BS[BSS)S
 					pop;
 					aload_2;
 					aload 5;
@@ -903,12 +972,12 @@
 					bspush 13;
 					aload 4;
 					sconst_0;
-					invokevirtual 44;		// signRsa([BSS[BS)S
+					invokevirtual 49;		// signRsa([BSS[BS)S
 					sstore 6;
-				L1:	aload_1;
+					aload_1;
 					sconst_0;
 					sload 6;
-					invokevirtual 17;		// setOutgoingAndSend(SS)V
+					invokevirtual 68;		// setOutgoingAndSend(SS)V
 					return;
 		}
 
@@ -918,38 +987,38 @@
 
 				L0:	sconst_0;
 					sstore_2;
-				L1:	goto L9;
-				L2:	aload_1;
+					goto L6;
+				L1:	aload_1;
 					sload_2;
 					baload;
 					sspush 255;
 					sand;
 					sstore_3;
-				L3:	getstatic_a 45;		// reference bankwallet/WalletLedgerStore.MAX_WALLET_BALANCE
+					getstatic_a 50;		// reference bankwallet/WalletLedgerStore.MAX_WALLET_BALANCE
 					sload_2;
 					baload;
 					sspush 255;
 					sand;
 					sstore 4;
-				L4:	sload_3;
+					sload_3;
 					sload 4;
-					if_scmple L6;
-				L5:	sconst_1;
+					if_scmple L3;
+				L2:	sconst_1;
 					sreturn;
-				L6:	sload_3;
+				L3:	sload_3;
 					sload 4;
-					if_scmpge L8;
-				L7:	sconst_0;
+					if_scmpge L5;
+				L4:	sconst_0;
 					sreturn;
-				L8:	sload_2;
+				L5:	sload_2;
 					sconst_1;
 					sadd;
 					s2b;
 					sstore_2;
-				L9:	sload_2;
+				L6:	sload_2;
 					sconst_4;
-					if_scmplt L2;
-				L10:	sconst_0;
+					if_scmplt L1;
+				L7:	sconst_0;
 					sreturn;
 		}
 
@@ -1000,14 +1069,20 @@
 		.fields {
 			private final 0.9 pin 0;		// Ljavacard/framework/OwnerPIN;
 			private final byte[] defaultPin 1;		// [B
-			private final byte[] adminPuk 2;		// [B
+			private final 0.9 puk 2;		// Ljavacard/framework/OwnerPIN;
 			private final boolean[] transactionAuthorized 3;		// [Z
-			private final 2.16 rsaKeyPair 4;		// Ljavacard/security/KeyPair;
-			private 2.8 rsaPrivateKey 5;		// Ljavacard/security/RSAPrivateKey;
-			private 2.9 rsaPublicKey 6;		// Ljavacard/security/RSAPublicKey;
-			private final 2.15 rsaSigner 7;		// Ljavacard/security/Signature;
-			private boolean adminLocked 8;		// Z
-			private byte pukTriesRemaining 9;		// B
+			private final byte[] creditChallenge 4;		// [B
+			private final 2.14 rng 5;		// Ljavacard/security/RandomData;
+			private final 2.9 issuerKey 6;		// Ljavacard/security/RSAPublicKey;
+			private final 2.15 issuerVerifier 7;		// Ljavacard/security/Signature;
+			private final 2.16 rsaKeyPair 8;		// Ljavacard/security/KeyPair;
+			private 2.8 rsaPrivateKey 9;		// Ljavacard/security/RSAPrivateKey;
+			private 2.9 rsaPublicKey 10;		// Ljavacard/security/RSAPublicKey;
+			private final 2.15 rsaSigner 11;		// Ljavacard/security/Signature;
+			private boolean pukPersonalized 12;		// Z
+			private boolean adminLocked 13;		// Z
+			private boolean issuerModulusSet 14;		// Z
+			private boolean issuerExponentSet 15;		// Z
 		}
 
 		.publicMethodTable 1 {
@@ -1021,9 +1096,13 @@
 			requirePinValidated()V;
 			requireTransactionAuthorized()V;
 			consumeTransactionAuthorization()V;
+			clearApduData([B)V;
 			handleVerifyPin(Ljavacard/framework/APDU;)V;
 			handleChangePin(Ljavacard/framework/APDU;)V;
 			handleUnblockByPuk(Ljavacard/framework/APDU;)V;
+			handlePersonalize(Ljavacard/framework/APDU;)V;
+			handleGetCreditChallenge(Ljavacard/framework/APDU;)V;
+			requireIssuerCreditSignature([BSS[BS)V;
 			handleGetOrGenPublicKey(Ljavacard/framework/APDU;)V;
 			signRsa([BSS[BS)S;
 		}
@@ -1033,7 +1112,7 @@
 			.locals 0;
 
 				L0:	aload_0;
-					invokespecial 29;		// java/lang/Object.<init>()V
+					invokespecial 31;		// java/lang/Object.<init>()V
 					aload_0;
 					bspush 6;
 					newarray 11;
@@ -1063,53 +1142,24 @@
 					bastore;
 					putfield_a 7;		// reference bankwallet/WalletPinCrypto.defaultPin
 					aload_0;
+					sconst_0;
+					putfield_b 8;		// boolean bankwallet/WalletPinCrypto.adminLocked
+					aload_0;
+					new 53;		// javacard/framework/OwnerPIN
+					dup;
+					sconst_5;
 					bspush 8;
-					newarray 11;
-					dup;
-					sconst_0;
-					bspush 56;
-					bastore;
-					dup;
-					sconst_1;
-					bspush 56;
-					bastore;
-					dup;
-					sconst_2;
-					bspush 56;
-					bastore;
-					dup;
-					sconst_3;
-					bspush 56;
-					bastore;
-					dup;
-					sconst_4;
-					bspush 56;
-					bastore;
-					dup;
-					sconst_5;
-					bspush 56;
-					bastore;
-					dup;
-					bspush 6;
-					bspush 56;
-					bastore;
-					dup;
-					bspush 7;
-					bspush 56;
-					bastore;
-					putfield_a 8;		// reference bankwallet/WalletPinCrypto.adminPuk
+					invokespecial 54;		// javacard/framework/OwnerPIN.<init>(BB)V
+					putfield_a 9;		// reference bankwallet/WalletPinCrypto.puk
 					aload_0;
 					sconst_0;
-					putfield_b 9;		// boolean bankwallet/WalletPinCrypto.adminLocked
+					putfield_b 10;		// boolean bankwallet/WalletPinCrypto.pukPersonalized
 					aload_0;
-					sconst_5;
-					putfield_b 10;		// byte bankwallet/WalletPinCrypto.pukTriesRemaining
-					aload_0;
-					new 50;		// javacard/framework/OwnerPIN
+					new 53;		// javacard/framework/OwnerPIN
 					dup;
 					sconst_3;
 					bspush 6;
-					invokespecial 51;		// javacard/framework/OwnerPIN.<init>(BB)V
+					invokespecial 54;		// javacard/framework/OwnerPIN.<init>(BB)V
 					putfield_a 11;		// reference bankwallet/WalletPinCrypto.pin
 					getfield_a_this 11;		// reference bankwallet/WalletPinCrypto.pin
 					getfield_a_this 7;		// reference bankwallet/WalletPinCrypto.defaultPin
@@ -1117,36 +1167,63 @@
 					getfield_a_this 7;		// reference bankwallet/WalletPinCrypto.defaultPin
 					arraylength;
 					s2b;
-					invokevirtual 53;		// update([BSB)V
+					invokevirtual 58;		// update([BSB)V
 					aload_0;
-					sconst_1;
 					sconst_2;
-					invokestatic 54;		// javacard/framework/JCSystem.makeTransientBooleanArray(SB)[Z
+					sconst_2;
+					invokestatic 59;		// javacard/framework/JCSystem.makeTransientBooleanArray(SB)[Z
 					putfield_a 12;		// reference bankwallet/WalletPinCrypto.transactionAuthorized
 					aload_0;
-					new 56;		// javacard/security/KeyPair
-					dup;
-					sconst_1;
+					bspush 8;
+					sconst_2;
+					invokestatic 51;		// javacard/framework/JCSystem.makeTransientByteArray(SB)[B
+					putfield_a 13;		// reference bankwallet/WalletPinCrypto.creditChallenge
+					aload_0;
+					sconst_2;
+					invokestatic 62;		// javacard/security/RandomData.getInstance(B)Ljavacard/security/RandomData;
+					putfield_a 14;		// reference bankwallet/WalletPinCrypto.rng
+					aload_0;
+					sconst_4;
 					sspush 1024;
-					invokespecial 57;		// javacard/security/KeyPair.<init>(BS)V
-					putfield_a 13;		// reference bankwallet/WalletPinCrypto.rsaKeyPair
-					getfield_a_this 13;		// reference bankwallet/WalletPinCrypto.rsaKeyPair
-					invokevirtual 59;		// genKeyPair()V
+					sconst_0;
+					invokestatic 64;		// javacard/security/KeyBuilder.buildKey(BSZ)Ljavacard/security/Key;
+					checkcast 0 65;		// T_CLASSORINTERFACE javacard/security/RSAPublicKey
+					putfield_a 15;		// reference bankwallet/WalletPinCrypto.issuerKey
 					aload_0;
-					getfield_a_this 13;		// reference bankwallet/WalletPinCrypto.rsaKeyPair
-					invokevirtual 60;		// getPrivate()Ljavacard/security/PrivateKey;
-					checkcast 0 61;		// T_CLASSORINTERFACE javacard/security/RSAPrivateKey
-					putfield_a 14;		// reference bankwallet/WalletPinCrypto.rsaPrivateKey
+					sconst_0;
+					putfield_b 16;		// boolean bankwallet/WalletPinCrypto.issuerModulusSet
 					aload_0;
-					getfield_a_this 13;		// reference bankwallet/WalletPinCrypto.rsaKeyPair
-					invokevirtual 63;		// getPublic()Ljavacard/security/PublicKey;
-					checkcast 0 64;		// T_CLASSORINTERFACE javacard/security/RSAPublicKey
-					putfield_a 15;		// reference bankwallet/WalletPinCrypto.rsaPublicKey
+					sconst_0;
+					putfield_b 17;		// boolean bankwallet/WalletPinCrypto.issuerExponentSet
 					aload_0;
 					bspush 10;
 					sconst_0;
-					invokestatic 66;		// javacard/security/Signature.getInstance(BZ)Ljavacard/security/Signature;
-					putfield_a 16;		// reference bankwallet/WalletPinCrypto.rsaSigner
+					invokestatic 69;		// javacard/security/Signature.getInstance(BZ)Ljavacard/security/Signature;
+					putfield_a 18;		// reference bankwallet/WalletPinCrypto.issuerVerifier
+					aload_0;
+					new 71;		// javacard/security/KeyPair
+					dup;
+					sconst_1;
+					sspush 1024;
+					invokespecial 72;		// javacard/security/KeyPair.<init>(BS)V
+					putfield_a 19;		// reference bankwallet/WalletPinCrypto.rsaKeyPair
+					getfield_a_this 19;		// reference bankwallet/WalletPinCrypto.rsaKeyPair
+					invokevirtual 74;		// genKeyPair()V
+					aload_0;
+					getfield_a_this 19;		// reference bankwallet/WalletPinCrypto.rsaKeyPair
+					invokevirtual 75;		// getPrivate()Ljavacard/security/PrivateKey;
+					checkcast 0 76;		// T_CLASSORINTERFACE javacard/security/RSAPrivateKey
+					putfield_a 20;		// reference bankwallet/WalletPinCrypto.rsaPrivateKey
+					aload_0;
+					getfield_a_this 19;		// reference bankwallet/WalletPinCrypto.rsaKeyPair
+					invokevirtual 78;		// getPublic()Ljavacard/security/PublicKey;
+					checkcast 0 65;		// T_CLASSORINTERFACE javacard/security/RSAPublicKey
+					putfield_a 21;		// reference bankwallet/WalletPinCrypto.rsaPublicKey
+					aload_0;
+					bspush 10;
+					sconst_0;
+					invokestatic 69;		// javacard/security/Signature.getInstance(BZ)Ljavacard/security/Signature;
+					putfield_a 22;		// reference bankwallet/WalletPinCrypto.rsaSigner
 					return;
 		}
 
@@ -1155,7 +1232,7 @@
 			.locals 0;
 
 				L0:	getfield_a_this 11;		// reference bankwallet/WalletPinCrypto.pin
-					invokevirtual 68;		// reset()V
+					invokevirtual 81;		// reset()V
 					return;
 		}
 
@@ -1163,12 +1240,12 @@
 			.stack 1;
 			.locals 0;
 
-				L0:	getfield_b_this 9;		// boolean bankwallet/WalletPinCrypto.adminLocked
+				L0:	getfield_b_this 8;		// boolean bankwallet/WalletPinCrypto.adminLocked
 					ifeq L2;
 				L1:	sconst_0;
 					goto L3;
 				L2:	getfield_a_this 11;		// reference bankwallet/WalletPinCrypto.pin
-					invokevirtual 69;		// getTriesRemaining()B
+					invokevirtual 82;		// getTriesRemaining()B
 				L3:	sreturn;
 		}
 
@@ -1176,7 +1253,7 @@
 			.stack 1;
 			.locals 0;
 
-				L0:	getfield_b_this 9;		// boolean bankwallet/WalletPinCrypto.adminLocked
+				L0:	getfield_b_this 8;		// boolean bankwallet/WalletPinCrypto.adminLocked
 					sreturn;
 		}
 
@@ -1184,13 +1261,13 @@
 			.stack 1;
 			.locals 0;
 
-				L0:	getfield_b_this 9;		// boolean bankwallet/WalletPinCrypto.adminLocked
+				L0:	getfield_b_this 8;		// boolean bankwallet/WalletPinCrypto.adminLocked
 					ifne L2;
 				L1:	getfield_a_this 11;		// reference bankwallet/WalletPinCrypto.pin
-					invokevirtual 70;		// isValidated()Z
+					invokevirtual 83;		// isValidated()Z
 					ifne L3;
 				L2:	sspush 27010;
-					invokestatic 18;		// javacard/framework/ISOException.throwIt(S)V
+					invokestatic 70;		// javacard/framework/ISOException.throwIt(S)V
 				L3:	return;
 		}
 
@@ -1199,13 +1276,13 @@
 			.locals 0;
 
 				L0:	aload_0;
-					invokevirtual 20;		// requirePinValidated()V
+					invokevirtual 77;		// requirePinValidated()V
 					getfield_a_this 12;		// reference bankwallet/WalletPinCrypto.transactionAuthorized
 					sconst_0;
 					baload;
 					ifne L2;
 				L1:	sspush 27010;
-					invokestatic 18;		// javacard/framework/ISOException.throwIt(S)V
+					invokestatic 70;		// javacard/framework/ISOException.throwIt(S)V
 				L2:	return;
 		}
 
@@ -1220,81 +1297,146 @@
 					return;
 		}
 
-		.method  handleVerifyPin(Ljavacard/framework/APDU;)V 134 {
+		.method  clearApduData([B)V 134 {
 			.stack 4;
+			.locals 0;
+
+				L0:	aload_1;
+					sconst_5;
+					aload_1;
+					arraylength;
+					sconst_5;
+					ssub;
+					sconst_0;
+					invokestatic 84;		// javacard/framework/Util.arrayFillNonAtomic([BSSB)S
+					pop;
+					return;
+		}
+
+		.method static receiveAll(Ljavacard/framework/APDU;)S {
+			.stack 3;
 			.locals 3;
 
 			.descriptor	Ljavacard/framework/APDU;	0.10;
 
+				L0:	aload_0;
+					invokevirtual 48;		// setIncomingAndReceive()S
+					sstore_1;
+					aload_0;
+					invokevirtual 38;		// getIncomingLength()S
+					sstore_2;
+					goto L4;
+				L1:	aload_0;
+					sconst_5;
+					sload_1;
+					sadd;
+					invokevirtual 85;		// receiveBytes(S)S
+					sstore_3;
+					sload_3;
+					ifgt L3;
+				L2:	goto L5;
+				L3:	sload_1;
+					sload_3;
+					sadd;
+					sstore_1;
+				L4:	sload_1;
+					sload_2;
+					if_scmplt L1;
+				L5:	sload_1;
+					sreturn;
+		}
+
+		.method  handleVerifyPin(Ljavacard/framework/APDU;)V 135 {
+			.stack 4;
+			.locals 5;
+
+			.descriptor	Ljavacard/framework/APDU;	0.10;
+
 				L0:	aload_1;
-					invokevirtual 58;		// getBuffer()[B
+					invokevirtual 61;		// getBuffer()[B
 					astore_2;
 				L1:	aload_1;
-					invokevirtual 35;		// setIncomingAndReceive()S
+					invokevirtual 48;		// setIncomingAndReceive()S
 					sstore_3;
-				L2:	getfield_b_this 9;		// boolean bankwallet/WalletPinCrypto.adminLocked
+					getfield_b_this 8;		// boolean bankwallet/WalletPinCrypto.adminLocked
+					ifne L3;
+				L2:	getfield_a_this 11;		// reference bankwallet/WalletPinCrypto.pin
+					invokevirtual 82;		// getTriesRemaining()B
 					ifne L4;
-				L3:	getfield_a_this 11;		// reference bankwallet/WalletPinCrypto.pin
-					invokevirtual 69;		// getTriesRemaining()B
-					ifne L5;
-				L4:	sspush 27011;
-					invokestatic 18;		// javacard/framework/ISOException.throwIt(S)V
-				L5:	sload_3;
+				L3:	sspush 27011;
+					invokestatic 70;		// javacard/framework/ISOException.throwIt(S)V
+				L4:	sload_3;
 					bspush 6;
-					if_scmpeq L7;
-				L6:	sspush 26368;
-					invokestatic 18;		// javacard/framework/ISOException.throwIt(S)V
-				L7:	getfield_a_this 11;		// reference bankwallet/WalletPinCrypto.pin
+					if_scmpeq L6;
+				L5:	sspush 26368;
+					invokestatic 70;		// javacard/framework/ISOException.throwIt(S)V
+				L6:	getfield_a_this 11;		// reference bankwallet/WalletPinCrypto.pin
 					aload_2;
 					sconst_5;
 					sload_3;
 					s2b;
-					invokevirtual 71;		// check([BSB)Z
-					ifne L12;
-				L8:	getfield_a_this 11;		// reference bankwallet/WalletPinCrypto.pin
-					invokevirtual 69;		// getTriesRemaining()B
+					invokevirtual 86;		// check([BSB)Z
+					ifne L10;
+				L7:	getfield_a_this 11;		// reference bankwallet/WalletPinCrypto.pin
+					invokevirtual 82;		// getTriesRemaining()B
 					sstore 4;
-				L9:	sload 4;
-					ifne L11;
-				L10:	sspush 27011;
-					invokestatic 18;		// javacard/framework/ISOException.throwIt(S)V
-				L11:	sspush 25536;
+					sload 4;
+					ifne L9;
+				L8:	sspush 27011;
+					invokestatic 70;		// javacard/framework/ISOException.throwIt(S)V
+				L9:	sspush 25536;
 					sload 4;
 					sor;
-					invokestatic 18;		// javacard/framework/ISOException.throwIt(S)V
-				L12:	getfield_a_this 12;		// reference bankwallet/WalletPinCrypto.transactionAuthorized
+					invokestatic 70;		// javacard/framework/ISOException.throwIt(S)V
+				L10:	getfield_a_this 12;		// reference bankwallet/WalletPinCrypto.transactionAuthorized
 					sconst_0;
 					sconst_1;
 					bastore;
-					return;
+					goto L14;
+				L11:	astore 6;
+					jsr L13;
+				L12:	aload 6;
+					athrow;
+				L13:	astore 5;
+					aload_0;
+					aload_2;
+					invokevirtual 87;		// clearApduData([B)V
+					ret 5;
+				L14:	jsr L13;
+				L15:	return;
+			.exceptionTable {
+				// start_block end_block handler_block catch_type_index
+				L1 L11 L11 0;
+				L14 L15 L11 0;
+			}
 		}
 
-		.method  handleChangePin(Ljavacard/framework/APDU;)V 135 {
+		.method  handleChangePin(Ljavacard/framework/APDU;)V 136 {
 			.stack 4;
-			.locals 9;
+			.locals 11;
 
 			.descriptor	Ljavacard/framework/APDU;	0.10;
 
 				L0:	aload_0;
-					invokevirtual 20;		// requirePinValidated()V
+					invokevirtual 77;		// requirePinValidated()V
 					aload_1;
-					invokevirtual 58;		// getBuffer()[B
+					invokevirtual 61;		// getBuffer()[B
 					astore_2;
 				L1:	aload_1;
-					invokevirtual 35;		// setIncomingAndReceive()S
+					invokevirtual 48;		// setIncomingAndReceive()S
 					sstore_3;
-				L2:	sload_3;
+					sload_3;
 					sconst_2;
-					if_scmpge L4;
-				L3:	sspush 26368;
-					invokestatic 18;		// javacard/framework/ISOException.throwIt(S)V
-				L4:	sconst_5;
+					if_scmpge L3;
+				L2:	sspush 26368;
+					invokestatic 70;		// javacard/framework/ISOException.throwIt(S)V
+				L3:	sconst_5;
 					sstore 4;
-				L5:	sconst_5;
+					sconst_5;
 					sload_3;
 					sadd;
 					sstore 5;
-				L6:	aload_2;
+					aload_2;
 					sload 4;
 					dup;
 					sconst_1;
@@ -1302,18 +1444,18 @@
 					sstore 4;
 					baload;
 					sstore 6;
-				L7:	sload 6;
-					ifle L9;
-				L8:	sload 4;
+					sload 6;
+					ifle L5;
+				L4:	sload 4;
 					sload 6;
 					sadd;
 					sload 5;
-					if_scmplt L10;
-				L9:	sspush 26368;
-					invokestatic 18;		// javacard/framework/ISOException.throwIt(S)V
-				L10:	sload 4;
+					if_scmplt L6;
+				L5:	sspush 26368;
+					invokestatic 70;		// javacard/framework/ISOException.throwIt(S)V
+				L6:	sload 4;
 					sstore 7;
-				L11:	sload 4;
+					sload 4;
 					sload 6;
 					sadd;
 					sstore 4;
@@ -1325,219 +1467,469 @@
 					sstore 4;
 					baload;
 					sstore 8;
-				L12:	sload 8;
+					sload 8;
 					bspush 6;
-					if_scmpne L14;
-				L13:	sload 4;
+					if_scmpne L8;
+				L7:	sload 4;
 					sload 8;
 					sadd;
 					sload 5;
-					if_scmpeq L15;
-				L14:	sspush 26368;
-					invokestatic 18;		// javacard/framework/ISOException.throwIt(S)V
-				L15:	sload 4;
+					if_scmpeq L9;
+				L8:	sspush 26368;
+					invokestatic 70;		// javacard/framework/ISOException.throwIt(S)V
+				L9:	sload 4;
 					sstore 9;
-				L16:	getfield_a_this 11;		// reference bankwallet/WalletPinCrypto.pin
+					getfield_a_this 11;		// reference bankwallet/WalletPinCrypto.pin
 					aload_2;
 					sload 7;
 					sload 6;
-					invokevirtual 71;		// check([BSB)Z
-					ifne L21;
-				L17:	getfield_a_this 11;		// reference bankwallet/WalletPinCrypto.pin
-					invokevirtual 69;		// getTriesRemaining()B
+					invokevirtual 86;		// check([BSB)Z
+					ifne L13;
+				L10:	getfield_a_this 11;		// reference bankwallet/WalletPinCrypto.pin
+					invokevirtual 82;		// getTriesRemaining()B
 					sstore 10;
-				L18:	sload 10;
-					ifne L20;
-				L19:	sspush 27011;
-					invokestatic 18;		// javacard/framework/ISOException.throwIt(S)V
-				L20:	sspush 25536;
+					sload 10;
+					ifne L12;
+				L11:	sspush 27011;
+					invokestatic 70;		// javacard/framework/ISOException.throwIt(S)V
+				L12:	sspush 25536;
 					sload 10;
 					sor;
-					invokestatic 18;		// javacard/framework/ISOException.throwIt(S)V
-				L21:	invokestatic 39;		// javacard/framework/JCSystem.beginTransaction()V
+					invokestatic 70;		// javacard/framework/ISOException.throwIt(S)V
+				L13:	invokestatic 43;		// javacard/framework/JCSystem.beginTransaction()V
 					getfield_a_this 11;		// reference bankwallet/WalletPinCrypto.pin
 					aload_2;
 					sload 9;
 					sload 8;
-					invokevirtual 53;		// update([BSB)V
-					invokestatic 42;		// javacard/framework/JCSystem.commitTransaction()V
+					invokevirtual 58;		// update([BSB)V
+					invokestatic 46;		// javacard/framework/JCSystem.commitTransaction()V
 					getfield_a_this 11;		// reference bankwallet/WalletPinCrypto.pin
 					aload_2;
 					sload 9;
 					sload 8;
-					invokevirtual 71;		// check([BSB)Z
+					invokevirtual 86;		// check([BSB)Z
 					pop;
-					return;
+					goto L17;
+				L14:	astore 12;
+					jsr L16;
+				L15:	aload 12;
+					athrow;
+				L16:	astore 11;
+					aload_0;
+					aload_2;
+					invokevirtual 87;		// clearApduData([B)V
+					ret 11;
+				L17:	jsr L16;
+				L18:	return;
+			.exceptionTable {
+				// start_block end_block handler_block catch_type_index
+				L1 L14 L14 0;
+				L17 L18 L14 0;
+			}
 		}
 
-		.method  handleUnblockByPuk(Ljavacard/framework/APDU;)V 136 {
-			.stack 5;
-			.locals 3;
+		.method  handleUnblockByPuk(Ljavacard/framework/APDU;)V 137 {
+			.stack 4;
+			.locals 7;
 
 			.descriptor	Ljavacard/framework/APDU;	0.10;
 
 				L0:	aload_1;
-					invokevirtual 58;		// getBuffer()[B
+					invokevirtual 61;		// getBuffer()[B
 					astore_2;
-				L1:	aload_2;
+					aload_2;
 					sconst_2;
 					baload;
 					sstore_3;
-				L2:	sload_3;
-					ifeq L5;
-				L3:	sload_3;
+					sload_3;
+					ifeq L3;
+				L1:	sload_3;
 					sconst_1;
-					if_scmpeq L5;
-				L4:	sspush 27270;
-					invokestatic 18;		// javacard/framework/ISOException.throwIt(S)V
-				L5:	aload_1;
-					invokevirtual 35;		// setIncomingAndReceive()S
+					if_scmpeq L3;
+				L2:	sspush 27270;
+					invokestatic 70;		// javacard/framework/ISOException.throwIt(S)V
+				L3:	aload_1;
+					invokevirtual 48;		// setIncomingAndReceive()S
 					sstore 4;
-				L6:	getfield_b_this 10;		// byte bankwallet/WalletPinCrypto.pukTriesRemaining
-					ifne L8;
-				L7:	sspush 27012;
-					invokestatic 18;		// javacard/framework/ISOException.throwIt(S)V
-				L8:	sload 4;
+					getfield_b_this 10;		// boolean bankwallet/WalletPinCrypto.pukPersonalized
+					ifne L5;
+				L4:	sspush 27013;
+					invokestatic 70;		// javacard/framework/ISOException.throwIt(S)V
+				L5:	getfield_a_this 9;		// reference bankwallet/WalletPinCrypto.puk
+					invokevirtual 82;		// getTriesRemaining()B
+					ifne L7;
+				L6:	sspush 27012;
+					invokestatic 70;		// javacard/framework/ISOException.throwIt(S)V
+				L7:	sload 4;
 					bspush 8;
-					if_scmpne L10;
-				L9:	aload_2;
+					if_scmpne L9;
+				L8:	bspush 8;
+					goto L10;
+				L9:	sconst_0;
+				L10:	sstore 5;
+					getfield_a_this 9;		// reference bankwallet/WalletPinCrypto.puk
+					aload_2;
 					sconst_5;
-					getfield_a_this 8;		// reference bankwallet/WalletPinCrypto.adminPuk
-					sconst_0;
-					bspush 8;
-					invokestatic 72;		// javacard/framework/Util.arrayCompare([BS[BSS)B
-					ifeq L15;
-				L10:	getfield_b_this 10;		// byte bankwallet/WalletPinCrypto.pukTriesRemaining
-					ifle L12;
-				L11:	aload_0;
-					dup;
-					getfield_b 10;		// byte bankwallet/WalletPinCrypto.pukTriesRemaining
-					sconst_1;
-					ssub;
-					s2b;
-					putfield_b 10;		// byte bankwallet/WalletPinCrypto.pukTriesRemaining
-				L12:	getfield_b_this 10;		// byte bankwallet/WalletPinCrypto.pukTriesRemaining
+					sload 5;
+					invokevirtual 86;		// check([BSB)Z
 					ifne L14;
-				L13:	sspush 27012;
-					invokestatic 18;		// javacard/framework/ISOException.throwIt(S)V
-				L14:	sspush 25536;
-					getfield_b_this 10;		// byte bankwallet/WalletPinCrypto.pukTriesRemaining
+				L11:	getfield_a_this 9;		// reference bankwallet/WalletPinCrypto.puk
+					invokevirtual 82;		// getTriesRemaining()B
+					sstore 6;
+					sload 6;
+					ifne L13;
+				L12:	sspush 27012;
+					invokestatic 70;		// javacard/framework/ISOException.throwIt(S)V
+				L13:	sspush 25536;
+					sload 6;
 					sor;
-					invokestatic 18;		// javacard/framework/ISOException.throwIt(S)V
-				L15:	aload_0;
-					sconst_5;
-					putfield_b 10;		// byte bankwallet/WalletPinCrypto.pukTriesRemaining
-					invokestatic 39;		// javacard/framework/JCSystem.beginTransaction()V
+					invokestatic 70;		// javacard/framework/ISOException.throwIt(S)V
+				L14:	getfield_a_this 9;		// reference bankwallet/WalletPinCrypto.puk
+					invokevirtual 81;		// reset()V
+					invokestatic 43;		// javacard/framework/JCSystem.beginTransaction()V
 					sload_3;
 					sconst_1;
-					if_scmpne L17;
-				L16:	aload_0;
+					if_scmpne L16;
+				L15:	aload_0;
 					sconst_1;
-					putfield_b 9;		// boolean bankwallet/WalletPinCrypto.adminLocked
+					putfield_b 8;		// boolean bankwallet/WalletPinCrypto.adminLocked
 					getfield_a_this 11;		// reference bankwallet/WalletPinCrypto.pin
-					invokevirtual 68;		// reset()V
-					goto L18;
-				L17:	aload_0;
+					invokevirtual 81;		// reset()V
+					goto L17;
+				L16:	aload_0;
 					sconst_0;
-					putfield_b 9;		// boolean bankwallet/WalletPinCrypto.adminLocked
+					putfield_b 8;		// boolean bankwallet/WalletPinCrypto.adminLocked
 					getfield_a_this 11;		// reference bankwallet/WalletPinCrypto.pin
-					invokevirtual 73;		// resetAndUnblock()V
+					invokevirtual 88;		// resetAndUnblock()V
 					getfield_a_this 11;		// reference bankwallet/WalletPinCrypto.pin
 					getfield_a_this 7;		// reference bankwallet/WalletPinCrypto.defaultPin
 					sconst_0;
 					getfield_a_this 7;		// reference bankwallet/WalletPinCrypto.defaultPin
 					arraylength;
 					s2b;
-					invokevirtual 53;		// update([BSB)V
-				L18:	invokestatic 42;		// javacard/framework/JCSystem.commitTransaction()V
+					invokevirtual 58;		// update([BSB)V
+				L17:	invokestatic 46;		// javacard/framework/JCSystem.commitTransaction()V
+					goto L21;
+				L18:	astore 8;
+					jsr L20;
+				L19:	aload 8;
+					athrow;
+				L20:	astore 7;
+					aload_0;
+					aload_2;
+					invokevirtual 87;		// clearApduData([B)V
+					ret 7;
+				L21:	jsr L20;
+				L22:	return;
+			.exceptionTable {
+				// start_block end_block handler_block catch_type_index
+				L3 L18 L18 0;
+				L21 L22 L18 0;
+			}
+		}
+
+		.method  handlePersonalize(Ljavacard/framework/APDU;)V 138 {
+			.stack 4;
+			.locals 5;
+
+			.descriptor	Ljavacard/framework/APDU;	0.10;
+
+				L0:	aload_0;
+					invokevirtual 77;		// requirePinValidated()V
+					aload_1;
+					invokevirtual 61;		// getBuffer()[B
+					astore_2;
+					aload_2;
+					sconst_2;
+					baload;
+					sstore_3;
+				L1:	aload_1;
+					invokestatic 37;		// bankwallet/WalletPinCrypto.receiveAll(Ljavacard/framework/APDU;)S
+					sstore 4;
+					sload 4;
+					aload_1;
+					invokevirtual 38;		// getIncomingLength()S
+					if_scmpeq L3;
+				L2:	sspush 26368;
+					invokestatic 70;		// javacard/framework/ISOException.throwIt(S)V
+				L3:	sload_3;
+					ifne L9;
+				L4:	getfield_b_this 10;		// boolean bankwallet/WalletPinCrypto.pukPersonalized
+					ifeq L6;
+				L5:	sspush 27013;
+					invokestatic 70;		// javacard/framework/ISOException.throwIt(S)V
+				L6:	sload 4;
+					bspush 8;
+					if_scmpeq L8;
+				L7:	sspush 26368;
+					invokestatic 70;		// javacard/framework/ISOException.throwIt(S)V
+				L8:	invokestatic 43;		// javacard/framework/JCSystem.beginTransaction()V
+					getfield_a_this 9;		// reference bankwallet/WalletPinCrypto.puk
+					aload_2;
+					sconst_5;
+					bspush 8;
+					invokevirtual 58;		// update([BSB)V
+					aload_0;
+					sconst_1;
+					putfield_b 10;		// boolean bankwallet/WalletPinCrypto.pukPersonalized
+					invokestatic 46;		// javacard/framework/JCSystem.commitTransaction()V
+					goto L26;
+				L9:	sload_3;
+					sconst_1;
+					if_scmpne L15;
+				L10:	getfield_b_this 16;		// boolean bankwallet/WalletPinCrypto.issuerModulusSet
+					ifeq L12;
+				L11:	sspush 27013;
+					invokestatic 70;		// javacard/framework/ISOException.throwIt(S)V
+				L12:	sload 4;
+					sspush 128;
+					if_scmpeq L14;
+				L13:	sspush 26368;
+					invokestatic 70;		// javacard/framework/ISOException.throwIt(S)V
+				L14:	getfield_a_this 15;		// reference bankwallet/WalletPinCrypto.issuerKey
+					aload_2;
+					sconst_5;
+					sload 4;
+					invokeinterface 4 65 7;		// javacard/security/RSAPublicKey
+					aload_0;
+					sconst_1;
+					putfield_b 16;		// boolean bankwallet/WalletPinCrypto.issuerModulusSet
+					goto L26;
+				L15:	sload_3;
+					sconst_2;
+					if_scmpne L22;
+				L16:	getfield_b_this 17;		// boolean bankwallet/WalletPinCrypto.issuerExponentSet
+					ifeq L18;
+				L17:	sspush 27013;
+					invokestatic 70;		// javacard/framework/ISOException.throwIt(S)V
+				L18:	sload 4;
+					ifle L20;
+				L19:	sload 4;
+					sconst_4;
+					if_scmple L21;
+				L20:	sspush 26368;
+					invokestatic 70;		// javacard/framework/ISOException.throwIt(S)V
+				L21:	getfield_a_this 15;		// reference bankwallet/WalletPinCrypto.issuerKey
+					aload_2;
+					sconst_5;
+					sload 4;
+					invokeinterface 4 65 6;		// javacard/security/RSAPublicKey
+					aload_0;
+					sconst_1;
+					putfield_b 17;		// boolean bankwallet/WalletPinCrypto.issuerExponentSet
+					goto L26;
+				L22:	sspush 27270;
+					invokestatic 70;		// javacard/framework/ISOException.throwIt(S)V
+					goto L26;
+				L23:	astore 6;
+					jsr L25;
+				L24:	aload 6;
+					athrow;
+				L25:	astore 5;
+					aload_0;
+					aload_2;
+					invokevirtual 87;		// clearApduData([B)V
+					ret 5;
+				L26:	jsr L25;
+				L27:	return;
+			.exceptionTable {
+				// start_block end_block handler_block catch_type_index
+				L1 L23 L23 0;
+				L26 L27 L23 0;
+			}
+		}
+
+		.method  handleGetCreditChallenge(Ljavacard/framework/APDU;)V 139 {
+			.stack 5;
+			.locals 1;
+
+			.descriptor	Ljavacard/framework/APDU;	0.10;
+
+				L0:	aload_0;
+					invokevirtual 77;		// requirePinValidated()V
+					getfield_b_this 16;		// boolean bankwallet/WalletPinCrypto.issuerModulusSet
+					ifeq L2;
+				L1:	getfield_b_this 17;		// boolean bankwallet/WalletPinCrypto.issuerExponentSet
+					ifne L3;
+				L2:	sspush 27013;
+					invokestatic 70;		// javacard/framework/ISOException.throwIt(S)V
+				L3:	aload_1;
+					invokevirtual 61;		// getBuffer()[B
+					astore_2;
+					getfield_a_this 14;		// reference bankwallet/WalletPinCrypto.rng
+					getfield_a_this 13;		// reference bankwallet/WalletPinCrypto.creditChallenge
+					sconst_0;
+					bspush 8;
+					invokevirtual 89;		// generateData([BSS)V
+					getfield_a_this 12;		// reference bankwallet/WalletPinCrypto.transactionAuthorized
+					sconst_1;
+					sconst_1;
+					bastore;
+					getfield_a_this 13;		// reference bankwallet/WalletPinCrypto.creditChallenge
+					sconst_0;
+					aload_2;
+					sconst_0;
+					bspush 8;
+					invokestatic 36;		// javacard/framework/Util.arrayCopyNonAtomic([BS[BSS)S
+					pop;
+					aload_1;
+					sconst_0;
+					bspush 8;
+					invokevirtual 68;		// setOutgoingAndSend(SS)V
 					return;
 		}
 
-		.method  handleGetOrGenPublicKey(Ljavacard/framework/APDU;)V 137 {
+		.method  requireIssuerCreditSignature([BSS[BS)V 140 {
+			.stack 7;
+			.locals 1;
+
+				L0:	getfield_a_this 12;		// reference bankwallet/WalletPinCrypto.transactionAuthorized
+					sconst_1;
+					baload;
+					ifeq L3;
+				L1:	getfield_b_this 16;		// boolean bankwallet/WalletPinCrypto.issuerModulusSet
+					ifeq L3;
+				L2:	getfield_b_this 17;		// boolean bankwallet/WalletPinCrypto.issuerExponentSet
+					ifne L4;
+				L3:	sspush 27013;
+					invokestatic 70;		// javacard/framework/ISOException.throwIt(S)V
+				L4:	getfield_a_this 12;		// reference bankwallet/WalletPinCrypto.transactionAuthorized
+					sconst_1;
+					sconst_0;
+					bastore;
+					getfield_a_this 13;		// reference bankwallet/WalletPinCrypto.creditChallenge
+					sconst_0;
+					aload 4;
+					sload 5;
+					bspush 8;
+					invokestatic 36;		// javacard/framework/Util.arrayCopyNonAtomic([BS[BSS)S
+					pop;
+					getfield_a_this 13;		// reference bankwallet/WalletPinCrypto.creditChallenge
+					sconst_0;
+					bspush 8;
+					sconst_0;
+					invokestatic 84;		// javacard/framework/Util.arrayFillNonAtomic([BSSB)S
+					pop;
+					aload_1;
+					sload_2;
+					aload 4;
+					sload 5;
+					bspush 8;
+					sadd;
+					bspush 8;
+					invokestatic 36;		// javacard/framework/Util.arrayCopyNonAtomic([BS[BSS)S
+					pop;
+					getfield_a_this 18;		// reference bankwallet/WalletPinCrypto.issuerVerifier
+					getfield_a_this 15;		// reference bankwallet/WalletPinCrypto.issuerKey
+					sconst_2;
+					invokevirtual 90;		// init(Ljavacard/security/Key;B)V
+					getfield_a_this 18;		// reference bankwallet/WalletPinCrypto.issuerVerifier
+					aload 4;
+					sload 5;
+					bspush 16;
+					aload_1;
+					sload_3;
+					sspush 128;
+					invokevirtual 91;		// verify([BSS[BSS)Z
+					sstore 6;
+					aload 4;
+					sload 5;
+					bspush 16;
+					sconst_0;
+					invokestatic 84;		// javacard/framework/Util.arrayFillNonAtomic([BSSB)S
+					pop;
+					sload 6;
+					ifne L6;
+				L5:	sspush 27010;
+					invokestatic 70;		// javacard/framework/ISOException.throwIt(S)V
+				L6:	return;
+		}
+
+		.method  handleGetOrGenPublicKey(Ljavacard/framework/APDU;)V 141 {
 			.stack 3;
 			.locals 3;
 
 			.descriptor	Ljavacard/framework/APDU;	0.10;
 
 				L0:	aload_1;
-					invokevirtual 58;		// getBuffer()[B
+					invokevirtual 61;		// getBuffer()[B
 					astore_2;
-				L1:	aload_2;
+					aload_2;
 					sconst_2;
 					baload;
 					sstore_3;
+					sload_3;
+					ifne L2;
+				L1:	aload_0;
+					invokevirtual 77;		// requirePinValidated()V
+					getfield_a_this 19;		// reference bankwallet/WalletPinCrypto.rsaKeyPair
+					invokevirtual 74;		// genKeyPair()V
+					aload_0;
+					getfield_a_this 19;		// reference bankwallet/WalletPinCrypto.rsaKeyPair
+					invokevirtual 75;		// getPrivate()Ljavacard/security/PrivateKey;
+					checkcast 0 76;		// T_CLASSORINTERFACE javacard/security/RSAPrivateKey
+					putfield_a 20;		// reference bankwallet/WalletPinCrypto.rsaPrivateKey
+					aload_0;
+					getfield_a_this 19;		// reference bankwallet/WalletPinCrypto.rsaKeyPair
+					invokevirtual 78;		// getPublic()Ljavacard/security/PublicKey;
+					checkcast 0 65;		// T_CLASSORINTERFACE javacard/security/RSAPublicKey
+					putfield_a 21;		// reference bankwallet/WalletPinCrypto.rsaPublicKey
+					getfield_a_this 21;		// reference bankwallet/WalletPinCrypto.rsaPublicKey
+					aload_2;
+					sconst_0;
+					invokeinterface 3 65 5;		// javacard/security/RSAPublicKey
+					sstore 4;
+					aload_1;
+					sconst_0;
+					sload 4;
+					invokevirtual 68;		// setOutgoingAndSend(SS)V
+					goto L7;
 				L2:	sload_3;
-					ifne L6;
-				L3:	aload_0;
-					invokevirtual 20;		// requirePinValidated()V
-					getfield_a_this 13;		// reference bankwallet/WalletPinCrypto.rsaKeyPair
-					invokevirtual 59;		// genKeyPair()V
-					aload_0;
-					getfield_a_this 13;		// reference bankwallet/WalletPinCrypto.rsaKeyPair
-					invokevirtual 60;		// getPrivate()Ljavacard/security/PrivateKey;
-					checkcast 0 61;		// T_CLASSORINTERFACE javacard/security/RSAPrivateKey
-					putfield_a 14;		// reference bankwallet/WalletPinCrypto.rsaPrivateKey
-					aload_0;
-					getfield_a_this 13;		// reference bankwallet/WalletPinCrypto.rsaKeyPair
-					invokevirtual 63;		// getPublic()Ljavacard/security/PublicKey;
-					checkcast 0 64;		// T_CLASSORINTERFACE javacard/security/RSAPublicKey
-					putfield_a 15;		// reference bankwallet/WalletPinCrypto.rsaPublicKey
-					getfield_a_this 15;		// reference bankwallet/WalletPinCrypto.rsaPublicKey
-					aload_2;
-					sconst_0;
-					invokeinterface 3 64 5;		// javacard/security/RSAPublicKey
-					sstore 4;
-				L4:	aload_1;
-					sconst_0;
-					sload 4;
-					invokevirtual 17;		// setOutgoingAndSend(SS)V
-				L5:	goto L15;
-				L6:	sload_3;
 					sconst_1;
-					if_scmpne L10;
-				L7:	getfield_a_this 15;		// reference bankwallet/WalletPinCrypto.rsaPublicKey
+					if_scmpne L4;
+				L3:	getfield_a_this 21;		// reference bankwallet/WalletPinCrypto.rsaPublicKey
 					aload_2;
 					sconst_0;
-					invokeinterface 3 64 5;		// javacard/security/RSAPublicKey
+					invokeinterface 3 65 5;		// javacard/security/RSAPublicKey
 					sstore 4;
-				L8:	aload_1;
+					aload_1;
 					sconst_0;
 					sload 4;
-					invokevirtual 17;		// setOutgoingAndSend(SS)V
-				L9:	goto L15;
-				L10:	sload_3;
+					invokevirtual 68;		// setOutgoingAndSend(SS)V
+					goto L7;
+				L4:	sload_3;
 					sconst_2;
-					if_scmpne L14;
-				L11:	getfield_a_this 15;		// reference bankwallet/WalletPinCrypto.rsaPublicKey
+					if_scmpne L6;
+				L5:	getfield_a_this 21;		// reference bankwallet/WalletPinCrypto.rsaPublicKey
 					aload_2;
 					sconst_0;
-					invokeinterface 3 64 4;		// javacard/security/RSAPublicKey
+					invokeinterface 3 65 4;		// javacard/security/RSAPublicKey
 					sstore 4;
-				L12:	aload_1;
+					aload_1;
 					sconst_0;
 					sload 4;
-					invokevirtual 17;		// setOutgoingAndSend(SS)V
-				L13:	goto L15;
-				L14:	sspush 27270;
-					invokestatic 18;		// javacard/framework/ISOException.throwIt(S)V
-				L15:	return;
+					invokevirtual 68;		// setOutgoingAndSend(SS)V
+					goto L7;
+				L6:	sspush 27270;
+					invokestatic 70;		// javacard/framework/ISOException.throwIt(S)V
+				L7:	return;
 		}
 
-		.method  signRsa([BSS[BS)S 138 {
+		.method  signRsa([BSS[BS)S 142 {
 			.stack 6;
 			.locals 0;
 
-				L0:	getfield_a_this 16;		// reference bankwallet/WalletPinCrypto.rsaSigner
-					getfield_a_this 14;		// reference bankwallet/WalletPinCrypto.rsaPrivateKey
+				L0:	getfield_a_this 22;		// reference bankwallet/WalletPinCrypto.rsaSigner
+					getfield_a_this 20;		// reference bankwallet/WalletPinCrypto.rsaPrivateKey
 					sconst_1;
-					invokevirtual 74;		// init(Ljavacard/security/Key;B)V
-					getfield_a_this 16;		// reference bankwallet/WalletPinCrypto.rsaSigner
+					invokevirtual 90;		// init(Ljavacard/security/Key;B)V
+					getfield_a_this 22;		// reference bankwallet/WalletPinCrypto.rsaSigner
 					aload_1;
 					sload_2;
 					sload_3;
 					aload 4;
 					sload 5;
-					invokevirtual 75;		// sign([BSS[BS)S
+					invokevirtual 92;		// sign([BSS[BS)S
 					sreturn;
 		}
 

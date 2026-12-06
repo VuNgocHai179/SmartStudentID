@@ -79,7 +79,7 @@ class CampusServiceManager {
         logStore.append(actionType, buffer, ISO7816.OFFSET_CDATA);
         JCSystem.commitTransaction();
 
-        short sigLen = crypto.signRsa(buffer, ISO7816.OFFSET_CDATA, dataLen, buffer, (short) 0);
+        short sigLen = crypto.signReceipt(buffer, dataLen);
         apdu.setOutgoingAndSend((short) 0, sigLen);
     }
 
@@ -117,7 +117,7 @@ class CampusServiceManager {
         }
         JCSystem.commitTransaction();
 
-        short sigLen = crypto.signRsa(buffer, ISO7816.OFFSET_CDATA, dataLen, buffer, (short) 0);
+        short sigLen = crypto.signReceipt(buffer, dataLen);
         apdu.setOutgoingAndSend((short) 0, sigLen);
     }
 }
