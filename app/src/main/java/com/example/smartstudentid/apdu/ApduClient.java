@@ -53,7 +53,10 @@ public class ApduClient {
     // The bridge whose card answered the last SELECT, or null when there is no card session.
     // Every other command goes only there, because PIN state and balance belong to that one card.
     private volatile String cardSession = null;
-    private volatile String transientWalletPin = null;
+    // Kept as chars so a logout or a new card can overwrite them; callers still get a String copy
+    private volatile char[] transientWalletPin = null;
+    // Session the bridge gives a card that passed its RSA challenge; student records are only read with it
+    private volatile String studentToken = null;
     private volatile boolean autoWalletPinSyncBlocked = false;
     private final Gson gson = new Gson();
 
@@ -101,11 +104,13 @@ public class ApduClient {
     }
 
     public String getTransientWalletPin() {
-        return transientWalletPin;
+        char[] pin = transientWalletPin;
+        return pin != null ? new String(pin) : null;
     }
 
     public void setTransientWalletPin(String walletPin) {
-        this.transientWalletPin = walletPin;
+        clearTransientWalletPin();
+        this.transientWalletPin = walletPin != null ? walletPin.toCharArray() : null;
         if (walletPin != null) {
             this.autoWalletPinSyncBlocked = false;
         }
@@ -188,7 +193,7 @@ public class ApduClient {
      */
     public synchronized CardResponse openWalletWithKnownPin(String campusPin) {
         boolean guess = transientWalletPin == null;
-        String pin = guess ? campusPin : transientWalletPin;
+        String pin = guess ? campusPin : getTransientWalletPin();
         if (pin == null || pin.isEmpty() || (guess && autoWalletPinSyncBlocked)) {
             return null;
         }
@@ -205,7 +210,7 @@ public class ApduClient {
         if (verified.isSuccess()) {
             setTransientWalletPin(pin);
         } else if (verified.connectionError() == null) {
-            transientWalletPin = null;
+            clearTransientWalletPin();
             autoWalletPinSyncBlocked = true;
         }
         return verified;
@@ -302,6 +307,7 @@ public class ApduClient {
             conn.setConnectTimeout(1800);
             conn.setReadTimeout(apduReadTimeoutMs(frame));
             conn.setRequestProperty("Content-Type", "application/json; charset=utf-8");
+            authorize(conn);
             conn.setDoOutput(true);
 
             byte[] payload = ("{\"apdu\":\"" + cmdHex.replace(" ", "") + "\"}").getBytes(StandardCharsets.UTF_8);
@@ -400,7 +406,8 @@ public class ApduClient {
 
     public HttpJsonResult activateVirtualCardWithResult(String studentId, String pipeDelimitedInfo, String pin) {
         activeSelectedAidHex = "";
-        transientWalletPin = null;
+        clearTransientWalletPin();
+        studentToken = null;
         autoWalletPinSyncBlocked = false;
         String json = String.format("{\"studentId\":\"%s\",\"studentInfo\":\"%s\",\"pin\":\"%s\"}",
                 escapeJsonString(studentId), escapeJsonString(pipeDelimitedInfo), escapeJsonString(pin));
@@ -479,7 +486,78 @@ public class ApduClient {
         obj.addProperty("challengeId", challengeId != null ? challengeId.trim() : "");
         obj.addProperty("studentId", studentId != null ? studentId.trim() : "");
         obj.addProperty("signatureHex", signatureHex != null ? signatureHex.trim() : "");
-        return postJsonWithResult("/api/auth/verify-challenge", obj.toString());
+        HttpJsonResult result = postJsonWithResult("/api/auth/verify-challenge", obj.toString());
+        String token = result.isOk() ? studentTokenOf(result.body) : null;
+        if (token != null) studentToken = token;
+        return result;
+    }
+
+    /** The studentToken of a verify-challenge reply, or null when the card was not verified. */
+    static String studentTokenOf(String body) {
+        try {
+            JsonObject obj = JsonParser.parseString(body).getAsJsonObject();
+            boolean verified = obj.has("verified") && obj.get("verified").getAsBoolean();
+            if (!verified || !obj.has("studentToken") || obj.get("studentToken").isJsonNull()) return null;
+            String token = obj.get("studentToken").getAsString().trim();
+            return token.isEmpty() ? null : token;
+        } catch (Exception e) {
+            return null;
+        }
+    }
+
+    /**
+     * Forgets the student session of the card that logged in, and the wallet PIN kept for it, so requests after a
+     * logout are no longer sent as that student.
+     */
+    public void clearStudentSession() {
+        String token = studentToken;
+        studentToken = null;
+        clearTransientWalletPin();
+        if (token != null) {
+            // The bridge drops the session at once, so a copied token stops working too
+            String base = serverBaseUrl;
+            logoutRunner.execute(() -> sendStudentLogout(base, token));
+        }
+    }
+
+    /** Runs the logout request off the calling thread; tests run it in place. */
+    static java.util.concurrent.Executor logoutRunner = task -> {
+        Thread t = new Thread(task, "student-logout");
+        t.setDaemon(true);
+        t.start();
+    };
+
+    private static void sendStudentLogout(String baseUrl, String token) {
+        HttpURLConnection conn = null;
+        try {
+            conn = (HttpURLConnection) new URL(baseUrl + "/api/auth/student-logout").openConnection();
+            conn.setRequestMethod("POST");
+            conn.setConnectTimeout(2000);
+            conn.setReadTimeout(3500);
+            conn.setDoOutput(true);
+            conn.setRequestProperty("Content-Type", "application/json");
+            conn.setRequestProperty("Authorization", "Bearer " + token);
+            try (java.io.OutputStream os = conn.getOutputStream()) {
+                os.write("{}".getBytes(StandardCharsets.UTF_8));
+            }
+            conn.getResponseCode();
+        } catch (Exception ignored) {
+            // The session still ends on the bridge when it expires
+        } finally {
+            if (conn != null) conn.disconnect();
+        }
+    }
+
+    private void clearTransientWalletPin() {
+        char[] pin = transientWalletPin;
+        transientWalletPin = null;
+        if (pin != null) java.util.Arrays.fill(pin, '\0');
+    }
+
+    /** Sends the student session, when there is one, with a request to the bridge. */
+    private void authorize(HttpURLConnection conn) {
+        String token = studentToken;
+        if (token != null) conn.setRequestProperty("Authorization", "Bearer " + token);
     }
 
     /**
@@ -647,6 +725,7 @@ public class ApduClient {
             conn.setConnectTimeout(2500);
             conn.setReadTimeout(4000);
             conn.setRequestProperty("Content-Type", "application/json; charset=utf-8");
+            authorize(conn);
             conn.setDoOutput(true);
             byte[] payload = jsonBody.getBytes(StandardCharsets.UTF_8);
             // Streaming mode stops HttpURLConnection from resending the body by itself.
@@ -691,9 +770,10 @@ public class ApduClient {
         }
     }
 
-    public void syncWalletTransactionToServerDb(WalletTransactionRecord tx) {
-        if (tx == null) return;
-        postJsonSilently("/api/wallet", gson.toJson(tx));
+    /** True when the bridge stored the transaction; the card has already applied it either way. */
+    public boolean syncWalletTransactionToServerDb(WalletTransactionRecord tx) {
+        if (tx == null) return false;
+        return postJsonWithResult("/api/wallet", gson.toJson(tx)).isOk();
     }
 
     public List<WalletTransactionRecord> fetchWalletTransactionsByStudent(String studentId) {
@@ -820,6 +900,7 @@ public class ApduClient {
             conn.setRequestMethod(method);
             conn.setConnectTimeout(2200);
             conn.setReadTimeout("GET".equals(method) ? 4000 : 15000);
+            authorize(conn);
             if (jsonBody != null && ("POST".equals(method) || "PUT".equals(method))) {
                 conn.setRequestProperty("Content-Type", "application/json; charset=utf-8");
                 conn.setDoOutput(true);
@@ -887,6 +968,7 @@ public class ApduClient {
             conn.setRequestMethod("GET");
             conn.setConnectTimeout(2000);
             conn.setReadTimeout(3500);
+            authorize(conn);
             if (conn.getResponseCode() == 200) {
                 try (InputStream is = conn.getInputStream()) {
                     return new String(StreamUtils.readFully(is), StandardCharsets.UTF_8);

@@ -10,6 +10,8 @@ import androidx.security.crypto.MasterKey;
 import com.example.smartstudentid.model.StudentCardRecord;
 import com.google.gson.Gson;
 
+import java.util.concurrent.Callable;
+
 /**
  * Implements strict OWASP MASVS-STORAGE Client-Server separation:
  * 1. The Android phone NEVER stores a shared database of all students. It ONLY caches
@@ -34,23 +36,36 @@ public class EncryptedCacheManager {
     private EncryptedCacheManager(Context context) {
         Context appContext = context.getApplicationContext();
 
-        SharedPreferences prefs;
-        try {
+        this.securePrefs = openSecurePrefs(() -> {
             MasterKey masterKey = new MasterKey.Builder(appContext)
                     .setKeyScheme(MasterKey.KeyScheme.AES256_GCM)
                     .build();
-
-            prefs = EncryptedSharedPreferences.create(
+            return EncryptedSharedPreferences.create(
                     appContext,
                     ENCRYPTED_PREFS_FILE,
                     masterKey,
                     EncryptedSharedPreferences.PrefKeyEncryptionScheme.AES256_SIV,
                     EncryptedSharedPreferences.PrefValueEncryptionScheme.AES256_GCM
             );
-        } catch (Exception e) {
-            prefs = appContext.getSharedPreferences(ENCRYPTED_PREFS_FILE, Context.MODE_PRIVATE);
+        }, () -> appContext.deleteSharedPreferences(ENCRYPTED_PREFS_FILE));
+    }
+
+    /**
+     * Opens the encrypted store. When the keystore key no longer opens the file (restored backup, key
+     * removed), the file is deleted and opened once more. If that fails too, the session lives in memory
+     * only: the PIN hash and the profile are never written to a plain preferences file.
+     */
+    static SharedPreferences openSecurePrefs(Callable<SharedPreferences> open, Runnable wipe) {
+        try {
+            return open.call();
+        } catch (Exception first) {
+            try {
+                wipe.run();
+                return open.call();
+            } catch (Exception second) {
+                return new InMemorySharedPreferences();
+            }
         }
-        this.securePrefs = prefs;
     }
 
     public static synchronized EncryptedCacheManager getInstance(Context context) {

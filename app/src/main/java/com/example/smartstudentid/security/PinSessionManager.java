@@ -26,8 +26,9 @@ public class PinSessionManager {
     private final EncryptedCacheManager cacheManager;
     private final SharedPreferences prefs;
 
-    // Transient in-memory copy of the verified PIN for silent background card verification
-    private static String transientVerifiedPin = null;
+    // Transient in-memory copy of the verified PIN for silent background card verification.
+    // Kept as chars so logout overwrites them; the String a caller gets stays until it is collected.
+    private static char[] transientVerifiedPin = null;
 
     public PinSessionManager(Context context) {
         this.cacheManager = EncryptedCacheManager.getInstance(context);
@@ -51,7 +52,7 @@ public class PinSessionManager {
                 .putInt(KEY_FAILED_UNLOCK_COUNT, 0)
                 .apply();
 
-        transientVerifiedPin = pin;
+        setTransientVerifiedPin(pin);
     }
 
     /**
@@ -74,7 +75,7 @@ public class PinSessionManager {
 
         if (CryptoManager.constantTimeEquals(expectedHash, actualHash)) {
             prefs.edit().putInt(KEY_FAILED_UNLOCK_COUNT, 0).apply();
-            transientVerifiedPin = inputPin;
+            setTransientVerifiedPin(inputPin);
             return true;
         } else {
             int fails = getFailedUnlockCount() + 1;
@@ -117,14 +118,28 @@ public class PinSessionManager {
     }
 
     public String getTransientVerifiedPin() {
-        return transientVerifiedPin;
+        char[] pin = transientVerifiedPin;
+        return pin != null ? new String(pin) : null;
+    }
+
+    static synchronized void setTransientVerifiedPin(String pin) {
+        wipeTransientVerifiedPin();
+        transientVerifiedPin = pin != null ? pin.toCharArray() : null;
+    }
+
+    /** Overwrites the in-memory PIN and returns the array that held it, for tests. */
+    static synchronized char[] wipeTransientVerifiedPin() {
+        char[] pin = transientVerifiedPin;
+        transientVerifiedPin = null;
+        if (pin != null) java.util.Arrays.fill(pin, '\0');
+        return pin;
     }
 
     /**
      * Completely wipes the active PIN session and cached student profile ("Switch Card" or Auto-Wipe).
      */
     public void clearSession() {
-        transientVerifiedPin = null;
+        wipeTransientVerifiedPin();
         prefs.edit()
                 .remove(KEY_HAS_ACTIVE_SESSION)
                 .remove(KEY_ACTIVE_STUDENT_ID)
@@ -134,5 +149,7 @@ public class PinSessionManager {
                 .remove(KEY_FAILED_UNLOCK_COUNT)
                 .apply();
         cacheManager.wipeStudentSessionCache();
+        // The bridge session belongs to the card that just logged out
+        com.example.smartstudentid.apdu.ApduClient.getInstance().clearStudentSession();
     }
 }

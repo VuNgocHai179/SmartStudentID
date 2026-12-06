@@ -5,7 +5,7 @@ import android.util.Base64;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.SecureRandom;
-import java.security.spec.KeySpec;
+import java.util.Arrays;
 import javax.crypto.SecretKey;
 import javax.crypto.SecretKeyFactory;
 import javax.crypto.spec.PBEKeySpec;
@@ -40,15 +40,19 @@ public final class CryptoManager {
      * Derives a 256-bit AES key from a student PIN and random salt using PBKDF2WithHmacSHA256.
      */
     public static SecretKey deriveKeyFromPin(String pin, byte[] salt) throws Exception {
-        KeySpec spec = new PBEKeySpec(
-                pin.toCharArray(),
-                salt,
-                PBKDF2_ITERATIONS,
-                KEY_LENGTH_BITS
-        );
-        SecretKeyFactory factory = SecretKeyFactory.getInstance(PBKDF2_ALGORITHM);
-        byte[] rawKey = factory.generateSecret(spec).getEncoded();
-        return new SecretKeySpec(rawKey, "AES");
+        char[] pinChars = pin.toCharArray();
+        PBEKeySpec spec = new PBEKeySpec(pinChars, salt, PBKDF2_ITERATIONS, KEY_LENGTH_BITS);
+        byte[] rawKey = null;
+        try {
+            SecretKeyFactory factory = SecretKeyFactory.getInstance(PBKDF2_ALGORITHM);
+            rawKey = factory.generateSecret(spec).getEncoded();
+            // SecretKeySpec keeps its own copy, so the temporary arrays can be overwritten
+            return new SecretKeySpec(rawKey, "AES");
+        } finally {
+            spec.clearPassword();
+            Arrays.fill(pinChars, '\0');
+            if (rawKey != null) Arrays.fill(rawKey, (byte) 0);
+        }
     }
 
     /**
@@ -57,9 +61,14 @@ public final class CryptoManager {
     public static String computePinVerifierHash(String pin, byte[] salt) {
         try {
             SecretKey key = deriveKeyFromPin(pin, salt);
-            MessageDigest sha256 = MessageDigest.getInstance("SHA-256");
-            byte[] digest = sha256.digest(key.getEncoded());
-            return Base64.encodeToString(digest, Base64.NO_WRAP);
+            byte[] encoded = key.getEncoded();
+            try {
+                MessageDigest sha256 = MessageDigest.getInstance("SHA-256");
+                byte[] digest = sha256.digest(encoded);
+                return Base64.encodeToString(digest, Base64.NO_WRAP);
+            } finally {
+                Arrays.fill(encoded, (byte) 0);
+            }
         } catch (Exception e) {
             return "";
         }

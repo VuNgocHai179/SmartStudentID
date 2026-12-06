@@ -30,6 +30,29 @@ public final class SecurityEnvironmentChecker {
     private SecurityEnvironmentChecker() {
     }
 
+    /** What the app does about the device it runs on. */
+    public enum Verdict { ALLOW, WARN, BLOCK }
+
+    /**
+     * A release build stops on a rooted device or with a debugger attached, because the PIN and the
+     * student session live in this process. A debug build only warns, so it can still be developed
+     * and demonstrated; an emulator only warns in every build.
+     */
+    public static Verdict assess(boolean rooted, boolean debuggerAttached, boolean emulator, boolean debuggableBuild) {
+        if (!debuggableBuild && (rooted || debuggerAttached)) return Verdict.BLOCK;
+        if (rooted || debuggerAttached || emulator) return Verdict.WARN;
+        return Verdict.ALLOW;
+    }
+
+    /** Vietnamese list of what was found, one finding per line. */
+    public static String describe(boolean rooted, boolean debuggerAttached, boolean emulator) {
+        StringBuilder sb = new StringBuilder();
+        if (rooted) sb.append("• Thiết bị có dấu hiệu đã root.\n");
+        if (debuggerAttached) sb.append("• Có trình gỡ lỗi (debugger) đang gắn vào ứng dụng.\n");
+        if (emulator) sb.append("• Ứng dụng đang chạy trên máy ảo (emulator).\n");
+        return sb.toString().trim();
+    }
+
     /**
      * Checks whether the device has root indicators (su binary, Magisk, or test-keys build tags).
      */

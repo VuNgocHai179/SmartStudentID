@@ -35,13 +35,23 @@ public class ApduClientTransportTest {
     private volatile String dropRequestsContaining;
     private volatile boolean readerEmpty;
     private volatile String statusJson = "{}";
+    private volatile String verifyJson = "{}";
+    /** Authorization header of each request, "" when it had none. */
+    private final List<String> authHeaders = new CopyOnWriteArrayList<>();
     /** A part of the command, then the card's answer to it. Other commands get 9000 without data. */
     private final Map<String, String> cardAnswers = new ConcurrentHashMap<>();
+    /** Request line of each request, such as "POST /api/apdu HTTP/1.1". */
+    private final List<String> requestLines = new CopyOnWriteArrayList<>();
+    private final java.util.concurrent.Executor realLogoutRunner = ApduClient.logoutRunner;
 
     @Before
     public void startBridge() throws Exception {
         ApduClient.candidateBaseUrls = new String[0]; // a real bridge may be running on this PC
         ApduClient.bridgeSearch = () -> null;
+        ApduClient.logoutRunner = Runnable::run; // the logout request is checked as soon as it is sent
+        java.lang.reflect.Field token = ApduClient.class.getDeclaredField("studentToken");
+        token.setAccessible(true);
+        token.set(client, null); // the client is shared by every test
         server = new ServerSocket(0, 50, InetAddress.getByName("127.0.0.1"));
         Thread t = new Thread(this::serve);
         t.setDaemon(true);
@@ -54,6 +64,103 @@ public class ApduClientTransportTest {
         server.close();
         ApduClient.candidateBaseUrls = knownBridges;
         ApduClient.bridgeSearch = realSearch;
+        ApduClient.logoutRunner = realLogoutRunner;
+    }
+
+    @Test
+    public void verifiedCardSessionIsSentWithEveryLaterRequest() {
+        assertTrue(client.selectCampusApplet().isSuccess());
+        assertEquals("", authHeaders.get(authHeaders.size() - 1));
+
+        verifyJson = "{\"verified\":true,\"studentId\":\"CT1\",\"studentToken\":\"tok123\"}";
+        assertTrue(client.verifyServerAuthChallenge("c1", "CT1", "00").isOk());
+        authHeaders.clear();
+
+        client.sendApdu((byte) 0x80, (byte) 0x30, (byte) 0, (byte) 0, null);
+        client.fetchBooksFromServerDb();
+        client.postJsonWithResult("/api/cards", "{}");
+
+        assertFalse(authHeaders.isEmpty());
+        for (String header : authHeaders) assertEquals("Bearer tok123", header);
+    }
+
+    @Test
+    public void loggingOutStopsSendingTheStudentSession() {
+        verifyJson = "{\"verified\":true,\"studentId\":\"CT1\",\"studentToken\":\"tok123\"}";
+        assertTrue(client.verifyServerAuthChallenge("c1", "CT1", "00").isOk());
+
+        client.clearStudentSession();
+        authHeaders.clear();
+        client.sendApdu((byte) 0x80, (byte) 0x30, (byte) 0, (byte) 0, null);
+        client.fetchBooksFromServerDb();
+
+        assertFalse(authHeaders.isEmpty());
+        for (String header : authHeaders) assertEquals("", header);
+    }
+
+    @Test
+    public void loggingOutEndsTheSessionOnTheBridgeAndWipesTheWalletPin() throws Exception {
+        verifyJson = "{\"verified\":true,\"studentId\":\"CT1\",\"studentToken\":\"tok123\"}";
+        assertTrue(client.verifyServerAuthChallenge("c1", "CT1", "00").isOk());
+        client.setTransientWalletPin("246810");
+        java.lang.reflect.Field f = ApduClient.class.getDeclaredField("transientWalletPin");
+        f.setAccessible(true);
+        char[] held = (char[]) f.get(client);
+        requestLines.clear();
+        authHeaders.clear();
+
+        client.clearStudentSession();
+
+        assertEquals(1, requestLines.size());
+        assertTrue(requestLines.get(0), requestLines.get(0).startsWith("POST /api/auth/student-logout"));
+        assertEquals("Bearer tok123", authHeaders.get(0));
+        assertNull(client.getTransientWalletPin());
+        assertEquals("\0\0\0\0\0\0", new String(held));
+        // Edge: a second logout has no session left to end and sends nothing
+        client.clearStudentSession();
+        assertEquals(1, requestLines.size());
+    }
+
+    @Test
+    public void walletTransactionTheBridgeDidNotStoreIsReported() {
+        com.example.smartstudentid.model.WalletTransactionRecord tx = new com.example.smartstudentid.model.WalletTransactionRecord(
+                "CT1", "CREDIT", 1000, 0, 1000, "REF-LOST", "Counter", "TopUp", 1L, "AB", true);
+        dropRequestsContaining = "REF-LOST";
+        assertFalse(client.syncWalletTransactionToServerDb(tx));
+        // Edge: a stored transaction is reported as synced
+        dropRequestsContaining = null;
+        assertTrue(client.syncWalletTransactionToServerDb(tx));
+        assertFalse(client.syncWalletTransactionToServerDb(null));
+    }
+
+    @Test
+    public void theNextCardLoginAfterALogoutSendsOnlyItsOwnSession() {
+        verifyJson = "{\"verified\":true,\"studentId\":\"CT1\",\"studentToken\":\"tok123\"}";
+        client.verifyServerAuthChallenge("c1", "CT1", "00");
+        client.clearStudentSession();
+        client.clearStudentSession(); // a second logout is harmless
+
+        verifyJson = "{\"verified\":true,\"studentId\":\"CT2\",\"studentToken\":\"tok456\"}";
+        assertTrue(client.verifyServerAuthChallenge("c2", "CT2", "00").isOk());
+        authHeaders.clear();
+        client.fetchBooksFromServerDb();
+
+        assertEquals("Bearer tok456", authHeaders.get(0));
+    }
+
+    @Test
+    public void refusedCardGetsNoSession() {
+        verifyJson = "{\"verified\":false,\"studentToken\":\"tok999\"}";
+        client.verifyServerAuthChallenge("c1", "CT1", "00");
+        authHeaders.clear();
+
+        client.fetchBooksFromServerDb();
+
+        assertEquals("", authHeaders.get(0));
+        assertNull(ApduClient.studentTokenOf("{\"verified\":true}"));
+        assertNull(ApduClient.studentTokenOf("{\"verified\":true,\"studentToken\":\" \"}"));
+        assertNull(ApduClient.studentTokenOf("not json"));
+        assertEquals("abc", ApduClient.studentTokenOf("{\"verified\":true,\"studentToken\":\"abc\"}"));
     }
 
     @Test
@@ -295,12 +402,17 @@ public class ApduClientTransportTest {
             try (Socket s = server.accept()) {
                 BufferedReader in = new BufferedReader(new InputStreamReader(s.getInputStream(), StandardCharsets.UTF_8));
                 int length = 0;
+                String auth = "";
                 String requestLine = in.readLine();
                 for (String line = in.readLine(); line != null && !line.isEmpty(); line = in.readLine()) {
                     if (line.toLowerCase().startsWith("content-length:")) {
                         length = Integer.parseInt(line.substring(15).trim());
+                    } else if (line.toLowerCase().startsWith("authorization:")) {
+                        auth = line.substring(14).trim();
                     }
                 }
+                authHeaders.add(auth);
+                requestLines.add(requestLine != null ? requestLine : "");
                 char[] body = new char[length];
                 int read = 0;
                 while (read < length) read += in.read(body, read, length - read);
@@ -310,7 +422,8 @@ public class ApduClientTransportTest {
                 if (drop != null && text.contains(drop)) continue;
                 boolean noCard = readerEmpty && requestLine.contains("/api/apdu");
                 String json = noCard ? "{\"errorCode\":\"NO_CARD\"}"
-                        : requestLine.contains("/api/status") ? statusJson : cardAnswer(text);
+                        : requestLine.contains("/api/status") ? statusJson
+                        : requestLine.contains("/api/auth/verify-challenge") ? verifyJson : cardAnswer(text);
                 s.getOutputStream().write(("HTTP/1.1 " + (noCard ? "409 Conflict" : "200 OK")
                         + "\r\nConnection: close\r\nContent-Length: " + json.length()
                         + "\r\n\r\n" + json).getBytes(StandardCharsets.UTF_8));

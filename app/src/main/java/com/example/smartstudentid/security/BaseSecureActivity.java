@@ -1,5 +1,6 @@
 package com.example.smartstudentid.security;
 
+import android.content.pm.ApplicationInfo;
 import android.graphics.Color;
 import android.os.Build;
 import android.os.Bundle;
@@ -16,7 +17,7 @@ import androidx.core.view.WindowInsetsCompat;
 
 /**
  * Base activity enforcing Light Mode and MASVS-PLATFORM UI security (SEC-05).
- * Automatically sets WindowManager.LayoutParams.FLAG_SECURE to prevent screenshots,
+ * Sets WindowManager.LayoutParams.FLAG_SECURE by default to prevent screenshots,
  * screen recording, and sensitive information leakage in the Recent Apps switcher.
  *
  * It also enables edge-to-edge rendering and exposes {@link #applySafeAreaPadding(View, boolean, boolean)}
@@ -33,9 +34,39 @@ public abstract class BaseSecureActivity extends AppCompatActivity {
         super.onCreate(savedInstanceState);
         WindowCompat.setDecorFitsSystemWindows(getWindow(), false);
         configureEdgeToEdgeSystemBars();
-        // Keep FLAG_SECURE off by default during development/projector live demo so Android Studio
-        // Device Mirroring & Scrcpy can display the UI instead of a black screen.
-        applyFlagSecure(false);
+        // Screens with the PIN, the profile and the wallet stay out of screenshots, recordings and
+        // the Recent Apps preview. The profile screen has a switch to turn it off for a projector demo.
+        applyFlagSecure(true);
+        checkEnvironmentOnce();
+    }
+
+    private static boolean environmentChecked = false;
+
+    /** Runs the root, debugger and emulator checks once per process and acts on the verdict. */
+    private void checkEnvironmentOnce() {
+        if (environmentChecked) return;
+        environmentChecked = true;
+        boolean rooted = SecurityEnvironmentChecker.isDeviceRooted();
+        boolean debugger = SecurityEnvironmentChecker.isDebuggerAttached();
+        boolean emulator = SecurityEnvironmentChecker.isRunningOnEmulator();
+        boolean debuggable = (getApplicationInfo().flags & ApplicationInfo.FLAG_DEBUGGABLE) != 0;
+        SecurityEnvironmentChecker.Verdict verdict =
+                SecurityEnvironmentChecker.assess(rooted, debugger, emulator, debuggable);
+        if (verdict == SecurityEnvironmentChecker.Verdict.ALLOW) return;
+        String findings = SecurityEnvironmentChecker.describe(rooted, debugger, emulator);
+        boolean block = verdict == SecurityEnvironmentChecker.Verdict.BLOCK;
+        androidx.appcompat.app.AlertDialog.Builder dialog = new androidx.appcompat.app.AlertDialog.Builder(this)
+                .setTitle(block ? "Không thể chạy trên thiết bị này" : "Cảnh báo môi trường không an toàn")
+                .setMessage(findings + (block
+                        ? "\n\nỨng dụng sẽ đóng để bảo vệ mã PIN và phiên thẻ."
+                        : "\n\nMã PIN và dữ liệu thẻ có thể bị đọc trên thiết bị này."))
+                .setCancelable(!block);
+        if (block) {
+            dialog.setPositiveButton("Đóng", (d, w) -> finishAffinity());
+        } else {
+            dialog.setPositiveButton("Đã hiểu", null);
+        }
+        dialog.show();
     }
 
     @SuppressWarnings("deprecation")

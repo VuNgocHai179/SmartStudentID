@@ -325,29 +325,14 @@ public class SecurityOptLabFragment extends Fragment {
         }
 
         if (isCredit) {
-            if (selectedFundingSource != null && (selectedFundingSource.contains("Quầy")
-                    || selectedFundingSource.contains("Tài vụ"))) {
-                Toast.makeText(requireContext(),
-                        "Nạp tiền mặt tại quầy chỉ được thực hiện bởi Quản trị viên trên trang quản trị web của máy chủ (cổng 8080).",
-                        Toast.LENGTH_LONG).show();
-                return;
-            }
-            if (rawAmount < MIN_CREDIT_VND || rawAmount > MAX_CREDIT_VND) {
-                Toast.makeText(requireContext(),
-                        "Hạn mức nạp từ 10.000 đ đến 20.000.000 đ cho mỗi giao dịch.",
-                        Toast.LENGTH_LONG).show();
-                return;
-            }
-            if ((long) currentLiveBalance + rawAmount > MAX_WALLET_BALANCE_VND) {
-                Toast.makeText(requireContext(),
-                        "Số dư sau nạp vượt hạn mức tối đa của ví (50.000.000 đ).",
-                        Toast.LENGTH_LONG).show();
-                return;
-            }
-            int amount = (int) rawAmount;
-            String desc = "Nạp tiền vào ví qua " + selectedFundingSource;
-            showBankConfirmationDialog(true, amount, selectedFundingSource, desc);
-        } else {
+            // The card adds money only with an issuer signature over its challenge, which the phone cannot make
+            Toast.makeText(requireContext(),
+                    "Nạp tiền vào ví cần chữ ký của đơn vị phát hành nên chỉ thực hiện tại quầy, "
+                            + "trên trang quản trị web của máy chủ (cổng 8080).",
+                    Toast.LENGTH_LONG).show();
+            return;
+        }
+        {
             if (rawAmount < MIN_DEBIT_VND || rawAmount > MAX_DEBIT_VND) {
                 Toast.makeText(requireContext(),
                         "Hạn mức thanh toán từ 1.000 đ đến 10.000.000 đ cho mỗi giao dịch.",
@@ -669,10 +654,10 @@ public class SecurityOptLabFragment extends Fragment {
                     sigHex,
                     rsaVerified
             );
-            client.syncWalletTransactionToServerDb(tx);
+            boolean serverSynced = client.syncWalletTransactionToServerDb(tx);
 
             long elapsedMs = System.currentTimeMillis() - startMs;
-            return WalletOpResult.success(tx, balanceAfter, rsaVerified, opResp.getSwHex(), elapsedMs);
+            return WalletOpResult.success(tx, balanceAfter, rsaVerified, opResp.getSwHex(), elapsedMs, serverSynced);
         }, (result, mainBlockedMs, totalMs) -> {
             if (submitting != null && submitting.length > 0) {
                 submitting[0] = false;
@@ -708,7 +693,8 @@ public class SecurityOptLabFragment extends Fragment {
 
             currentLiveBalance = result.newBalance;
             renderBalanceText();
-            tvWalletSyncBadge.setText("● Đang hoạt động");
+            // The card has applied the transaction; the bridge may not have recorded it
+            tvWalletSyncBadge.setText(result.serverSynced ? "● Đang hoạt động" : "● Chưa đồng bộ máy chủ");
             tvWalletStatus.setVisibility(View.GONE);
 
             lastCompletedTx = result.tx;
@@ -725,8 +711,10 @@ public class SecurityOptLabFragment extends Fragment {
             loadWalletTransactions();
             Toast.makeText(requireContext(),
                     (result.tx.isCredit() ? "Nạp +" : "Thanh toán -")
-                            + formatVnd(result.tx.getAmount()) + " (" + result.tx.getTxRef() + ")",
-                    Toast.LENGTH_SHORT).show();
+                            + formatVnd(result.tx.getAmount()) + " (" + result.tx.getTxRef() + ")"
+                            + (result.serverSynced ? ""
+                            : ". Thẻ đã ghi giao dịch nhưng chưa đồng bộ được với máy chủ; hãy báo quầy kiểm tra."),
+                    result.serverSynced ? Toast.LENGTH_SHORT : Toast.LENGTH_LONG).show();
         });
     }
 
@@ -1232,10 +1220,11 @@ public class SecurityOptLabFragment extends Fragment {
         final String swHex;
         final long elapsedMs;
         final int remainingPinTries;
+        final boolean serverSynced;
 
         private WalletOpResult(boolean success, String errorMessage, WalletTransactionRecord tx,
                                int newBalance, boolean rsaVerified, String swHex, long elapsedMs,
-                               int remainingPinTries) {
+                               int remainingPinTries, boolean serverSynced) {
             this.success = success;
             this.errorMessage = errorMessage;
             this.tx = tx;
@@ -1244,20 +1233,21 @@ public class SecurityOptLabFragment extends Fragment {
             this.swHex = swHex;
             this.elapsedMs = elapsedMs;
             this.remainingPinTries = remainingPinTries;
+            this.serverSynced = serverSynced;
         }
 
         static WalletOpResult success(WalletTransactionRecord tx, int newBalance,
-                                      boolean rsaVerified, String swHex, long elapsedMs) {
-            return new WalletOpResult(true, null, tx, newBalance, rsaVerified, swHex, elapsedMs, -1);
+                                      boolean rsaVerified, String swHex, long elapsedMs, boolean serverSynced) {
+            return new WalletOpResult(true, null, tx, newBalance, rsaVerified, swHex, elapsedMs, -1, serverSynced);
         }
 
         static WalletOpResult wrongPin(int tries) {
             return new WalletOpResult(false, "Mã PIN Ví không đúng • Còn " + tries + " lần thử",
-                    null, 0, false, null, 0, tries);
+                    null, 0, false, null, 0, tries, false);
         }
 
         static WalletOpResult failure(String errorMessage) {
-            return new WalletOpResult(false, errorMessage, null, 0, false, null, 0, -1);
+            return new WalletOpResult(false, errorMessage, null, 0, false, null, 0, -1, false);
         }
     }
 }
