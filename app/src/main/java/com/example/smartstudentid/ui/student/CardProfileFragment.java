@@ -376,7 +376,6 @@ public class CardProfileFragment extends Fragment {
                 Bitmap generated = ImageOptimizer.generateSampleStudentAvatar(
                         extractInitials(res.getRecord().getFullName()), 150);
                 downloadedAvatar = ImageOptimizer.compressToOptimizedWebP(generated);
-                ApduClient.getInstance().uploadAvatarInChunks(downloadedAvatar);
                 generated.recycle();
             }
             encryptedCacheManager.saveAvatarBytes(downloadedAvatar);
@@ -476,9 +475,18 @@ public class CardProfileFragment extends Fragment {
                 return;
             }
             tvError.setVisibility(View.GONE);
+            if (etOldPin.getText() != null) etOldPin.getText().clear();
+            if (etNewPin.getText() != null) etNewPin.getText().clear();
+            if (etConfirmNewPin.getText() != null) etConfirmNewPin.getText().clear();
             dialog.dismiss();
             executeChangePinOnCard(oldPin, newPin);
         });
+        dialog.setOnDismissListener(d -> {
+            if (etOldPin.getText() != null) etOldPin.getText().clear();
+            if (etNewPin.getText() != null) etNewPin.getText().clear();
+            if (etConfirmNewPin.getText() != null) etConfirmNewPin.getText().clear();
+        });
+        BaseSecureActivity.applyWindowFlagSecure(dialog.getWindow(), true);
         dialog.show();
     }
 
@@ -573,11 +581,21 @@ public class CardProfileFragment extends Fragment {
 
         if (getActivity() instanceof BaseSecureActivity) {
             BaseSecureActivity secureActivity = (BaseSecureActivity) getActivity();
-            swFlagSecure.setChecked(secureActivity.isFlagSecureEnabled());
-            swFlagSecure.setOnCheckedChangeListener((buttonView, isChecked) ->
-                    secureActivity.applyFlagSecure(isChecked));
+            if (!secureActivity.isDebuggableBuild()) {
+                swFlagSecure.setVisibility(View.GONE);
+                BaseSecureActivity.applyWindowFlagSecure(dialog.getWindow(), true);
+            } else {
+                boolean currentSecure = secureActivity.isFlagSecureEnabled();
+                swFlagSecure.setChecked(currentSecure);
+                BaseSecureActivity.applyWindowFlagSecure(dialog.getWindow(), currentSecure);
+                swFlagSecure.setOnCheckedChangeListener((buttonView, isChecked) -> {
+                    secureActivity.applyFlagSecure(isChecked);
+                    BaseSecureActivity.applyWindowFlagSecure(dialog.getWindow(), isChecked);
+                });
+            }
         } else {
             swFlagSecure.setEnabled(false);
+            BaseSecureActivity.applyWindowFlagSecure(dialog.getWindow(), true);
         }
 
         final long[] lastWindowEpoch = new long[]{-1L};
@@ -607,6 +625,9 @@ public class CardProfileFragment extends Fragment {
             identityQrHandler.removeCallbacksAndMessages(null);
             identityQrTickRunnable = null;
             identityQrDialog = null;
+            if (getActivity() instanceof BaseSecureActivity) {
+                ((BaseSecureActivity) getActivity()).applyFlagSecure(true);
+            }
         });
 
         identityQrDialog = dialog;

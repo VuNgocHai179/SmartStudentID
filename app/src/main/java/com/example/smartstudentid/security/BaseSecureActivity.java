@@ -1,10 +1,12 @@
 package com.example.smartstudentid.security;
 
+import android.app.Dialog;
 import android.content.pm.ApplicationInfo;
 import android.graphics.Color;
 import android.os.Build;
 import android.os.Bundle;
 import android.view.View;
+import android.view.Window;
 import android.view.WindowManager;
 
 import androidx.annotation.Nullable;
@@ -127,17 +129,50 @@ public abstract class BaseSecureActivity extends AppCompatActivity {
     }
 
     /**
-     * Enables or disables FLAG_SECURE on the current activity window.
+     * Returns true when this build is marked debuggable; release builds force FLAG_SECURE on.
      */
-    public void applyFlagSecure(boolean enable) {
-        this.flagSecureEnabled = enable;
+    public boolean isDebuggableBuild() {
+        return (getApplicationInfo().flags & ApplicationInfo.FLAG_DEBUGGABLE) != 0;
+    }
+
+    static boolean resolveFlagSecure(boolean requested, boolean debuggableBuild) {
+        return requested || !debuggableBuild;
+    }
+
+    /**
+     * Applies or clears FLAG_SECURE on any Activity or Dialog window.
+     */
+    public static void applyWindowFlagSecure(@Nullable Window window, boolean enable) {
+        if (window == null) {
+            return;
+        }
         if (enable) {
-            getWindow().setFlags(
+            window.setFlags(
                     WindowManager.LayoutParams.FLAG_SECURE,
                     WindowManager.LayoutParams.FLAG_SECURE
             );
         } else {
-            getWindow().clearFlags(WindowManager.LayoutParams.FLAG_SECURE);
+            window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE);
+        }
+    }
+
+    /**
+     * Enables or disables FLAG_SECURE on the current activity window.
+     * Release builds keep FLAG_SECURE enforced even if a caller requests false.
+     */
+    public void applyFlagSecure(boolean enable) {
+        boolean effective = resolveFlagSecure(enable, isDebuggableBuild());
+        this.flagSecureEnabled = effective;
+        applyWindowFlagSecure(getWindow(), effective);
+    }
+
+    /**
+     * Ensures a Dialog window inherits the activity's FLAG_SECURE protection (Dialog surfaces do not
+     * automatically inherit WindowManager flags from their host Activity on Android).
+     */
+    public void applyDialogFlagSecure(@Nullable Dialog dialog) {
+        if (dialog != null) {
+            applyWindowFlagSecure(dialog.getWindow(), resolveFlagSecure(flagSecureEnabled, isDebuggableBuild()));
         }
     }
 

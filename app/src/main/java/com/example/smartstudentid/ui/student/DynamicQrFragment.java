@@ -61,7 +61,6 @@ import java.util.Locale;
  * Fetches open sessions matching the student's semester enrollments and supports:
  * 1) Scanning the lecturer's rotating HMAC QR via CameraX (QR_SCAN)
  * 2) Entering the 6-digit backup code shown on the projector (OTP_CODE)
- * 3) Tapping the classroom card reader bound strictly to an open session (CARD_READER)
  * Every check-in executes a 4-layer server pre-check, signs a canonical 10-byte payload
  * with on-card RSA-1024 (INS 0x31, P1=0x01), and verifies all 5 security layers on BridgeServer.
  */
@@ -375,27 +374,17 @@ public class DynamicQrFragment extends Fragment {
             MaterialButton btnOtp = buildActionChipButton("Mã 6 số", false, false);
             btnOtp.setOnClickListener(v -> showOtpInputDialog(session));
 
-            MaterialButton btnCard = buildActionChipButton("Đầu đọc thẻ", false, true);
-            btnCard.setOnClickListener(v -> executeVerifiedAttendanceCheckIn(
-                    "CARD_READER", session.getSessionId(), "", ""));
-
             LinearLayout.LayoutParams b1Lp = new LinearLayout.LayoutParams(
                     0, Math.round(42f * density), 1f);
-            b1Lp.setMarginEnd(Math.round(6f * density));
+            b1Lp.setMarginEnd(Math.round(8f * density));
             btnQr.setLayoutParams(b1Lp);
 
             LinearLayout.LayoutParams b2Lp = new LinearLayout.LayoutParams(
                     0, Math.round(42f * density), 1f);
-            b2Lp.setMarginEnd(Math.round(6f * density));
             btnOtp.setLayoutParams(b2Lp);
-
-            LinearLayout.LayoutParams b3Lp = new LinearLayout.LayoutParams(
-                    0, Math.round(42f * density), 1.15f);
-            btnCard.setLayoutParams(b3Lp);
 
             actionsRow.addView(btnQr);
             actionsRow.addView(btnOtp);
-            actionsRow.addView(btnCard);
             inner.addView(actionsRow);
         }
 
@@ -463,7 +452,7 @@ public class DynamicQrFragment extends Fragment {
         etOtp.setLayoutParams(lp);
         container.addView(etOtp);
 
-        new AlertDialog.Builder(requireContext())
+        AlertDialog otpDialog = new AlertDialog.Builder(requireContext())
                 .setTitle("Điểm danh bằng mã 6 số")
                 .setView(container)
                 .setPositiveButton("Xác nhận", (dialog, which) -> {
@@ -477,7 +466,9 @@ public class DynamicQrFragment extends Fragment {
                     executeVerifiedAttendanceCheckIn("OTP_CODE", session.getSessionId(), "", otp);
                 })
                 .setNegativeButton("Hủy", null)
-                .show();
+                .create();
+        com.example.smartstudentid.security.BaseSecureActivity.applyWindowFlagSecure(otpDialog.getWindow(), true);
+        otpDialog.show();
     }
 
     private void executeVerifiedAttendanceCheckIn(String method, int sessionId,

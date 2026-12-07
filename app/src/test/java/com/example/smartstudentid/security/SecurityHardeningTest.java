@@ -9,6 +9,8 @@ import static org.junit.Assert.assertTrue;
 
 import android.content.SharedPreferences;
 
+import com.example.smartstudentid.apdu.ApduClient;
+
 import org.junit.After;
 import org.junit.Test;
 
@@ -96,5 +98,27 @@ public class SecurityHardeningTest {
         // Edge: another PIN gives another key, and deriving again gives the same one
         assertFalse(java.util.Arrays.equals(expected, CryptoManager.deriveKeyFromPin("123457", salt).getEncoded()));
         assertArrayEquals(key, CryptoManager.deriveKeyFromPin("123456", salt).getEncoded());
+    }
+
+    @Test
+    public void releaseBuildCannotDisableFlagSecureAndApduRedactsSecretData() {
+        assertTrue(BaseSecureActivity.resolveFlagSecure(false, false));
+        assertTrue(BaseSecureActivity.resolveFlagSecure(true, false));
+        assertTrue(BaseSecureActivity.resolveFlagSecure(true, true));
+        assertFalse(BaseSecureActivity.resolveFlagSecure(false, true));
+
+        byte[] verifyPin = new byte[]{(byte) 0x80, 0x10, 0x00, 0x00, 0x06, '1', '2', '3', '4', '5', '6'};
+        assertTrue(ApduClient.carriesSecret(verifyPin));
+        String safeVerify = ApduClient.safeCommandHex(verifyPin);
+        assertEquals("80 10 00 00 06 ** ** ** ** ** **", safeVerify);
+        assertFalse(safeVerify.contains("31 32"));
+
+        byte[] setPuk = new byte[]{(byte) 0x80, 0x16, 0x00, 0x00, 0x08, '1', '2', '3', '4', '5', '6', '7', '8'};
+        assertTrue(ApduClient.carriesSecret(setPuk));
+        assertTrue(ApduClient.safeCommandHex(setPuk).startsWith("80 16 00 00 08 **"));
+
+        byte[] getMod = new byte[]{(byte) 0x80, 0x13, 0x01, 0x00, 0x00};
+        assertFalse(ApduClient.carriesSecret(getMod));
+        assertEquals("80 13 01 00 00", ApduClient.safeCommandHex(getMod));
     }
 }

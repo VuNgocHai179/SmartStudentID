@@ -147,8 +147,13 @@ public class ApduClient {
     }
 
     private CardResponse verifyPin(String pin) {
-        return sendApdu(ApduCommands.CLA_SMART_STUDENT, ApduCommands.INS_VERIFY_PIN,
-                (byte) 0x00, (byte) 0x00, pin.getBytes(StandardCharsets.UTF_8));
+        byte[] pinBytes = pin.getBytes(StandardCharsets.UTF_8);
+        try {
+            return sendApdu(ApduCommands.CLA_SMART_STUDENT, ApduCommands.INS_VERIFY_PIN,
+                    (byte) 0x00, (byte) 0x00, pinBytes);
+        } finally {
+            Arrays.fill(pinBytes, (byte) 0);
+        }
     }
 
     public synchronized CardResponse changeCampusPin(String oldPin, String newPin) {
@@ -176,12 +181,18 @@ public class ApduClient {
         byte[] oldBytes = oldPin.getBytes(StandardCharsets.UTF_8);
         byte[] newBytes = newPin.getBytes(StandardCharsets.UTF_8);
         byte[] payload = new byte[2 + oldBytes.length + newBytes.length];
-        payload[0] = (byte) oldBytes.length;
-        System.arraycopy(oldBytes, 0, payload, 1, oldBytes.length);
-        payload[1 + oldBytes.length] = (byte) newBytes.length;
-        System.arraycopy(newBytes, 0, payload, 2 + oldBytes.length, newBytes.length);
-        return sendApdu(ApduCommands.CLA_SMART_STUDENT, ApduCommands.INS_CHANGE_PIN,
-                (byte) 0x00, (byte) 0x00, payload);
+        try {
+            payload[0] = (byte) oldBytes.length;
+            System.arraycopy(oldBytes, 0, payload, 1, oldBytes.length);
+            payload[1 + oldBytes.length] = (byte) newBytes.length;
+            System.arraycopy(newBytes, 0, payload, 2 + oldBytes.length, newBytes.length);
+            return sendApdu(ApduCommands.CLA_SMART_STUDENT, ApduCommands.INS_CHANGE_PIN,
+                    (byte) 0x00, (byte) 0x00, payload);
+        } finally {
+            Arrays.fill(oldBytes, (byte) 0);
+            Arrays.fill(newBytes, (byte) 0);
+            Arrays.fill(payload, (byte) 0);
+        }
     }
 
     /**
@@ -216,6 +227,53 @@ public class ApduClient {
         return verified;
     }
 
+    private static final byte[] HEX_ASCII = "0123456789ABCDEF".getBytes(StandardCharsets.US_ASCII);
+
+    public static boolean carriesSecret(byte[] frame) {
+        if (frame == null || frame.length <= 5 || (frame[0] & 0xFF) != 0x80) {
+            return false;
+        }
+        int ins = frame[1] & 0xFF;
+        if (ins == 0x10 || ins == 0x11 || ins == 0x12) {
+            return true;
+        }
+        return ins == 0x16 && (frame[2] & 0xFF) == 0x00;
+    }
+
+    public static String safeCommandHex(byte[] frame) {
+        if (frame == null) {
+            return "";
+        }
+        if (!carriesSecret(frame)) {
+            return ApduCommands.bytesToHex(frame);
+        }
+        StringBuilder sb = new StringBuilder(frame.length * 3);
+        for (int i = 0; i < frame.length; i++) {
+            if (i > 0) sb.append(' ');
+            if (i < 5) {
+                sb.append(String.format("%02X", frame[i] & 0xFF));
+            } else {
+                sb.append("**");
+            }
+        }
+        return sb.toString();
+    }
+
+    private static byte[] buildApduJsonPayload(byte[] frame) {
+        byte[] prefix = "{\"apdu\":\"".getBytes(StandardCharsets.US_ASCII);
+        byte[] suffix = "\"}".getBytes(StandardCharsets.US_ASCII);
+        byte[] payload = new byte[prefix.length + frame.length * 2 + suffix.length];
+        System.arraycopy(prefix, 0, payload, 0, prefix.length);
+        int pos = prefix.length;
+        for (byte b : frame) {
+            int v = b & 0xFF;
+            payload[pos++] = HEX_ASCII[v >>> 4];
+            payload[pos++] = HEX_ASCII[v & 0x0F];
+        }
+        System.arraycopy(suffix, 0, payload, pos, suffix.length);
+        return payload;
+    }
+
     /**
      * Transmits a raw APDU frame. A SELECT looks for a bridge (the current one, then the other known ones); later
      * commands go only to the card that answered it. Only a card answers: without one the result is
@@ -224,37 +282,44 @@ public class ApduClient {
      */
     public synchronized CardResponse transmitRawFrame(byte[] frame) {
         long startNs = System.nanoTime();
-        String cmdHex = ApduCommands.bytesToHex(frame);
-        boolean isSelect = frame.length >= 5
-                && frame[0] == ApduCommands.CLA_ISO && frame[1] == ApduCommands.INS_SELECT;
+        boolean secret = carriesSecret(frame);
+        String safeCmdHex = safeCommandHex(frame);
+        try {
+            boolean isSelect = frame.length >= 5
+                    && frame[0] == ApduCommands.CLA_ISO && frame[1] == ApduCommands.INS_SELECT;
 
-        if (isSelect) {
-            endCardSession();
-            CardResponse resp = discoverCard(cmdHex, frame, startNs);
-            if (resp == null) {
-                return withoutCard(ApduCommands.SW_NO_READER, cmdHex, startNs);
+            if (isSelect) {
+                endCardSession();
+                CardResponse resp = discoverCard(safeCmdHex, frame, startNs);
+                if (resp == null) {
+                    return withoutCard(ApduCommands.SW_NO_READER, safeCmdHex, startNs);
+                }
+                int lc = frame[4] & 0xFF;
+                if (resp.isSuccess() && frame.length >= 5 + lc) {
+                    activeSelectedAidHex = ApduCommands.bytesToHexCompact(Arrays.copyOfRange(frame, 5, 5 + lc));
+                }
+                return resp;
             }
-            int lc = frame[4] & 0xFF;
-            if (resp.isSuccess() && frame.length >= 5 + lc) {
-                activeSelectedAidHex = ApduCommands.bytesToHexCompact(Arrays.copyOfRange(frame, 5, 5 + lc));
+
+            if (cardSession == null) {
+                CardResponse selected = selectCampusApplet();
+                if (!selected.isSuccess()) {
+                    return selected;
+                }
+            }
+            CardResponse resp = tryTransmitApdu(cardSession, safeCmdHex, frame, startNs);
+            if (resp == null) {
+                resp = withoutCard(ApduCommands.SW_NO_RESPONSE, safeCmdHex, startNs);
+            }
+            if (resp.getSw() == ApduCommands.SW_NO_RESPONSE || resp.getSw() == ApduCommands.SW_NO_CARD) {
+                endCardSession();
             }
             return resp;
-        }
-
-        if (cardSession == null) {
-            CardResponse selected = selectCampusApplet();
-            if (!selected.isSuccess()) {
-                return selected;
+        } finally {
+            if (secret && frame != null) {
+                Arrays.fill(frame, (byte) 0);
             }
         }
-        CardResponse resp = tryTransmitApdu(cardSession, cmdHex, frame, startNs);
-        if (resp == null) {
-            resp = withoutCard(ApduCommands.SW_NO_RESPONSE, cmdHex, startNs);
-        }
-        if (resp.getSw() == ApduCommands.SW_NO_RESPONSE || resp.getSw() == ApduCommands.SW_NO_CARD) {
-            endCardSession();
-        }
-        return resp;
     }
 
     private void endCardSession() {
@@ -299,7 +364,8 @@ public class ApduClient {
         return generatesKey ? 30000 : 10000;
     }
 
-    private CardResponse tryTransmitApdu(String baseUrl, String cmdHex, byte[] frame, long startNs) {
+    private CardResponse tryTransmitApdu(String baseUrl, String safeCmdHex, byte[] frame, long startNs) {
+        byte[] payload = buildApduJsonPayload(frame);
         try {
             URL url = new URL(baseUrl + "/api/apdu");
             HttpURLConnection conn = (HttpURLConnection) url.openConnection();
@@ -310,7 +376,6 @@ public class ApduClient {
             authorize(conn);
             conn.setDoOutput(true);
 
-            byte[] payload = ("{\"apdu\":\"" + cmdHex.replace(" ", "") + "\"}").getBytes(StandardCharsets.UTF_8);
             // Streaming mode stops HttpURLConnection from resending the body by itself.
             conn.setFixedLengthStreamingMode(payload.length);
             try (OutputStream os = conn.getOutputStream()) {
@@ -319,7 +384,7 @@ public class ApduClient {
 
             int status = conn.getResponseCode();
             if (status == HttpURLConnection.HTTP_CONFLICT) {
-                return withoutCard(ApduCommands.SW_NO_CARD, cmdHex, startNs);
+                return withoutCard(ApduCommands.SW_NO_CARD, safeCmdHex, startNs);
             }
             if (status == 200) {
                 try (InputStream is = conn.getInputStream()) {
@@ -330,10 +395,12 @@ public class ApduClient {
                     long elapsedMs = (System.nanoTime() - startNs) / 1_000_000;
                     String rawRespHex = ApduCommands.bytesToHex(dataBytes)
                             + (dataBytes.length > 0 ? " " : "") + String.format("%04X", sw);
-                    return new CardResponse(dataBytes, sw, elapsedMs, cmdHex, rawRespHex);
+                    return new CardResponse(dataBytes, sw, elapsedMs, safeCmdHex, rawRespHex);
                 }
             }
         } catch (Exception ignored) {
+        } finally {
+            Arrays.fill(payload, (byte) 0);
         }
         return null;
     }

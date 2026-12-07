@@ -61,7 +61,8 @@ public class LoginPinActivity extends BaseSecureActivity {
     private boolean rsaChallengePassed = false;
 
     private Dialog activePinDialog;
-    private final StringBuilder currentPinInput = new StringBuilder();
+    private final char[] currentPinInput = new char[CardPin.LENGTH];
+    private int currentPinLength = 0;
     private boolean isSubmittingPin = false;
     private final android.os.Handler nfcPollHandler = new android.os.Handler(android.os.Looper.getMainLooper());
     private boolean isPollingActive = false;
@@ -217,6 +218,11 @@ public class LoginPinActivity extends BaseSecureActivity {
         tvNfcPromptSubtitle.setText(problem);
     }
 
+    private void clearCurrentPinInput() {
+        java.util.Arrays.fill(currentPinInput, '\0');
+        currentPinLength = 0;
+    }
+
     /**
      * Displays the clean modal PIN keypad popup dialog showing the target student's name.
      */
@@ -225,7 +231,7 @@ public class LoginPinActivity extends BaseSecureActivity {
             return;
         }
 
-        currentPinInput.setLength(0);
+        clearCurrentPinInput();
         isSubmittingPin = false;
         View popupView = LayoutInflater.from(this).inflate(R.layout.dialog_pin_pad, null, false);
 
@@ -265,14 +271,14 @@ public class LoginPinActivity extends BaseSecureActivity {
             final char digitChar = (char) ('0' + i);
             View keyBtn = popupView.findViewById(digitIds[i]);
             keyBtn.setOnClickListener(v -> {
-                if (isSubmittingPin || currentPinInput.length() >= CardPin.LENGTH) {
+                if (isSubmittingPin || currentPinLength >= CardPin.LENGTH) {
                     return;
                 }
-                currentPinInput.append(digitChar);
+                currentPinInput[currentPinLength++] = digitChar;
                 tvError.setText("");
-                renderPinDots(dotsContainer, currentPinInput.length());
+                renderPinDots(dotsContainer, currentPinLength);
 
-                if (currentPinInput.length() == CardPin.LENGTH) {
+                if (currentPinLength == CardPin.LENGTH) {
                     submitTypedPin(dialog, dotsContainer, tvError);
                 }
             });
@@ -283,16 +289,20 @@ public class LoginPinActivity extends BaseSecureActivity {
             if (isSubmittingPin) {
                 return;
             }
-            if (currentPinInput.length() > 0) {
-                currentPinInput.deleteCharAt(currentPinInput.length() - 1);
-                renderPinDots(dotsContainer, currentPinInput.length());
+            if (currentPinLength > 0) {
+                currentPinInput[--currentPinLength] = '\0';
+                renderPinDots(dotsContainer, currentPinLength);
             }
         });
 
         btnClose.setOnClickListener(v -> dialog.dismiss());
-        dialog.setOnDismissListener(d -> isSubmittingPin = false);
+        dialog.setOnDismissListener(d -> {
+            isSubmittingPin = false;
+            clearCurrentPinInput();
+        });
 
         activePinDialog = dialog;
+        applyDialogFlagSecure(dialog);
         dialog.show();
     }
 
@@ -320,8 +330,8 @@ public class LoginPinActivity extends BaseSecureActivity {
             return;
         }
         isSubmittingPin = true;
-        String pin = currentPinInput.toString();
-        currentPinInput.setLength(0);
+        String pin = new String(currentPinInput, 0, currentPinLength);
+        clearCurrentPinInput();
         submitPinFromPopup(pin, dialog, dotsContainer, tvError);
     }
 
@@ -442,7 +452,7 @@ public class LoginPinActivity extends BaseSecureActivity {
                 });
             } else {
                 isSubmittingPin = false;
-                currentPinInput.setLength(0);
+                clearCurrentPinInput();
                 renderPinDots(dotsContainer, 0);
                 if (!pinSessionManager.hasActiveSession()) {
                     // Auto-Wipe triggered after 3 failed attempts
@@ -560,7 +570,7 @@ public class LoginPinActivity extends BaseSecureActivity {
                 openStudentMainScreen();
             } else {
                 CardResponse resp = outcome.pinResponse;
-                currentPinInput.setLength(0);
+                clearCurrentPinInput();
                 renderPinDots(dotsContainer, 0);
                 if (resp != null && resp.isCardLocked()) {
                     rsaChallengePassed = false;
@@ -634,6 +644,7 @@ public class LoginPinActivity extends BaseSecureActivity {
                 .setCancelable(false)
                 .setPositiveButton("Đổi PIN & Tiếp tục", null)
                 .create();
+        applyDialogFlagSecure(forceDlg);
 
         forceDlg.setOnShowListener(d -> forceDlg.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v -> {
             String newPin = etNewPin.getText().toString().trim();
@@ -650,6 +661,8 @@ public class LoginPinActivity extends BaseSecureActivity {
                 etConfirmPin.setError("Xác nhận mã PIN không khớp!");
                 return;
             }
+            if (etNewPin.getText() != null) etNewPin.getText().clear();
+            if (etConfirmPin.getText() != null) etConfirmPin.getText().clear();
             forceDlg.dismiss();
             ApduThreadPool.getInstance().execute(() -> {
                 ApduClient client = ApduClient.getInstance();

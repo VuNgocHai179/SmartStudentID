@@ -412,6 +412,7 @@ public class SecurityOptLabFragment extends Fragment {
             showWalletPinKeypadPopup(isCredit, amount, counterparty, description);
         });
 
+        com.example.smartstudentid.security.BaseSecureActivity.applyWindowFlagSecure(dialog.getWindow(), true);
         dialog.show();
     }
 
@@ -440,7 +441,8 @@ public class SecurityOptLabFragment extends Fragment {
         tvSubtitle.setText((isCredit ? "+" : "-") + formatVnd(amount) + " • " + counterparty);
         renderWalletPinDots(dotsContainer, 0);
 
-        final StringBuilder typedPin = new StringBuilder();
+        final char[] typedPin = new char[CardPin.LENGTH];
+        final int[] typedPinLen = {0};
         final boolean[] submitting = {false};
 
         int[] digitIds = {
@@ -451,17 +453,18 @@ public class SecurityOptLabFragment extends Fragment {
             final char digitChar = (char) ('0' + i);
             View keyBtn = popupView.findViewById(digitIds[i]);
             keyBtn.setOnClickListener(v -> {
-                if (submitting[0] || typedPin.length() >= CardPin.LENGTH) {
+                if (submitting[0] || typedPinLen[0] >= CardPin.LENGTH) {
                     return;
                 }
-                typedPin.append(digitChar);
+                typedPin[typedPinLen[0]++] = digitChar;
                 tvError.setText("");
-                renderWalletPinDots(dotsContainer, typedPin.length());
+                renderWalletPinDots(dotsContainer, typedPinLen[0]);
 
-                if (typedPin.length() == CardPin.LENGTH) {
+                if (typedPinLen[0] == CardPin.LENGTH) {
                     submitting[0] = true;
-                    String pin = typedPin.toString();
-                    typedPin.setLength(0);
+                    String pin = new String(typedPin, 0, typedPinLen[0]);
+                    java.util.Arrays.fill(typedPin, '\0');
+                    typedPinLen[0] = 0;
                     executeWalletOperation(
                             isCredit, amount, counterparty, description, pin,
                             pinDialog, dotsContainer, tvError, submitting);
@@ -474,17 +477,19 @@ public class SecurityOptLabFragment extends Fragment {
             if (submitting[0]) {
                 return;
             }
-            if (typedPin.length() > 0) {
-                typedPin.deleteCharAt(typedPin.length() - 1);
-                renderWalletPinDots(dotsContainer, typedPin.length());
+            if (typedPinLen[0] > 0) {
+                typedPin[--typedPinLen[0]] = '\0';
+                renderWalletPinDots(dotsContainer, typedPinLen[0]);
             }
         });
 
         btnClose.setOnClickListener(v -> pinDialog.dismiss());
         pinDialog.setOnDismissListener(d -> {
             submitting[0] = false;
-            typedPin.setLength(0);
+            java.util.Arrays.fill(typedPin, '\0');
+            typedPinLen[0] = 0;
         });
+        com.example.smartstudentid.security.BaseSecureActivity.applyWindowFlagSecure(pinDialog.getWindow(), true);
         pinDialog.show();
     }
 
@@ -898,9 +903,18 @@ public class SecurityOptLabFragment extends Fragment {
                 return;
             }
             tvError.setVisibility(View.GONE);
+            if (etOldPin.getText() != null) etOldPin.getText().clear();
+            if (etNewPin.getText() != null) etNewPin.getText().clear();
+            if (etConfirmNewPin.getText() != null) etConfirmNewPin.getText().clear();
             dialog.dismiss();
             executeChangeWalletPin(oldPin, newPin);
         });
+        dialog.setOnDismissListener(d -> {
+            if (etOldPin.getText() != null) etOldPin.getText().clear();
+            if (etNewPin.getText() != null) etNewPin.getText().clear();
+            if (etConfirmNewPin.getText() != null) etConfirmNewPin.getText().clear();
+        });
+        com.example.smartstudentid.security.BaseSecureActivity.applyWindowFlagSecure(dialog.getWindow(), true);
         dialog.show();
     }
 
