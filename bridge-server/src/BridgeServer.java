@@ -1190,7 +1190,7 @@ public class BridgeServer {
 
             long nowSec = System.currentTimeMillis() / 1000L;
             AttendancePrecheckResult v = validateAttendancePreconditions(
-                    studentId, sessionId, method, qrPayload, otpCode, nowSec);
+                    studentId, sessionId, method, qrPayload, otpCode, nowSec, hasValidAdminSession(exchange));
             if (!v.ok) {
                 String errJson = String.format(
                         "{\"ok\":false,\"errorCode\":\"%s\",\"message\":\"%s\",\"serverNowSec\":%d}",
@@ -1232,9 +1232,10 @@ public class BridgeServer {
                 sendJson(exchange, 400, "{\"ok\":false,\"errorCode\":\"MISSING_STUDENT_ID\",\"message\":\"Thiếu mã sinh viên.\"}");
                 return;
             }
+            if (requireViewer(exchange, studentId) == null) return;
 
             AttendancePrecheckResult v = validateAttendancePreconditions(
-                    studentId, sessionId, method, qrPayload, otpCode, nowSec);
+                    studentId, sessionId, method, qrPayload, otpCode, nowSec, hasValidAdminSession(exchange));
             if (!v.ok) {
                 String errJson = String.format(
                         "{\"ok\":false,\"errorCode\":\"%s\",\"message\":\"%s\",\"serverNowSec\":%d}",
@@ -5403,7 +5404,10 @@ public class BridgeServer {
     static boolean isIssuerOnlyApdu(byte[] cmd) {
         if (cmd == null || cmd.length < 2 || (cmd[0] & 0xFF) != 0x80) return false;
         int ins = cmd[1] & 0xFF;
-        return ins == 0x12 || ins == 0x16 || ins == 0x40 || ins == 0x43;
+        if (ins == 0x12 || ins == 0x16 || ins == 0x20 || ins == 0x22 || ins == 0x40 || ins == 0x43) {
+            return true;
+        }
+        return ins == 0x13 && cmd.length >= 3 && (cmd[2] & 0xFF) == 0x00;
     }
 
     private static boolean hasValidAdminSession(HttpExchange exchange) {
@@ -6508,7 +6512,8 @@ public class BridgeServer {
     }
 
     private static AttendancePrecheckResult validateAttendancePreconditions(
-            String studentId, int sessionId, String method, String qrPayload, String otpCode, long nowSec) {
+            String studentId, int sessionId, String method, String qrPayload, String otpCode,
+            long nowSec, boolean allowCardReaderMethod) {
         String normMethod = method != null ? method.trim().toUpperCase(Locale.ROOT) : "";
         if (!"QR_SCAN".equals(normMethod) && !"OTP_CODE".equals(normMethod) && !"CARD_READER".equals(normMethod)) {
             return AttendancePrecheckResult.fail(400, "INVALID_METHOD", "Phương thức điểm danh không hợp lệ.");
@@ -6549,9 +6554,9 @@ public class BridgeServer {
         }
 
         String cardStatus = DatabaseManager.getCardStatus(studentId);
-        if ("REVOKED".equals(cardStatus) || "EXPIRED".equals(cardStatus)) {
+        if ("REVOKED".equals(cardStatus) || "EXPIRED".equals(cardStatus) || "PIN_LOCKED".equals(cardStatus)) {
             return AttendancePrecheckResult.fail(403, "CARD_REVOKED",
-                    "Thẻ sinh viên đã bị thu hồi hoặc hết hạn, không thể điểm danh.");
+                    "Thẻ sinh viên đã bị khóa, thu hồi hoặc hết hạn, không thể điểm danh.");
         }
 
         long resolvedSlot = 0L;
@@ -6589,6 +6594,10 @@ public class BridgeServer {
             }
             resolvedSlot = 0L;
         } else {
+            if (!allowCardReaderMethod) {
+                return AttendancePrecheckResult.fail(403, "CARD_READER_ADMIN_ONLY",
+                        "Điểm danh bằng đầu đọc chỉ được thực hiện tại máy giảng viên/quản trị. Sinh viên vui lòng quét QR hoặc nhập mã 6 số.");
+            }
             resolvedSlot = 0L;
         }
 

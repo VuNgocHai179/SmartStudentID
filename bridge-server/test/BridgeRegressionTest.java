@@ -1253,11 +1253,11 @@ public class BridgeRegressionTest {
             assertSw("6982", apdu("8040000088" + hex(body) + hex(s.sign())));
             assertEquals(String.valueOf(before + 20000), String.valueOf(card.walletBalance));
         });
-        check("phones may not send PUK, personalisation or top-up commands to a card", () -> {
-            for (String c : new String[]{"8012000008", "8016000008", "8040000088", "8043000000"}) {
+        check("phones may not send PUK, personalisation, profile writes, keygen or top-up commands to a card", () -> {
+            for (String c : new String[]{"8012000008", "8016000008", "8020000003", "8022000004", "8013000000", "8040000088", "8043000000"}) {
                 assertTrue(c, BridgeServer.isIssuerOnlyApdu(bytes(c)));
             }
-            for (String c : new String[]{"8010000006", "8041000008", "8042000000", "8021000000", SELECT_CAMPUS, "0012000000"}) {
+            for (String c : new String[]{"8010000006", "8013010000", "8013020000", "8041000008", "8042000000", "8021000000", SELECT_CAMPUS, "0012000000"}) {
                 assertTrue(c, !BridgeServer.isIssuerOnlyApdu(bytes(c)));
             }
             assertTrue("short", !BridgeServer.isIssuerOnlyApdu(new byte[]{(byte) 0x80}));
@@ -1589,7 +1589,7 @@ public class BridgeRegressionTest {
             insert(blank);
             String student = "Bearer " + BridgeServer.newStudentSession(SID);
             assertHas(http("POST", "/api/apdu", "{\"apdu\":\"8010000006313233343536\"}", student), "403|", "CARD_NOT_ISSUED");
-            assertHas(http("POST", "/api/apdu", "{\"apdu\":\"80200000034142\"}", student), "403|", "CARD_NOT_ISSUED");
+            assertHas(http("POST", "/api/apdu", "{\"apdu\":\"8021000000\"}", student), "403|", "CARD_NOT_ISSUED");
             // Edge: the pre-login commands still reach the card
             assertHas(http("POST", "/api/apdu", "{\"apdu\":\"" + SELECT_CAMPUS + "\"}", null), "200|");
         });
@@ -1644,6 +1644,53 @@ public class BridgeRegressionTest {
             assertSw("9000", apdu(SELECT_CAMPUS));
             assertSw("9000", apdu("8010000006313233343536"));
             assertEquals(b, apdu("8021010000"));
+        });
+        check("a student cannot send INS 20 over /api/apdu to overwrite another student's profile", () -> {
+            newCard("123456", false);
+            mount(SID, INFO);
+            DatabaseManager.upsertCardAtomic("VICTIM", "Real Victim", "01/01/2003", "CT7C", "CNTT", "123456",
+                    false, 80, 0, "", "", "", true);
+            String own = "Bearer " + BridgeServer.newStudentSession(SID);
+            byte[] spoof = "VICTIM|Fake Name|01/01/2003|CT7C|CNTT".getBytes(StandardCharsets.UTF_8);
+            String apduCmd = String.format("80200000%02X%s", spoof.length, hex(spoof));
+            assertHas(http("POST", "/api/apdu", "{\"apdu\":\"" + apduCmd + "\"}", own), "403|", "ISSUER_ONLY");
+            try (Connection c = DatabaseManager.getConnection();
+                 PreparedStatement ps = c.prepareStatement("SELECT full_name FROM cards WHERE student_id = 'VICTIM'");
+                 ResultSet rs = ps.executeQuery()) {
+                assertTrue("victim exists", rs.next());
+                assertEquals("Real Victim", rs.getString(1));
+            }
+        });
+        check("attendance checkin requires a student session and rejects CARD_READER from students", () -> {
+            newCard("123456", false);
+            mount(SID, INFO);
+            long now = System.currentTimeMillis() / 1000L;
+            exec("INSERT OR IGNORE INTO courses (course_code, course_name, lecturer_name, room) VALUES ('SEC999', 'Mobile Sec', 'GV', 'B101')");
+            exec("INSERT OR IGNORE INTO enrollments (student_id, course_code) VALUES ('" + SID + "', 'SEC999')");
+            exec("DELETE FROM attendance_sessions WHERE course_code = 'SEC999'");
+            try (Connection c = DatabaseManager.getConnection();
+                 PreparedStatement ps = c.prepareStatement(
+                         "INSERT INTO attendance_sessions (course_code, course_name, opened_at, expires_at, rotation_seconds, session_secret, status) "
+                                 + "VALUES ('SEC999', 'Mobile Sec', ?, ?, 20, '00112233445566778899AABBCCDDEEFF00112233445566778899AABBCCDDEEFF', 'OPEN')")) {
+                ps.setLong(1, now - 10);
+                ps.setLong(2, now + 600);
+                ps.executeUpdate();
+            }
+            int sidSessionId;
+            try (Connection c = DatabaseManager.getConnection();
+                 PreparedStatement ps = c.prepareStatement("SELECT MAX(id) FROM attendance_sessions WHERE course_code = 'SEC999'");
+                 ResultSet rs = ps.executeQuery()) {
+                rs.next();
+                sidSessionId = rs.getInt(1);
+            }
+            String cardReaderPre = "{\"studentId\":\"" + SID + "\",\"sessionId\":" + sidSessionId + ",\"method\":\"CARD_READER\"}";
+            String cardReaderCheckin = "{\"studentId\":\"" + SID + "\",\"sessionId\":" + sidSessionId + ",\"method\":\"CARD_READER\",\"timestampSeconds\":" + now + ",\"rsaSignatureHex\":\"00\"}";
+            assertHas(http("POST", "/api/attendance/checkin", cardReaderCheckin, null), "401|");
+            assertHas(http("POST", "/api/attendance/checkin", cardReaderCheckin, "Bearer " + BridgeServer.newStudentSession("VICTIM")), "403|", "FORBIDDEN");
+            String own = "Bearer " + BridgeServer.newStudentSession(SID);
+            assertHas(http("POST", "/api/attendance/precheck", cardReaderPre, own), "403|", "CARD_READER_ADMIN_ONLY");
+            assertHas(http("POST", "/api/attendance/checkin", cardReaderCheckin, own), "403|", "CARD_READER_ADMIN_ONLY");
+            exec("DELETE FROM attendance_sessions WHERE course_code = 'SEC999'");
         });
 
         System.out.println("total=" + (passed + failed) + " passed=" + passed + " failed=" + failed);
