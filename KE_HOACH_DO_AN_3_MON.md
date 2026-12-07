@@ -1,166 +1,167 @@
 # Kế Hoạch Đồ Án Tích Hợp 3 Môn (Master Plan)
-**Đề tài:** Hệ thống Quản lý & Ứng dụng Thẻ Sinh Viên Thông Minh Đa Năng (*Smart Student ID*)  
-**Ngôn ngữ & Công cụ:** 1 App Android duy nhất (Java - tích hợp 2 vai trò Admin & Sinh viên) + Java Card (JCIDE Simulator) + PC Bridge & Card Management Server
+
+Đề tài: Hệ thống Quản lý và Ứng dụng Thẻ Sinh Viên Thông Minh Đa Năng (`SmartStudentID`)
+Kiến trúc hiện thực: Ứng dụng Android cho Sinh viên (Java) kết nối PC Bridge & Admin Web Console (Java HTTP + SQLite) và 2 Applet Java Card cô lập (`SmartCampusApplet`, `BankWalletApplet`).
 
 ---
 
 ## 1. Kiến trúc tổng thể hệ thống (System Architecture)
 
-Hệ thống chỉ sử dụng **1 App Android duy nhất** (phân quyền 2 chế độ: **Admin - Phòng Đào tạo** và **Sinh viên - Chủ thẻ**) kết nối trực tiếp với **JCIDE Simulator** thông qua **SmartCard Bridge & Management Server** kèm **CSDL** trên máy tính.
+Hệ thống tách biệt rõ máy khách di động cho sinh viên và bảng điều khiển quản trị trên máy tính. Ứng dụng Android chỉ đóng vai trò Client của chủ thẻ gồm 4 màn hình chức năng chính (`Thẻ SV`, `Điểm danh`, `Thư viện`, `Ví điện tử`), không tích hợp chức năng quản trị và không lưu CSDL dùng chung. Toàn bộ nghiệp vụ phát hành, nạp tiền, mở khóa PUK, quản lý ca điểm danh, kiểm tra QR định danh, Kiosk thư viện và quản trị SQLite 10 bảng đặt trên PC Bridge Web Console (`http://localhost:8080`).
 
 ```mermaid
 flowchart TB
-    subgraph Android ["1 Ứng dụng Android Duy Nhất (Java)"]
-        ADMIN["👨‍💼 Chế độ ADMIN (Phòng Đào Tạo)\n- Phát hành thẻ SV mới (Issue Card)\n- Quản lý danh sách toàn bộ thẻ đã tạo\n- Chọn 'Gắn thẻ SV bất kỳ vào JCIDE' để Test\n- Mở khóa thẻ bằng PUK / Quản lý Học vụ & Ví"]
-        STUDENT["🎓 Chế độ SINH VIÊN (Chủ thẻ)\n- Đăng nhập Thẻ + Giữ Session bằng Mã PIN\n- Xem Thẻ SV / Đổi ảnh WebP / Đổi PIN\n- Ví điện tử: Nạp tiền & Thanh toán (PIN + RSA)\n- Điểm danh lớp học & Mã QR động 30s\n- Mượn/Trả sách Thư viện"]
-        LAB["🛡️⚡ Tab Security & Optimization Lab\n- Quét Root/Keystore/FLAG_SECURE & Xem AES/RSA\n- Công tắc ON/OFF chạy Benchmark Trước & Sau tối ưu"]
+    subgraph Android ["Ứng dụng Android Sinh viên (Java)"]
+        AUTH["Đăng nhập Thẻ & PIN\n- RSA-1024 Challenge-Response\n- Phiên PBKDF2 + EncryptedSharedPreferences\n- Ép đổi PIN mặc định 123456"]
+        TAB1["Tab 1: Thẻ SV (Chỉ đọc)\n- Mặt thẻ, ảnh WebP, điểm rèn luyện\n- QR định danh động 30s (SSID2)\n- Đổi PIN thẻ + ký bằng chứng"]
+        TAB2["Tab 2: Điểm danh\n- Quét QR HMAC (CameraX)\n- Nhập OTP 6 số / Đầu đọc\n- Ký biên lai RSA (INS 0x31)"]
+        TAB3["Tab 3: Thư viện (Chỉ xem)\n- Đồng bộ sách mượn từ máy chủ\n- Đọc trạng thái & 10 nhật ký vòng trên chip"]
+        TAB4["Tab 4: Ví điện tử\n- Thanh toán (INS 0x41) + PIN ví riêng\n- Kiểm tra biên lai 13B & sao kê"]
     end
 
-    subgraph PC_Server ["PC Bridge & Card Management Server (Java)"]
-        BRIDGE["TCP/HTTP Server + PC/SC Bridge (javax.smartcardio)"]
-        DB[("CSDL Quan Hệ SQLite (smartcard.db)\n- Bảng cards: Hồ sơ & Public Key RSA\n- Bảng attendance_logs: Điểm danh ký số\n- Bảng book_loans: Mượn/Trả sách\n- Bảng card_audit_logs: Nhật ký bảo mật")]
-        BRIDGE <--> DB
+    subgraph PC_Server ["PC Bridge & Admin Web Console (Java, cổng 8080)"]
+        CONSOLE["Web Console Quản trị + API Bridge\n- Phát hành, sửa hồ sơ, nạp tiền, mở khóa PUK\n- Mở ca điểm danh, xác minh QR SSID2, Kiosk thư viện\n- APDU Monitor, Chip Inspector, SQL Explorer"]
+        DB[("SQLite (bridge-server/data/smartcard.db)\n10 bảng: cards, attendance_logs, book_loans,\ncard_audit_logs, admin_accounts, wallet_transactions,\ncourses, enrollments, attendance_sessions, admin_audit_logs")]
+        CONSOLE <--> DB
     end
 
-    subgraph SmartCard ["JCIDE Simulator (Java Card Applet)"]
-        APPLET["SmartCampusApplet\n- OwnerPIN + Hash PIN -> Khóa AES-128\n- Tái mã hóa AES khi đổi PIN (Atomic)\n- RSA-1024 KeyPair & Signature\n- Ví điện tử, Điểm danh, Thư viện, Ảnh WebP"]
+    subgraph SmartCard ["Java Card (JCIDE / PC/SC hoặc Thẻ ảo)"]
+        CAMPUS["SmartCampusApplet (AID ...06 01)\n- OwnerPIN + DEK AES-128 bọc theo PIN/PUK\n- Hồ sơ AES-CBC (IV ngẫu nhiên) + Ảnh AES-CTR\n- RSA-1024, Điểm danh, Sách, Nhật ký vòng"]
+        WALLET["BankWalletApplet (AID ...07 01)\n- Cô lập theo Java Card Applet Firewall\n- OwnerPIN riêng + PUK riêng + RSA-1024 riêng\n- Nạp tiền ký phát hành (0x43/0x40), Thanh toán (0x41)"]
     end
 
-    ADMIN <-->|"TCP/JSON + APDU"| BRIDGE
-    STUDENT <-->|"TCP/JSON + APDU"| BRIDGE
-    BRIDGE <-->|"PC/SC (Truyền APDU &\nChuyển đổi thẻ test)"| APPLET
+    AUTH <-->|"HTTP/JSON + APDU"| CONSOLE
+    TAB1 <-->|"HTTP/JSON + APDU"| CONSOLE
+    TAB2 <-->|"HTTP/JSON + APDU"| CONSOLE
+    TAB3 <-->|"HTTP/JSON + APDU"| CONSOLE
+    TAB4 <-->|"HTTP/JSON + APDU"| CONSOLE
+    CONSOLE <-->|"PC/SC (javax.smartcardio)\nhoặc VirtualSmartCardEmulator"| CAMPUS
+    CONSOLE <-->|"PC/SC / Thẻ ảo"| WALLET
 ```
 
 ---
 
-## 2. Chi tiết 7 Phân hệ chức năng của Hệ thống
+## 2. Chi tiết 7 Phân hệ chức năng theo mã nguồn thực tế
 
-### 2.1. Phân hệ Quản trị Thẻ (Role Admin ngay trên App Android)
-1. **Phát hành Thẻ Sinh Viên mới (`Issue New Card`):**
-   - Nhập MSSV, Họ tên, Ngày sinh, Quê quán/Lớp, Khoa/Mã thẻ, Ảnh chân dung, PIN mặc định, Số dư ví khởi tạo.
-   - Gửi lệnh xuống thẻ JCIDE để **băm mã PIN sinh khóa AES-128**, mã hóa thông tin lưu vào EEPROM, đồng thời yêu cầu thẻ **sinh cặp khóa RSA-1024 mới** ngay trên chip.
-   - Thu thập `Public Key RSA (Modulus N, Exponent E)` từ thẻ gửi về lưu vào **CSDL** (để dùng đối chiếu chữ ký khi nạp tiền, thanh toán, điểm danh hoặc mượn sách).
-2. **Quản lý Danh sách Thẻ & Chuyển đổi Thẻ ảo để Test (`Virtual Card Switcher`):**
-   - Xem toàn bộ các thẻ sinh viên đã tạo trong CSDL.
-   - Bấm nút **"Gắn thẻ này vào đầu đọc (Activate Card)"** để nạp trạng thái thẻ của sinh viên đó vào JCIDE, giúp test nhiều thẻ sinh viên khác nhau cực kỳ dễ dàng.
-3. **Mở khóa thẻ bằng mã PUK & Quản lý Học vụ / Tài chính:**
-   - Mở khóa cho thẻ bị khóa PIN (do nhập sai 3 lần) bằng mã **PUK (8 số)**.
-   - Xem lịch sử nạp tiền/thanh toán, danh sách điểm danh ca học và danh sách sách thư viện đang mượn.
+### 2.1. Phân hệ Quản trị Thẻ trên PC Web Console (`BridgeServer` cổng 8080)
 
-### 2.2. Phân hệ Xác thực Mã PIN, Mã hóa PIN & Dẫn xuất Khóa AES từ PIN (Trọng tâm Smart Card)
-1. **Cơ chế Xác thực PIN & Giới hạn số lần nhập sai:**
-   - Sử dụng `OwnerPIN` kết hợp lưu giá trị băm của mã PIN trên thẻ, giới hạn tối đa **3 lần nhập sai** (`0x63C2` $\rightarrow$ `0x63C1` $\rightarrow$ `0x6983` khóa thẻ).
-2. **Sinh khóa AES-128 trực tiếp từ Mã PIN (`PIN-derived AES Key`):**
-   - Đáp ứng yêu cầu: *"Các thông tin trước khi lưu phải được mã hóa (sử dụng AES với khóa được tạo ra từ mã PIN)"*.
-   - Khi khởi tạo hoặc xác thực mã PIN, Applet tính `SHA-1(salt || PIN)` trên thẻ (`MessageDigest.ALG_SHA`) và lấy 16 byte đầu làm khóa bí mật `AESKey (128-bit)` nạp vào `aesKey.setKey(...)`. `salt` là 16 byte ngẫu nhiên riêng cho từng thẻ, sinh bằng `RandomData.ALG_SECURE_RANDOM` lúc cài applet, nên hai thẻ cùng PIN vẫn có khóa khác nhau.
-3. **Cơ chế Đổi Mã PIN & Tái mã hóa thông tin (`Atomic Re-encryption on PIN Change`):**
-   - Khi người dùng đổi từ `PIN cũ` sang `PIN mới` (`INS_CHANGE_PIN = 0x11`):
-     1. Kiểm tra `PIN cũ` hợp lệ.
-     2. Dùng `Khóa AES cũ` (tạo từ `PIN cũ`) giải mã toàn bộ thông tin cá nhân đang lưu trong EEPROM (`encryptedStudentInfo`) ra bộ nhớ đệm RAM (`transientBuffer`).
-     3. Băm `PIN mới` để sinh ra `Khóa AES mới` và cập nhật mã PIN đã mã hóa/băm.
-     4. Dùng `Khóa AES mới` mã hóa lại dữ liệu trong `transientBuffer` và ghi đè vào `encryptedStudentInfo` bên trong giao dịch nguyên tử (`JCSystem.beginTransaction()` / `commitTransaction()`), sau đó xóa sạch RAM.
-4. **Quản lý Session bằng Mã PIN trên App Android:**
-   - Lần đầu quét thẻ + xác thực RSA Challenge-Response + nhập PIN.
-   - Các lần mở App tiếp theo giữ Session bằng khóa dẫn xuất `PBKDF2WithHmacSHA256` + `AndroidKeyStore`; nhập sai quá 3 lần tự động `Auto-Wipe` xóa sạch Session.
+1. Phát hành và quản lý thẻ (`Issue / Update / Revoke / Reissue / Mount`): tạo hồ sơ sinh viên, sinh PUK 8 chữ số riêng cho từng thẻ (`INS 0x16`), ghi hồ sơ và ảnh WebP, thu thập khóa công khai RSA-1024 của cả hai applet lưu vào bảng `cards`. Hỗ trợ gắn thẻ ảo vào đầu đọc để kiểm thử nhiều sinh viên.
+2. Mở khóa hoặc khóa thẻ bằng PUK (`INS 0x12`), nạp tiền tại quầy cho sinh viên (`POST /api/cards/topup`), tạo ca điểm danh và phát mã QR HMAC động cho giảng viên, quét kiểm tra QR định danh `SSID2`, vận hành Kiosk mượn/trả sách.
+3. Giám sát kỹ thuật phục vụ bảo vệ đồ án: APDU Monitor che bí mật PIN/PUK, Chip Inspector đối chiếu bản rõ và bản mã AES, nạp kịch bản `.scr` trong `javacard-applet/scripts`, và SQL Explorer chỉ đọc (`PRAGMA query_only = ON`).
 
-### 2.3. Phân hệ Hồ sơ Thẻ Sinh Viên & Lưu Ảnh trên Thẻ (Tab 1: "Thẻ Sinh Viên")
-- Hiển thị trực quan mặt thẻ sinh viên: Ảnh chân dung, MSSV, Họ tên, Ngày sinh, Quê quán/Lớp, Khoa/Mã BHYT, Số dư ví, Điểm rèn luyện.
-- **Lưu & Thay đổi thông tin cá nhân:** Toàn bộ chuỗi thông tin định danh trước khi lưu vào EEPROM đều được đệm `PKCS#7` và mã hóa **AES-128 CBC** bằng khóa dẫn xuất từ mã PIN (`INS_SET_STUDENT_INFO = 0x20`, `INS_GET_STUDENT_INFO = 0x21`).
-- **Lưu & Đổi ảnh chủ thẻ:** Tự động **Resize (150x150px) & Nén sang chuẩn WebP (~3.5KB)** $\rightarrow$ Chia thành các gói Chunk APDU ghi/đọc trên EEPROM của thẻ (`INS_UPLOAD_AVATAR_CHUNK = 0x22`, `INS_DOWNLOAD_AVATAR_CHUNK = 0x23`).
+### 2.2. Phân hệ Xác thực PIN/PUK & Mô hình Envelope Encryption trên chip
 
-### 2.4. Phân hệ Ví Điện Tử: Nạp tiền & Thanh toán Xác thực PIN + RSA (Bổ sung theo yêu cầu Đề tài)
-- Đáp ứng yêu cầu bắt buộc trong đề: *"Có chức năng nạp tiền, thanh toán... Mỗi lần thanh toán, nạp tiền, yêu cầu cần phải xác thực bằng mã PIN và sử dụng mật mã khóa công khai (RSA hoặc ECC)"*.
-- **Lưu trữ Số dư trên thẻ (`On-Card Balance`):**
-  - Lưu số dư ví sinh viên (đơn vị: VNĐ hoặc Nghìn VNĐ) trong EEPROM của thẻ, được bảo vệ bằng giao dịch nguyên tử (`JCSystem.beginTransaction`) và mã hóa cùng hồ sơ thẻ.
-- **Quy trình Nạp tiền (`INS_WALLET_CREDIT = 0x40`) & Thanh toán học phí / căng-tin / viện phí (`INS_WALLET_DEBIT = 0x41`):**
-  1. **Bước 1 – Xác thực mã PIN:** Yêu cầu người dùng nhập mã PIN và gửi lệnh `VERIFY_PIN (0x10)` xuống thẻ (`requirePinValidated()`).
-  2. **Bước 2 – Ký số RSA trên thẻ & Cập nhật số dư nguyên tử:**
-     - Phần mềm gửi gói dữ liệu giao dịch gồm: `[Loại GD (Nạp/Thanh toán) + Số tiền + Mã giao dịch/Timestamp (Challenge Nonce)]` xuống thẻ.
-     - Nếu là Thanh toán, thẻ kiểm tra `Số dư hiện tại >= Số tiền thanh toán` (nếu không đủ trả về lỗi `SW_CONDITIONS_NOT_SATISFIED = 0x6985`).
-     - Thẻ cập nhật số dư trong khối `JCSystem.beginTransaction() ... commitTransaction()`, ghi vào Nhật ký vòng trên thẻ, đồng thời dùng **`Private Key RSA-1024`** ký lên gói `[Loại GD + Số tiền + Số dư mới + Nonce]` và trả chữ ký về cho phần mềm.
-  3. **Bước 3 – Xác thực chữ ký bằng `Public Key RSA` & Lưu CSDL:**
-     - Phần mềm trên máy tính / Server lấy `Public Key RSA` của thẻ trong CSDL để `Verify` chữ ký số trả về.
-     - Chỉ khi chữ ký RSA hợp lệ 100%, hệ thống mới ghi nhận giao dịch Nạp tiền / Thanh toán thành công vào bảng `wallet_transactions` trong CSDL.
+1. Cơ chế xác thực `OwnerPIN` trên chip giới hạn tối đa 3 lần nhập sai (`0x63C2`, `0x63C1`, `0x6983`). PUK 8 chữ số cho phép 5 lần thử (`0x6984`) và bắt buộc cá nhân hóa qua `INS 0x16` trước khi sử dụng.
+2. Mã hóa dữ liệu bằng khóa dữ liệu ngẫu nhiên (DEK) trong `PinCryptoManager`: thay vì mã hóa trực tiếp hồ sơ bằng khóa dẫn xuất từ PIN, chip sinh khóa DEK AES-128 ngẫu nhiên lúc cài đặt applet. Chip lưu DEK dưới hai dạng đã bọc: bọc bởi khóa `SHA-1(salt || PIN)` và bọc bởi khóa `SHA-1(salt || "PUK" || PUK)`. Khi xác thực đúng PIN hoặc phiên quản trị PUK, DEK được giải bọc vào khóa tạm `CLEAR_ON_DESELECT` trên RAM.
+3. Đổi mã PIN nguyên tử (`INS 0x11`): kiểm tra PIN cũ, dẫn xuất khóa KEK từ PIN mới rồi bọc lại chính DEK đó bên trong giao dịch `JCSystem.beginTransaction()` / `commitTransaction()`. Bản mã hồ sơ và ảnh trên EEPROM giữ nguyên, không phải giải mã hàng trăm byte dữ liệu cá nhân.
+4. Quản lý phiên trên Android (`PinSessionManager` & `EncryptedCacheManager`): lần đầu quét thẻ xác thực RSA Challenge-Response 16 byte đối chiếu khóa công khai trong DB kèm nhập PIN. Phiên cục bộ băm PIN bằng `PBKDF2WithHmacSHA256` (10.000 vòng, salt 16 byte) trong `EncryptedSharedPreferences`; sai 3 lần tự động xóa sạch phiên (`Auto-Wipe`).
 
-### 2.5. Phân hệ Điểm danh Lớp học & Mã QR Định danh Động (Tab 2: "Điểm danh")
-- **Quẹt thẻ Điểm danh lớp học:** Chọn ca học $\rightarrow$ Bấm điểm danh $\rightarrow$ Thẻ dùng `Private Key RSA-1024` ký lên gói `(MSSV + Mã môn + Timestamp)` $\rightarrow$ Server đối chiếu với `Public Key` của sinh viên đó để ghi nhận điểm danh vào CSDL (chống điểm danh hộ bằng thẻ giả).
-- **Mã QR Định danh Động (Đổi mỗi 30 giây):** Tạo mã QR đính kèm `Timestamp + Chữ ký RSA` tự đổi mới mỗi 30 giây kết hợp bật cờ `FLAG_SECURE` chống chụp màn hình.
+### 2.3. Phân hệ Hồ sơ Thẻ Sinh Viên (Tab 1 trên Android: `CardProfileFragment`)
 
-### 2.6. Phân hệ Thư viện (Tab 3: "Thư viện")
-- **Mượn / Trả sách Thư viện:** Ghi trực tiếp mã sách đang mượn vào EEPROM của thẻ bằng cơ chế **Giao dịch nguyên tử (`JCSystem.beginTransaction` / `commitTransaction`)** chống lỗi dữ liệu khi rút thẻ đột ngột.
-- **Nhật ký hoạt động:** Đọc **10 hoạt động gần nhất** (bao gồm cả Nạp tiền, Thanh toán, Điểm danh, Mượn/Trả sách) lưu trong mảng vòng (`Circular Buffer`) ngay trên chip thẻ.
+1. Hiển thị mặt thẻ sinh viên ở chế độ chỉ đọc: ảnh chân dung WebP, MSSV, họ tên, ngày sinh, lớp, khoa, điểm rèn luyện, số buổi điểm danh và số dư ví. Nút tự sửa hồ sơ và đổi ảnh trên điện thoại đã được ẩn để đồng bộ dữ liệu tập trung từ Phòng Đào tạo.
+2. Lưu trữ bảo mật trên chip: lệnh `INS 0x20` đệm PKCS#7, sinh IV ngẫu nhiên 16 byte mới cho mỗi lần ghi và mã hóa AES-128-CBC bằng DEK (tối đa 239 byte đầu vào). Ảnh chân dung WebP (khoảng 3,5 KB) truyền qua các gói 240 byte và mã hóa AES-128-CTR với nonce ngẫu nhiên 8 byte (`INS 0x22` / `0x23`).
+3. QR định danh động 30 giây (`SSID2`): tạo chuỗi `SSID2|MSSV|Timestamp|Nonce4B|SigB64Url` ký bằng RSA-1024 (`INS 0x14`) bên trong hộp thoại và kiểm tra lại qua `POST /api/identity/verify-qr`.
+4. Đổi mã PIN thẻ trên điện thoại (`INS 0x11`) kèm gửi bằng chứng ký số RSA tới `POST /api/cards/pin-changed` để máy chủ tắt cờ bắt buộc đổi PIN mặc định.
 
-### 2.7. Phân hệ Bảo vệ Đồ án (Tab 4: "Security & Optimization Lab")
-- **Bảng kiểm tra Bảo mật:** Quét Root/Emulator/Debugger, kiểm tra `AndroidKeyStore`, `FLAG_SECURE`, xem trực tiếp gói lệnh Raw APDU và đối chiếu bản mã **AES-128 Ciphertext (khóa sinh từ PIN)** trên thẻ với bản rõ.
-- **Bảng đo kiểm Tối ưu hóa:** Công tắc bật/tắt `Optimized Mode` và nút bấm **Chạy Benchmark** đo trực tiếp: Truyền ảnh (*PNG gốc vs WebP nén*), Đa luồng (*Main Thread vs ExecutorService 60 FPS*), và Đọc dữ liệu (*APDU trực tiếp vs Local Encrypted Cache*).
+### 2.4. Phân hệ Ví Điện Tử cô lập theo Applet Firewall (Tab 4 trên Android: `SecurityOptLabFragment`)
+
+1. Tách riêng sang `BankWalletApplet` (`AID A00000006203010C0701`) với mã PIN 6 chữ số riêng, PUK riêng, cặp khóa RSA-1024 riêng và nhật ký tài chính vòng 10 mục.
+2. Quy trình Thanh toán trên Android (`INS 0x41`): bắt buộc nhập PIN ví riêng cho từng giao dịch (`transactionAuthorized[0]`), kiểm tra đủ số dư trong khối giao dịch nguyên tử, cập nhật số dư 4 byte (trần 50.000.000 VNĐ) và ký biên lai chuẩn 13 byte `[INS 1B][Số tiền 4B][Số dư mới 4B][Timestamp 4B]`.
+3. Quy trình Nạp tiền (`INS 0x40`): ứng dụng Android chặn thao tác nạp tiền trực tiếp và hướng dẫn thực hiện tại quầy quản trị. Trên thẻ vật lý, nạp tiền yêu cầu lấy thử thách 8 byte một lần (`INS 0x43`) và đính kèm chữ ký RSA-1024 của đơn vị phát hành phủ lên `challenge || amount || timestamp`.
+
+### 2.5. Phân hệ Điểm danh Lớp học (Tab 2 trên Android: `DynamicQrFragment` & `QrScannerActivity`)
+
+1. Tự động lấy danh sách buổi điểm danh đang mở của các học phần sinh viên có đăng ký (`GET /api/attendance/active-sessions`).
+2. Hỗ trợ ba cách ghi nhận có mặt: quét mã QR xoay vòng HMAC-SHA256 của giảng viên bằng CameraX (`ATT|...`), nhập mã OTP 6 số dự phòng theo khung thời gian, hoặc bấm điểm danh trực tiếp từ thẻ trên đầu đọc.
+3. Thẻ ký số RSA-1024 (`INS 0x31 P1=0x01`) lên gói 10 byte `[SessionId 2B][Timestamp 4B][TimeSlot 4B]` (chữ ký phủ cả `INS || P1`) để máy chủ xác minh trước khi ghi bảng `attendance_logs`.
+
+### 2.6. Phân hệ Thư viện & Nhật ký hoạt động trên chip (Tab 3 trên Android: `LibraryLabFragment`)
+
+1. Trên ứng dụng Android, tab Thư viện hoạt động ở chế độ chỉ xem để theo dõi sách đang mượn qua `/api/books` (dữ liệu của sinh viên khác được ẩn bớt thông tin định danh).
+2. Mượn và trả sách thực hiện tại Kiosk thư viện trên PC (`POST /api/library/kiosk-transact`), gọi `INS 0x31 P1=0x02` (tối đa 5 cuốn) hoặc `INS 0x32 P1=0x01` trong giao dịch nguyên tử, ký biên lai RSA và lưu CSDL kèm kiểm tra chống phát lại (`STALE_RECEIPT`, `REPLAYED_RECEIPT`).
+3. Đọc 10 hoạt động gần nhất từ bộ nhớ vòng trên chip qua `INS 0x33`.
+
+### 2.7. Phân hệ Kiểm chứng Bảo mật & Đánh giá hiệu năng
+
+1. Giao diện Benchmark và Security Lab trong ứng dụng Android đã được gỡ để nhường chỗ cho Tab Ví điện tử; logic đo kiểm trong `LocalCacheManager.runBenchmarkSuite()` giữ lại ở tầng mã nguồn không gọi từ giao diện.
+2. Việc kiểm chứng thực tế thực hiện bằng bộ công cụ tập trung: `APDU Monitor` và `Chip Inspector` trên Web Console, bộ kiểm thử tự động `SecurityHardeningTest`, `CardPinTest`, `BridgeRegressionTest`, và báo cáo kiểm thử xâm nhập OWASP MASTG tại `security-pentest/reports/latest-report.html`.
 
 ---
 
 ## 3. Danh sách Tập lệnh APDU Chuẩn hóa (`CLA = 0x80`)
 
-| INS | Tên lệnh | Tham số `P1` / `P2` | Dữ liệu gửi (`CDATA`) | Dữ liệu nhận & Xử lý trên Thẻ |
+### 3.1. `SmartCampusApplet` (`AID: A0 00 00 00 62 03 01 0C 06 01`)
+
+| INS | Tên lệnh | Tham số `P1` / `P2` | Dữ liệu gửi (`CDATA`) | Dữ liệu nhận và Xử lý trên Thẻ |
 | :---: | :--- | :--- | :--- | :--- |
-| `0x10` | `INS_VERIFY_PIN` | `0x00`, `0x00` | Mã PIN (đúng 6 bytes) | Kiểm tra PIN (tối đa 3 lần sai), dẫn xuất khóa AES từ PIN. Trả về `9000`, `63CX` hoặc `6983`. |
-| `0x11` | `INS_CHANGE_PIN` | `0x00`, `0x00` | `[LenOld][OldPIN][LenNew][NewPIN]` | Giải mã dữ liệu bằng khóa AES từ PIN cũ $\rightarrow$ Đổi PIN & tạo khóa AES từ PIN mới $\rightarrow$ Tái mã hóa dữ liệu (Atomic). |
-| `0x12` | `INS_UNBLOCK_CARD_PUK` | `P1=00`: Mở khóa & khôi phục PIN mặc định<br>`P1=01`: Khóa thẻ bằng PUK | Mã PUK Admin (8 bytes) | Mở khóa thẻ / khóa thẻ, khôi phục PIN mặc định và tái mã hóa dữ liệu theo PIN mặc định. |
-| `0x13` | `INS_GET_PUBLIC_KEY` | `P1=00`: Gen mới + Lấy N<br>`P1=01`: Lấy Modulus N<br>`P1=02`: Lấy Exponent E | Rỗng | Sinh cặp khóa `RSA-1024` trên thẻ và xuất khóa công khai `(N, E)`. |
-| `0x14` | `INS_SIGN_CHALLENGE` | `0x00`, `0x00` | Chuỗi `Challenge Nonce` | Ký số `SHA1withRSA` bằng `Private Key` trên thẻ để xác thực thẻ thật. |
-| `0x20` | `INS_SET_STUDENT_INFO` | `0x00`, `0x00` | Chuỗi UTF-8 thông tin chủ thẻ | Yêu cầu đã xác thực PIN. Đệm `PKCS#7` và mã hóa `AES-128 CBC` bằng khóa sinh từ PIN lưu vào EEPROM. |
-| `0x21` | `INS_GET_STUDENT_INFO` | `P1=00`: Bản rõ đã giải mã<br>`P1=01`: Bản mã AES thô | Rỗng | Giải mã `AES-128 CBC` bằng khóa từ PIN và trả về thông tin chủ thẻ (hoặc trả bản mã để kiểm chứng). |
-| `0x22` | `INS_UPLOAD_AVATAR_CHUNK`| `P1-P2`: Offset (2 bytes) | Dữ liệu mảnh ảnh WebP | Ghi từng phân mảnh ảnh chủ thẻ vào mảng `avatarBuffer` trong EEPROM. |
-| `0x23` | `INS_DOWNLOAD_AVATAR_CHUNK`| `P1-P2`: Offset (2 bytes) | Rỗng | Đọc từng phân mảnh ảnh chủ thẻ (tối đa 240 bytes/gói) từ EEPROM. |
-| `0x30` | `INS_GET_ACADEMIC_LIBRARY_STATUS`| `0x00`, `0x00` | Rỗng | Trả về Điểm rèn luyện, Số buổi điểm danh, 1 byte dự trữ, Số sách đang mượn và Số dư Ví. |
-| `0x31` | `INS_BORROW_OR_ATTENDANCE`| `P1=01`: Điểm danh<br>`P1=02`: Mượn sách | `[Mã Môn/Sách 2B][Timestamp 4B]` | Cập nhật trạng thái trong `Transaction` + Ký số `RSA-1024` lên dữ liệu giao dịch. |
-| `0x32` | `INS_RETURN_BOOK`| `P1=01`: Trả sách | `[Mã Sách 2B][Timestamp 4B]` | Cập nhật trả sách trong `Transaction` + Ký số `RSA-1024`. |
-| `0x33` | `INS_GET_ACTIVITY_LOG` | `0x00`, `0x00` | Rỗng | Đọc 10 hoạt động gần nhất từ bộ nhớ đệm vòng (`Circular Buffer`) trên thẻ. |
-| `0x40` | `INS_WALLET_CREDIT` *(Mới)*| `0x00`, `0x00` | `[Số tiền nạp 4B][Nonce/Time 4B]` | **Nạp tiền:** Yêu cầu xác thực PIN ví riêng cho từng lần nạp $\rightarrow$ Cộng số dư (Atomic) $\rightarrow$ Ký số `RSA-1024` lên `[Loại GD + Số tiền + Số dư mới + Nonce]`. |
-| `0x41` | `INS_WALLET_DEBIT` *(Mới)* | `0x00`, `0x00` | `[Số tiền trừ 4B][Nonce/Time 4B]` | **Thanh toán:** Yêu cầu xác thực PIN ví riêng cho từng lần thanh toán & đủ số dư $\rightarrow$ Trừ số dư (Atomic) $\rightarrow$ Ký số `RSA-1024` lên biên lai giao dịch. |
-| `0x42` | `INS_WALLET_GET_BALANCE` *(Mới)*| `0x00`, `0x00` | Rỗng | Yêu cầu đã xác thực PIN $\rightarrow$ Trả về số dư hiện tại của ví trên thẻ (4 bytes). |
+| `0x10` | `INS_VERIFY_PIN` | `0x00`, `0x00` | Mã PIN (6 bytes) | Kiểm tra `OwnerPIN` (tối đa 3 lần sai), giải bọc DEK vào RAM. Trả `9000`, `63CX` hoặc `6983`. |
+| `0x11` | `INS_CHANGE_PIN` | `0x00`, `0x00` | `[LenOld][OldPIN][LenNew][NewPIN]` | Kiểm tra PIN cũ, bọc lại DEK theo KEK từ PIN mới trong giao dịch nguyên tử. |
+| `0x12` | `INS_UNBLOCK_CARD_PUK` | `P1=00`: Mở khóa về PIN mặc định<br>`P1=01`: Khóa thẻ<br>`P1=02`: Phiên quản trị | Mã PUK riêng của thẻ (8 bytes) | Yêu cầu đã nạp PUK (`0x16`). Mở khóa/khóa thẻ hoặc mở phiên quản trị PUK (tối đa 5 lần sai). |
+| `0x13` | `INS_GET_PUBLIC_KEY` | `P1=00`: Sinh mới + Lấy N<br>`P1=01`: Lấy Modulus N<br>`P1=02`: Lấy Exponent E | Rỗng | Sinh cặp khóa `RSA-1024` (cần PIN hoặc phiên quản trị) hoặc đọc `(N, E)`. |
+| `0x14` | `INS_SIGN_CHALLENGE` | `0x00`, `0x00` | Dữ liệu từ 16 bytes trở lên | Ký `SHA1withRSA`. Đúng 16B không cần PIN (từ chối nếu khóa thẻ); dài hơn 16B bắt buộc đã nhập PIN. |
+| `0x15` | `INS_RSA_DECRYPT` | `0x00`, `0x00` | Bản mã RSA 128 bytes | Yêu cầu đã xác thực PIN. Giải mã bằng `Private Key` RSA-1024 trên chip. |
+| `0x16` | `INS_SET_PUK` | `0x00`, `0x00` | Mã PUK riêng (8 bytes) | Yêu cầu đã xác thực PIN, chỉ ghi một lần. Nạp PUK và bọc DEK theo PUK. |
+| `0x20` | `INS_SET_STUDENT_INFO` | `0x00`, `0x00` | Chuỗi UTF-8 (1 đến 239 bytes) | Cần PIN hoặc phiên quản trị. Sinh IV 16B ngẫu nhiên, đệm `PKCS#7`, mã hóa `AES-128-CBC` bằng DEK. |
+| `0x21` | `INS_GET_STUDENT_INFO` | `P1=00`: Bản rõ<br>`P1=01`: IV + Bản mã | Rỗng | `P1=00` cần PIN để giải mã trả UTF-8; `P1=01` cần PIN hoặc phiên quản trị để đọc `IV || ciphertext`. |
+| `0x22` | `INS_UPLOAD_AVATAR_CHUNK` | `P1-P2`: Offset (2 bytes) | Mảnh WebP tối đa 240 bytes | Cần PIN hoặc phiên quản trị. Sinh nonce 8B khi `offset=0` và mã hóa `AES-128-CTR`. |
+| `0x23` | `INS_DOWNLOAD_AVATAR_CHUNK` | `P1-P2`: Offset (2 bytes) | Rỗng | Yêu cầu đã xác thực PIN. Giải mã `AES-128-CTR` và trả tối đa 240 bytes/gói. |
+| `0x30` | `INS_GET_ACADEMIC_LIBRARY_STATUS` | `0x00`, `0x00` | Rỗng | Trả Điểm rèn luyện (2B), Số buổi điểm danh (2B), 1B dự trữ, Số sách (1B) và danh sách mã sách. |
+| `0x31` | `INS_BORROW_OR_ATTENDANCE` | `P1=01`: Điểm danh<br>`P1=02`: Mượn sách | Điểm danh: 10B<br>Mượn sách: 6B | Cập nhật trạng thái trong giao dịch nguyên tử và ký RSA-1024 trên `INS || P1 || payload`. |
+| `0x32` | `INS_RETURN_BOOK` | `P1=01`: Trả sách | `[Mã sách 2B][Timestamp 4B]` | Xóa sách khỏi danh sách mượn trong giao dịch nguyên tử và ký RSA-1024 trên `INS || P1 || payload`. |
+| `0x33` | `INS_GET_ACTIVITY_LOG` | `0x00`, `0x00` | Rỗng | Đọc tối đa 10 hoạt động gần nhất (mỗi mục 7B) từ mảng vòng trên EEPROM. |
+
+### 3.2. `BankWalletApplet` (`AID: A0 00 00 00 62 03 01 0C 07 01`)
+
+| INS | Tên lệnh | Tham số `P1` / `P2` | Dữ liệu gửi (`CDATA`) | Dữ liệu nhận và Xử lý trên Thẻ |
+| :---: | :--- | :--- | :--- | :--- |
+| `0x10` | `INS_VERIFY_PIN` | `0x00`, `0x00` | PIN ví (6 bytes) | Kiểm tra `OwnerPIN` ví (3 lần sai) và mở cờ `transactionAuthorized[0]` cho 1 giao dịch. |
+| `0x11` | `INS_CHANGE_PIN` | `0x00`, `0x00` | `[LenOld][OldPIN][LenNew][NewPIN]` | Đổi PIN ví trong giao dịch nguyên tử. |
+| `0x12` | `INS_UNBLOCK_PUK` | `P1=00`: Mở khóa<br>`P1=01`: Khóa ví | PUK ví (8 bytes) | Yêu cầu đã nạp PUK qua `0x16`. Mở khóa về `123456` hoặc khóa ví. |
+| `0x13` | `INS_GET_PUBLIC_KEY` | `P1=00/01/02` | Rỗng | Sinh cặp khóa RSA-1024 cho ví (`P1=00`, cần PIN) hoặc đọc `(N, E)`. |
+| `0x16` | `INS_PERSONALIZE` | `P1=00`: PUK (8B)<br>`P1=01`: Mod N phát hành (128B)<br>`P1=02`: Exp E phát hành | Theo `P1` | Yêu cầu PIN ví, mỗi thành phần chỉ ghi một lần (`6985` nếu ghi đè). |
+| `0x33` | `INS_GET_TX_LOG` | `0x00`, `0x00` | Rỗng | Đọc 10 giao dịch tài chính gần nhất (loại `0x05` nạp, `0x06` thanh toán). |
+| `0x43` | `INS_GET_CREDIT_CHALLENGE` | `0x00`, `0x00` | Rỗng | Yêu cầu PIN ví và đã nạp khóa phát hành. Trả thử thách ngẫu nhiên 8B dùng một lần. |
+| `0x40` | `INS_WALLET_CREDIT` | `0x00`, `0x00` | `[Số tiền 4B][Timestamp 4B][Chữ ký phát hành 128B]` | Kiểm tra PIN mới cho giao dịch và xác minh chữ ký phát hành trên `challenge || amount || ts`, cộng tiền (trần 50 triệu) và ký biên lai 13B. |
+| `0x41` | `INS_WALLET_DEBIT` | `0x00`, `0x00` | `[Số tiền 4B][Timestamp 4B]` | Kiểm tra PIN mới cho giao dịch và đủ số dư, trừ tiền nguyên tử và ký biên lai 13B. |
+| `0x42` | `INS_WALLET_GET_BALANCE` | `0x00`, `0x00` | Rỗng | Yêu cầu đã xác thực PIN ví. Trả về số dư hiện tại (4 bytes big-endian). |
 
 ---
 
-## 4. Lộ trình Thực hiện theo 3 Mốc Báo Cáo Môn Smart Card (2026)
+## 4. Lộ trình Thực hiện theo 3 Mốc Báo Cáo (2026)
 
-### 🚩 MỐC 1 (30/11/2026) – Giao diện Máy tính, Ý tưởng, Mã PIN & Lưu thông tin cơ bản
-* **Yêu cầu tối thiểu của giảng viên:**
-  - [x] Lên được ý tưởng chung cho bài toán, mô tả rõ ràng, chi tiết các chức năng.
-  - [x] Tạo mã PIN, thay đổi, kiểm tra mã PIN, có cơ chế giới hạn số lần nhập sai (3 lần khóa thẻ + mở khóa bằng PUK).
-  - [x] Triển khai lưu thông tin cá nhân + ảnh lên thẻ và thay đổi thông tin.
-  - [x] Giao diện điều khiển trực tiếp trên máy tính (`PC Web Dashboard` chạy tại `http://localhost:8080`, tab **Thẻ trên đầu đọc** đọc/ghi hồ sơ, đổi PIN, mở khóa PUK) để demo trực tiếp trên PC bên cạnh App Android.
+### Mốc 1 (30/11/2026): Giao diện Máy tính, Ý tưởng, Mã PIN & Lưu thông tin cơ bản
+- [x] Mô tả chi tiết kiến trúc và nghiệp vụ hệ thống.
+- [x] Tạo mã PIN, kiểm tra và đổi PIN, giới hạn 3 lần sai + mở khóa bằng PUK riêng từng thẻ (`INS 0x16`).
+- [x] Triển khai lưu hồ sơ mã hóa + ảnh WebP lên thẻ.
+- [x] Hoàn thiện PC Web Console (`http://localhost:8080`) cho quản trị và demo trực tiếp bên cạnh App Android.
 
-### 🚩 MỐC 2 (14/12/2026) – Mã hóa AES (Khóa từ PIN), Xác thực RSA & Nạp tiền/Thanh toán
-* **Yêu cầu tối thiểu của giảng viên:**
-  - [ ] **Nâng cấp AES & Mã hóa PIN:** Chuyển cơ chế khóa AES từ khóa cố định sang **khóa AES-128 dẫn xuất từ mã PIN** (băm mã PIN bằng `MessageDigest` trên thẻ) + **Tái mã hóa thông tin cá nhân khi đổi mã PIN**.
-  - [x] Tạo cặp khóa `RSA-1024` trên thẻ và xác thực thẻ bằng mật mã khóa công khai RSA (`Challenge-Response`).
-  - [ ] **Bổ sung Nghiệp vụ Nạp tiền & Thanh toán (`INS 0x40`, `0x41`, `0x42`):** Mỗi lần nạp tiền hoặc thanh toán đều bắt buộc xác thực bằng mã PIN và ký/xác thực bằng cặp khóa RSA.
+### Mốc 2 (14/12/2026): Mã hóa AES, Xác thực RSA & Nạp tiền/Thanh toán
+- [x] Nâng cấp bảo mật AES trên chip theo mô hình DEK ngẫu nhiên bọc bằng khóa dẫn xuất từ PIN/PUK, IV ngẫu nhiên 16 byte cho hồ sơ và AES-128-CTR cho ảnh.
+- [x] Tạo cặp khóa `RSA-1024` cho cả hai applet và xác thực Challenge-Response đối chiếu khóa công khai trong SQLite.
+- [x] Hoàn thiện nghiệp vụ Nạp tiền (`INS 0x43` + `0x40` có chữ ký phát hành trên thẻ vật lý) và Thanh toán (`INS 0x41`) với PIN ví độc lập và biên lai RSA 13 byte.
 
-### 🚩 MỐC 3 (Dự kiến 28/12/2026) – Hoàn thiện CSDL, Báo cáo Cuối kỳ & Vấn đáp
-* **Yêu cầu tối thiểu của giảng viên:**
-  - [x] **Hoàn thiện CSDL tập trung trên Máy chủ (Server):** Lưu trữ duy nhất tại **SQLite Database** (`bridge-server/data/smartcard.db`) trên `BridgeServer` gồm các bảng quan hệ 3NF: `cards`, `attendance_logs`, `book_loans`, `card_audit_logs` (không lưu dữ liệu chung của người khác trên điện thoại Client).
-  - [ ] **Hoàn thiện Hồ sơ nộp bản mềm (trước ngày báo cáo 2 ngày):**
-    - Quy tắc đặt tên file bắt buộc: `Tên lớp tín chỉ_Tên nhóm_Tên đề tài` (Ví dụ: `L01_Nhóm 1_Thẻ sinh viên thông minh`).
-    - **Báo cáo Word (tối thiểu 30 trang A4):** Chỉ gồm **2 Chương** (*Chương 1: Mô tả bài toán & Phân tích thiết kế hệ thống*; *Chương 2: Cài đặt và Thực nghiệm* – Lưu ý: **Bỏ qua chương Cơ sở lý thuyết** theo đúng yêu cầu của cô).
-    - **Slide thuyết trình PowerPoint** + **Video Demo các chức năng** + **Bảng phân công công việc & Điểm dự kiến**.
+### Mốc 3 (Dự kiến 28/12/2026): Hoàn thiện CSDL, Báo cáo Cuối kỳ & Vấn đáp
+- [x] Hoàn thiện CSDL SQLite tập trung (`bridge-server/data/smartcard.db`) gồm 10 bảng quan hệ.
+- [ ] Hoàn thiện Hồ sơ nộp bản mềm trước ngày báo cáo 2 ngày: đặt tên file theo mẫu `Tên lớp tín chỉ_Tên nhóm_Tên đề tài`, báo cáo Word tối thiểu 30 trang A4 (2 chương theo yêu cầu môn Smart Card, kèm tài liệu phân tích thiết kế riêng cho môn An toàn và bảo mật phần mềm di động), Slide PowerPoint và Video Demo.
 
 ---
 
 ## 5. Checklist Đối chiếu Thang điểm Chấm Đồ án (10 Điểm)
 
-1. **Báo cáo bản Word (0.5 điểm):** Đủ $\ge 30$ trang A4, đúng cấu trúc 2 chương (Phân tích thiết kế & Cài đặt thực nghiệm), đặt tên file đúng chuẩn.
-2. **Khả năng thuyết trình (0.5 điểm):** Slide rõ ràng, luồng demo mạch lạc.
-3. **Nội dung Project (5.0 điểm):**
-   - [x] **Giao diện đẹp (0.5 điểm):** Có cả App Android hiện đại và Giao diện Quản lý Thẻ trên Máy tính (PC Dashboard).
-   - [x] **Khởi tạo thẻ (0.5 điểm):** Khởi tạo thông tin chủ thẻ, ảnh, mã PIN, số dư, sinh khóa RSA.
-   - [x] **Thay đổi thông tin cá nhân (0.5 điểm):** Cập nhật thông tin chữ và đổi ảnh chân dung trên thẻ.
-   - [ ] **Mã hóa được thông tin (1.0 điểm):** Mã hóa AES-128 trên thẻ với **khóa được tạo ra từ mã PIN**.
-   - [ ] **Thay đổi mã PIN, mã hóa mã PIN (0.5 điểm):** Băm mã PIN, đổi mã PIN và tái mã hóa lại dữ liệu thẻ theo khóa AES của PIN mới.
-   - [x] **Tạo được cặp khóa RSA (0.5 điểm):** Sinh cặp khóa `RSA-1024` ngay trên chip thẻ và xuất `Public Key (Modulus N, Exponent E)`.
-   - [ ] **Xác thực được theo chức năng (0.5 điểm):** Xác thực PIN + Ký số & Kiểm tra chữ ký RSA khi **Nạp tiền, Thanh toán**, Điểm danh, Mượn sách.
-   - [x] **Có CSDL (0.5 điểm):** Lưu trữ thông tin thẻ, `Public Key RSA`, điểm rèn luyện và lịch sử giao dịch vào CSDL SQLite tập trung (`smartcard.db`) trên Máy chủ (`BridgeServer`).
-   - [x] **Có demo chức năng (0.5 điểm):** Demo trực tiếp đầy đủ các luồng trên JCIDE Simulator + PC + Android.
-4. **Trả lời câu hỏi Vấn đáp (4.0 điểm – Điểm liệt nếu không trả lời được):**
-   - Nắm vững cấu trúc gói tin `Command APDU (CLA, INS, P1, P2, Lc, Data, Le)` và `Response APDU (Data, SW1, SW2)`.
-   - Giải thích rõ quy trình **sinh khóa AES từ mã PIN** và **xử lý khối dữ liệu đã mã hóa khi người dùng đổi mã PIN**.
-   - Giải thích rõ quy trình **xác thực RSA (Challenge-Response)** khi nạp tiền/thanh toán: Khóa nào lưu trên thẻ (`Private Key`), khóa nào lưu ở CSDL máy tính (`Public Key`), ký dữ liệu gì để chống phát lại (`Replay Attack`).
-   - Giải thích cách chia nhỏ mảng byte (`Chunking` qua `P1, P2` offset) khi truyền ảnh xuống thẻ vượt quá giới hạn 255 bytes của chuẩn APDU ngắn.
-
+1. Báo cáo bản Word (0,5 điểm): đủ tối thiểu 30 trang A4, đúng cấu trúc, đặt tên file đúng chuẩn.
+2. Khả năng thuyết trình (0,5 điểm): Slide rõ ràng, luồng demo mạch lạc.
+3. Nội dung Project (5,0 điểm):
+   - [x] Giao diện hiện đại trên Android (4 tab sinh viên) và PC Web Console quản trị.
+   - [x] Khởi tạo thẻ: hồ sơ, ảnh WebP, PIN mặc định, PUK riêng, số dư, sinh hai cặp khóa RSA-1024.
+   - [x] Cập nhật thông tin cá nhân và ảnh chân dung qua Admin Web Console; sinh viên đổi PIN trên Android.
+   - [x] Mã hóa thông tin trên thẻ bằng AES-128-CBC (hồ sơ) và AES-128-CTR (ảnh) với DEK bọc từ khóa dẫn xuất PIN/PUK.
+   - [x] Đổi mã PIN và bọc lại DEK nguyên tử trên chip (`INS 0x11`), đồng bộ bằng chứng ký số về máy chủ.
+   - [x] Sinh cặp khóa `RSA-1024` ngay trên chip và lưu khóa công khai vào SQLite.
+   - [x] Xác thực PIN + ký số RSA cho đăng nhập, thanh toán, nạp tiền (có chữ ký nhà phát hành), điểm danh và mượn/trả sách.
+   - [x] CSDL SQLite tập trung trên `BridgeServer` lưu hồ sơ, khóa công khai và nhật ký giao dịch.
+   - [x] Demo đầy đủ trên JCIDE Simulator / thẻ ảo + PC + Android.
+4. Trả lời câu hỏi Vấn đáp (4,0 điểm):
+   - Trình bày cấu trúc gói `Command APDU` và `Response APDU`.
+   - Giải thích mô hình Envelope Encryption (DEK bọc bằng KEK từ PIN và PUK) cùng cơ chế đổi PIN không cần giải mã lại toàn bộ hồ sơ.
+   - Giải thích cơ chế xác thực Challenge-Response, chữ ký biên lai `INS || P1 || payload`, thử thách nạp tiền `INS 0x43` và kiểm soát chống phát lại.
+   - Giải thích cách phân mảnh 240 byte qua offset `(P1, P2)` khi truyền ảnh WebP và các kiểm chứng An toàn/Bảo mật trên Android.

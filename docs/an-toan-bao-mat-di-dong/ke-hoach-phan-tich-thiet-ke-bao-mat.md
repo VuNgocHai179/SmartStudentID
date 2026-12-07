@@ -1,0 +1,291 @@
+# Kế hoạch Phân tích và Thiết kế Bảo mật Hệ thống SmartStudentID (Môn An toàn và Bảo mật Phần mềm Di động)
+
+Tài liệu này lập kế hoạch chi tiết để biên soạn báo cáo Phân tích và Thiết kế cho môn An toàn và Bảo mật Phần mềm Di động, đối chiếu trực tiếp với mã nguồn hiện hành tại `app/src/main/java/com/example/smartstudentid/`, `bridge-server/src/` và `javacard-applet/smartstudent/smartstudent/src/`.
+
+## 1. Mục tiêu chứng minh hai trụ cột: An toàn (Safety) và Bảo mật (Security)
+
+Báo cáo môn học cần phân biệt rạch ròi hai thuộc tính kỹ thuật của hệ thống thẻ sinh viên thông minh: An toàn (không hỏng dữ liệu, không mất trạng thái, xử lý lỗi đóng an toàn) và Bảo mật (chống nghe lén, chống giả mạo, chống trích xuất bí mật, chống leo thang đặc quyền).
+
+### 1.1. Chứng minh tính An toàn (Safety, Integrity và Fault Tolerance)
+
+1. Nguyên tử hóa giao dịch trên bộ nhớ EEPROM của thẻ Java Card: `PinCryptoManager.handleChangePin`, `PinCryptoManager.handleSetPuk`, `PinCryptoManager.handleUnblockByPuk`, `StudentProfileStore.handleSetStudentInfo`, `StudentProfileStore.handleUploadAvatarChunk`, `CampusServiceManager.handleBorrowOrAttendance`, `CampusServiceManager.handleReturnBook`, `WalletLedgerStore.handleCredit` và `WalletLedgerStore.handleDebit` đều thực hiện ghi EEPROM bên trong khối `JCSystem.beginTransaction()` và `JCSystem.commitTransaction()`, kèm `JCSystem.abortTransaction()` khi có lỗi. Khi người dùng rút thẻ đột ngột giữa lệnh, toàn bộ mảng dữ liệu, nonce ảnh và nhật ký vòng quay về trạng thái nhất quán trước giao dịch.
+2. Toàn vẹn số học và ranh giới nghiệp vụ tài chính: `WalletLedgerStore` kiểm tra số tiền dương khác 0 (`isNonPositiveAmount`), kiểm tra tràn bit dấu 32-bit và chặn vượt trần 50.000.000 VNĐ (`MAX_WALLET_BALANCE`). `SecurityOptLabFragment` giới hạn bước giá 1.000 VNĐ, nạp từ 10.000 đến 20.000.000 VNĐ, chi từ 1.000 đến 10.000.000 VNĐ. Trên máy chủ, `DatabaseManager` bật `PRAGMA foreign_keys = ON`, dùng chế độ `WAL`, thiết lập `UNIQUE INDEX` trên `(session_id, student_id)` để ngăn điểm danh trùng lặp và chặn giao dịch ví trùng khóa `(student_id, tx_type, amount, timestamp_seconds, balance_after)`.
+3. Cơ chế hỏng an toàn (Fail-safe) trên Android: khi khóa trong `AndroidKeyStore` bị hỏng hoặc mất sau khi khôi phục máy, `EncryptedCacheManager.openSecurePrefs` xóa tệp hỏng để thử mở lại đúng một lần, nếu tiếp tục lỗi thì chuyển về `InMemorySharedPreferences` nằm hoàn toàn trên RAM thay vì hạ cấp xuống tệp XML bản rõ. `LocalCacheManager.keepCachedProfile` giữ nguyên hồ sơ hợp lệ cuối cùng khi đọc thẻ thất bại để không ghi đè bản ghi rỗng lên cache.
+4. Phòng tránh lỗi trạng thái đồng bộ và khóa nhầm ví: `ApduClient` dùng `setFixedLengthStreamingMode` và biến cờ `changeSent` để không tự gửi lại yêu cầu thay đổi dữ liệu khi đổi URL cầu nối. `ApduClient.autoWalletPinSyncBlocked` ngừng tự thử PIN thẻ sang ví ngay sau lần thử sai đầu tiên (chỉ thử khi ví còn đủ 3 lượt), tránh khóa oan `BankWalletApplet`. Các giao dịch ví thanh toán khi mất kết nối máy chủ được gắn nhãn "Chưa đồng bộ máy chủ" thay vì im lặng bỏ qua.
+
+### 1.2. Chứng minh tính Bảo mật (Security: Confidentiality, Authentication, Authorization, Non-repudiation, Anti-replay, Resilience)
+
+1. Bí mật dữ liệu (Confidentiality): hồ sơ sinh viên trên thẻ không mã hóa trực tiếp bằng khóa dẫn xuất từ PIN mà mã hóa bằng khóa dữ liệu ngẫu nhiên AES-128 (`DEK`) kèm vector khởi tạo IV 16 byte sinh mới mỗi lần ghi (`IV || AES-128-CBC(profile || PKCS#7)`). Ảnh WebP mã hóa bằng khóa ảnh riêng bọc dưới `DEK` ở chế độ AES-128-CTR với nonce ngẫu nhiên 8 byte. Trên Android, hồ sơ và băm xác thực phiên lưu trong `EncryptedSharedPreferences` (khóa bằng AES-256-SIV, giá trị bằng AES-256-GCM với `MasterKey` đặt trong `AndroidKeyStore`). Toàn bộ bộ đệm khóa giải bọc trên chip dùng `CLEAR_ON_DESELECT`, mảng APDU chứa PIN/PUK bị xóa về `0` trong khối `finally`, APDU Monitor và phản hồi JSON của `/api/apdu` che dữ liệu bí mật thành `**`, và mã nguồn Android không chứa lệnh `android.util.Log` (`ATK-04`).
+2. Xác thực mạnh (Authentication): đăng nhập lần đầu đòi hỏi 2 yếu tố độc lập gồm xác thực sở hữu thẻ thật bằng `RSA-1024 Challenge-Response` (thử thách 16 byte một lần từ `POST /api/auth/challenge`, kiểm tra bằng khóa công khai lưu sẵn trong SQLite tại `POST /api/auth/verify-challenge`) và xác thực tri thức bằng PIN 6 chữ số trên `OwnerPIN` (sai 3 lần khóa thẻ). Phiên cục bộ trên Android băm PIN bằng `PBKDF2WithHmacSHA256` kèm salt ngẫu nhiên 16 byte, đối chiếu bằng `MessageDigest.isEqual` và tự hủy sạch dữ liệu sau 3 lần sai (`Auto-Wipe`). Tài khoản mặc định `123456` bị ép đổi ngay khi đăng nhập và chỉ mở khi máy chủ xác minh được chữ ký chứng thực đổi PIN. Mã PUK 8 chữ số được sinh riêng từng thẻ và chỉ ghi một lần qua `INS 0x16`. Phía quản trị băm mật khẩu bằng `PBKDF2WithHmacSHA256` 120.000 vòng, ép đổi mật khẩu `admin123` và khóa 5 phút sau 5 lần sai (`429 TOO_MANY_ATTEMPTS`).
+3. Phân quyền và cô lập (Authorization và Isolation): tường lửa Java Card tách biệt hoàn toàn gói `smartstudent` (`SmartCampusApplet`) và gói `bankwallet` (`BankWalletApplet`) với PIN, PUK và cặp khóa RSA-1024 riêng biệt. Mọi giao dịch tiền trên ví đòi hỏi nhập lại PIN cho từng lệnh (`transactionAuthorized[0]`). Ứng dụng Android không còn vai trò Admin; các lệnh đặc quyền (`INS 0x12`, `0x16`, `0x40`, `0x43`) bị chặn hoàn toàn trên `/api/apdu`; thẻ trắng chưa phát hành bị chặn bằng `403 CARD_NOT_ISSUED`; các endpoint đọc/kiểm tra của sinh viên gắn `requireViewer` kiểm tra `studentToken`; cầu nối không phát header CORS; `/api/load-scr` kiểm tra đường dẫn chuẩn hóa chống path traversal; SQL Explorer bị khóa ở chế độ chỉ đọc `PRAGMA query_only = ON`.
+4. Chống chối bỏ và chống phát lại (Non-repudiation và Anti-replay): `PinCryptoManager.signReceipt` ký RSA-1024 phủ lên `INS || P1 || payload` để biên lai mượn sách (`31 02`) không thể giả mạo biên lai điểm danh (`31 01`) hay trả sách (`32 01`). Biên lai ví ký trên cấu trúc 13 byte `[INS 1B][Số tiền 4B][Số dư mới 4B][Timestamp 4B]`. Nạp tiền trên thẻ vật lý bắt buộc có thử thách ngẫu nhiên 8 byte một lần (`INS 0x43`) được ký bởi khóa bí mật của đơn vị phát hành. Điểm danh kiểm tra QR `HMAC-SHA256` hoặc OTP RFC 4226 xoay vòng theo khung thời gian cùng cửa sổ lệch giờ 300 giây. QR định danh `SSID2` có thời hạn 120 giây và bộ nhớ nonce một lần `consumedIdentityQrNonces`. Biên lai sách kiểm tra cửa sổ 300 giây và mốc thời gian gần nhất (`STALE_RECEIPT`, `REPLAYED_RECEIPT`).
+5. Phòng vệ nền tảng và chống dịch ngược (Platform và Resilience): manifest đặt `allowBackup="false"`, mọi Activity nội bộ và `FileProvider` đặt `android:exported="false"`, `BaseSecureActivity` bật `FLAG_SECURE` mặc định, bản release bật R8 obfuscation kèm rút gọn tài nguyên và lược bỏ `Log.d/v/i`, đồng thời `SecurityEnvironmentChecker.assess` trả về `BLOCK` buộc thoát ứng dụng khi chạy trên máy đã root hoặc có gắn debugger ở bản release.
+
+---
+
+## 2. Đề cương cấu trúc báo cáo Phân tích và Thiết kế (6 Chương)
+
+### Chương 1: Tổng quan hệ thống, Tài sản cần bảo vệ và Mô hình Kẻ tấn công
+
+1. Mô tả kiến trúc 3 tầng theo mã nguồn hiện tại: Android Client (chỉ có 4 Activity và 4 Fragment cho sinh viên), PC Bridge & Admin Web Console (`BridgeServer.java` cổng 8080 kèm SQLite `smartcard.db` 10 bảng) và thẻ Java Card kép (`SmartCampusApplet`, `BankWalletApplet`). Nêu rõ việc đã tách toàn bộ chức năng Admin ra khỏi điện thoại để giảm bề mặt tấn công trên thiết bị di động.
+2. Phân loại tài sản nhạy cảm (Assets): định danh 12 tài sản trọng yếu gồm PIN thẻ, PIN ví, PUK riêng từng thẻ, khóa `DEK` AES-128, khóa ảnh WebP, 2 cặp khóa RSA-1024 trên chip, khóa phát hành `issuer-rsa.properties`, `studentToken` (TTL 2 giờ), token admin (TTL 8 giờ trượt), `session_secret` của buổi học, hồ sơ/ảnh sinh viên và biên lai giao dịch.
+3. Xác định 4 Biên giới tin cậy (Trust Boundaries) và 4 nhóm Kẻ tấn công: người nhặt được điện thoại đang mở màn hình, kẻ nghe lén hoặc dựng máy chủ giả mạo trên cùng mạng Wi-Fi, kẻ dùng thiết bị root/Frida/hprof dump, và sinh viên gian lận điểm danh hộ hoặc phát lại gói tin.
+
+### Chương 2: Mô hình hóa Mối đe dọa (STRIDE) và Ánh xạ OWASP MASVS v2
+
+1. Lập bảng phân tích STRIDE (Spoofing, Tampering, Repudiation, Information Disclosure, Denial of Service, Elevation of Privilege) cho các luồng đi qua 4 biên giới tin cậy.
+2. Lập bảng đối chiếu 6 miền của chuẩn OWASP MASVS v2 (`MASVS-STORAGE`, `MASVS-CRYPTO`, `MASVS-AUTH`, `MASVS-NETWORK`, `MASVS-PLATFORM`, `MASVS-RESILIENCE`) với cơ chế phòng vệ thực tế trong `app/src/main/java/com/example/smartstudentid/security/` và các cấu hình trong `AndroidManifest.xml`, `build.gradle.kts`, `proguard-rules.pro`.
+
+### Chương 3: Thiết kế Kiến trúc An toàn và Bảo mật 3 Tầng
+
+1. Thiết kế tầng ứng dụng Android: kiến trúc tách biệt dữ liệu (chỉ lưu phiên một sinh viên hiện tại), thiết kế lớp nền `BaseSecureActivity` (`FLAG_SECURE` và `SecurityEnvironmentChecker`), thiết kế lớp lưu trữ `EncryptedCacheManager` + `InMemorySharedPreferences` và lớp mật mã `CryptoManager`.
+2. Thiết kế tầng cầu nối và máy chủ: mô hình quản lý phiên (`studentSessions`, `activeAdminSessions`), bộ lọc cổng APDU (`/api/apdu` với danh sách `isIssuerOnlyApdu` và `isPreLoginApdu`), bộ che log bí mật (`carriesSecret`, `traceCommandHex`) và cơ chế ràng buộc giao dịch SQLite.
+3. Thiết kế tầng chip Java Card: mô hình cô lập tường lửa hai applet (`SmartCampusApplet` và `BankWalletApplet`), cơ chế Envelope Encryption (`PinCryptoManager`) và bộ nhớ tạm `CLEAR_ON_DESELECT`.
+
+### Chương 4: Thiết kế chi tiết Các cơ chế Bảo vệ và 6 Luồng Nghiệp vụ Trọng yếu
+
+1. Thiết kế lưu trữ, phân cấp khóa và dọn dẹp bộ nhớ RAM (giải thích cả cách xóa `char[]` và nguyên nhân rò rỉ `String` từ `EditText`/`StringBuilder`).
+2. Thiết kế vòng đời phiên xác thực và Auto-Wipe (`LoginPinActivity`, `PinSessionManager`, ép đổi PIN mặc định, hủy token khi đăng xuất).
+3. Đặc tả 6 luồng nghiệp vụ đầu cuối kèm điểm kiểm soát An toàn và Bảo mật ở từng bước:
+   - Luồng 1: Đăng nhập 2 yếu tố RSA Challenge-Response, mở khóa phiên cũ và ép đổi PIN mặc định.
+   - Luồng 2: Ghi/đọc hồ sơ AES-CBC với IV ngẫu nhiên, tải ảnh AES-CTR và đổi PIN bọc lại `DEK`.
+   - Luồng 3: Tạo và xác minh QR định danh động 30 giây (`SSID2`).
+   - Luồng 4: Điểm danh lớp học 5 lớp bảo vệ (`QR_SCAN`, `OTP_CODE`, và chỉ rõ điểm yếu của `CARD_READER`).
+   - Luồng 5: Giao dịch Ví điện tử (Thanh toán `INS 0x41` trên Android và Nạp tiền ký phát hành `INS 0x43`/`0x40` tại quầy quản trị).
+   - Luồng 6: Đồng bộ thư viện chỉ xem trên Android, Kiosk thư viện và cơ chế chống phát lại biên lai sách.
+
+### Chương 5: Đánh giá Lỗ hổng tồn đọng, Ma trận Rủi ro và Kiến trúc Khắc phục
+
+1. Phân tích trung thực toàn bộ lỗ hổng đã phát hiện trong mã nguồn hiện tại và từ kiểm thử thực địa `latest-report.html` (`ATK-02`, `ATK-03`).
+2. Lập Ma trận rủi ro phân loại theo mức Cao, Trung bình, Thấp (mã CWE, mã MASVS, vị trí dòng mã, kịch bản khai thác và phương án thiết kế khắc phục mục tiêu).
+
+### Chương 6: Kiểm chứng An toàn Bảo mật và Ma trận Truy vết
+
+1. Tổng hợp kết quả kiểm thử đơn vị bảo mật Android (`SecurityHardeningTest`, `CardPinTest`, `ApduClientTransportTest`, `BridgeFinderTest`).
+2. Tổng hợp kết quả kiểm thử hồi quy máy chủ và thẻ (`BridgeRegressionTest`).
+3. Tổng hợp kết quả kiểm thử xâm nhập OWASP MASTG trên thiết bị thật (`security-pentest/reports/latest-report.html`: 3/5 đã chặn, 2/5 cần khắc phục) và lập Ma trận truy vết yêu cầu sang bằng chứng.
+
+---
+
+## 3. Danh mục 10 Biểu đồ bắt buộc phải vẽ và Giá trị Chứng minh
+
+Bảng dưới đây liệt kê đủ 10 biểu đồ cần có trong báo cáo (có thể vẽ lại bằng Draw.io hoặc dựng trực tiếp từ Mermaid), kèm vị trí đặt, thành phần bắt buộc và luận điểm chứng minh tính An toàn và Bảo mật.
+
+| STT | Tên biểu đồ | Loại biểu đồ | Đặt tại | Thành phần bắt buộc trên hình | Chứng minh tính An toàn như thế nào | Chứng minh tính Bảo mật như thế nào |
+| :---: | :--- | :--- | :--- | :--- | :--- | :--- |
+| 1 | Kiến trúc triển khai 3 tầng và 4 Biên giới tin cậy | Deployment & Trust Boundary Diagram | Chương 1 | Android (4 Tab), PC Bridge + SQLite (10 bảng), 2 Java Card Applet, 4 đường nét đứt Biên giới tin cậy | Thể hiện tách biệt dữ liệu: máy chủ giữ CSDL tập trung, điện thoại chỉ giữ cache tạm phiên, tránh xung đột dữ liệu nhiều sinh viên | Chỉ rõ nơi phải xác thực qua biên giới: chặn hàm Admin trên điện thoại, cô lập ví bằng tường lửa Java Card, xác định điểm hở HTTP LAN cần TLS |
+| 2 | Sơ đồ luồng dữ liệu cấp 1 gắn nhãn STRIDE | DFD Level 1 + STRIDE Overlay | Chương 2 | Các thực thể ngoài (Sinh viên, Admin, Đầu đọc), các tiến trình (`Login`, `ApduGateway`, `Checkin`, `Wallet`), các kho dữ liệu (`EncryptedPrefs`, `smartcard.db`, `EEPROM`) và nhãn `[S][T][R][I][D][E]` trên từng luồng | Xác định rõ đường đi của lỗi mất kết nối, xung đột ghi đồng thời vào CSDL hoặc gián đoạn thẻ giữa chừng | Khoanh vùng chính xác điểm phát sinh mối đe dọa trên từng đường truyền (lộ PIN, giả mạo Bridge, phát lại biên lai, leo thang `INS 0x20`) |
+| 3 | Sơ đồ phân cấp khóa và Envelope Encryption | Key Hierarchy Diagram | Chương 3 & 4 | `AndroidKeyStore MasterKey`, khóa `AES-256-SIV/GCM`, `PBKDF2` PIN local, `PIN/PUK` trên thẻ, `SHA-1(salt \|\| secret)`, `DEK`, `AvatarKey`, 2 cặp khóa `RSA-1024` và `Issuer RSA` | Chứng minh đổi PIN chỉ bọc lại `DEK` trong giao dịch nguyên tử, dữ liệu hồ sơ không bị giải mã rồi mã lại hàng loạt gây rủi ro hỏng dữ liệu | Chứng minh `DEK` không nằm ở dạng rõ cạnh bản mã trên thẻ vật lý, mất `EncryptedPrefs` không rò ra file thường, hai thẻ cùng PIN có khóa bọc khác nhau nhờ `salt` 16B |
+| 4 | Máy trạng thái Vòng đời phiên xác thực và Tự hủy | State Diagram (`stateDiagram-v2`) | Chương 4 | `NoSession`, `ChallengePassed`, `ForceChangePin`, `ActiveSession`, `LockedByCard`, `AutoWiped`, nhánh `InMemoryFallback` | Minh họa mọi nhánh lỗi mạng/lỗi Keystore đều chuyển về trạng thái đóng an toàn hoặc bộ nhớ tạm, không treo màn hình hay giữ phiên hỏng | Chứng minh ép đổi PIN `123456`, giới hạn 3 lần sai cục bộ kích hoạt `Auto-Wipe` và 3 lần sai trên chip khóa `6983`, hủy token phía máy chủ khi đăng xuất |
+| 5 | Luồng Đăng nhập 2 yếu tố RSA, Ép đổi PIN mặc định và Đăng xuất | Sequence Diagram | Chương 4 | `LoginPinActivity`, `RsaCardVerifier`, `PinSessionManager`, `BridgeServer`, `SmartCampusApplet` | Cho thấy khi thẻ/máy chủ không phản hồi, phiên cũ hợp lệ không bị xóa oan; đổi PIN lỗi không ghi nhận trạng thái mới | Chứng minh chống thẻ giả (ký thử thách 16B dùng một lần, chỉ kiểm bằng `K_pub` trong DB), chống dùng PIN mặc định, hủy ngay `studentToken` khi thoát |
+| 6 | Luồng Lưu hồ sơ IV ngẫu nhiên, Ảnh AES-CTR và Đổi PIN | Sequence Diagram | Chương 4 | `BridgeServer`/Web Console, `SmartCampusApplet`, `PinCryptoManager`, `StudentProfileStore` | Minh họa `JCSystem.beginTransaction` cho cả ghi hồ sơ, ghi mảnh ảnh kèm nonce, và bọc lại `DEK` khi đổi PIN | Chứng minh tính ngẫu nhiên ngữ nghĩa (hai lần ghi cùng dữ liệu cho 2 bản mã khác nhau nhờ IV 16B và nonce 8B mới), xóa sạch `transientBuffer` và khóa RAM |
+| 7 | Luồng Điểm danh 5 lớp bảo vệ | Sequence Diagram | Chương 4 | `DynamicQrFragment`, `QrScannerActivity`, `BridgeServer`, `SmartCampusApplet`, `DatabaseManager` | Kiểm tra trước điều kiện ca học mở và `UNIQUE INDEX` chống ghi trùng bản ghi điểm danh | Chứng minh chống điểm danh hộ (QR `HMAC-SHA256`/OTP theo khung giờ + cửa sổ ±300s + chữ ký RSA `INS \|\| P1 \|\| payload`), đồng thời khoanh đỏ lỗ hổng `CARD_READER` để đề xuất vá |
+| 8 | Luồng Ví điện tử cô lập (Thanh toán và Nạp tiền ký phát hành) | Sequence Diagram | Chương 4 | `SecurityOptLabFragment`, `WebConsole/Admin`, `BridgeServer`, `BankWalletApplet` | Kiểm tra đủ số dư, chống tràn số 32-bit, trần 50 triệu, giao dịch nguyên tử, gắn cờ "Chưa đồng bộ máy chủ" khi ngoại tuyến | Chứng minh PIN ví tách riêng từng giao dịch (`transactionAuthorized[0]`), chặn nạp tiền từ Android, thẻ vật lý đòi chữ ký phát hành phủ thử thách 8B `INS 0x43`, biên lai 13B |
+| 9 | Luồng QR định danh động 30 giây `SSID2` và chống phát lại | Sequence Diagram | Chương 4 | `CardProfileFragment`, `SmartCampusApplet`, `Admin Scanner`, `BridgeServer` | Kiểm tra đối chiếu đúng chủ thẻ trên đầu đọc trước khi cấp mã QR, tự làm mới mỗi 30 giây | Chứng minh chống chụp màn hình tái sử dụng QR cũ nhờ ký RSA kèm `Timestamp` (hạn 120s) và `Nonce` 4 byte kiểm tra trong `consumedIdentityQrNonces` |
+| 10 | Kiến trúc Phòng thủ nhiều lớp và Đối chiếu khắc phục Trước/Sau | Layered Defense Flowchart | Chương 5 & 6 | 4 lớp phòng thủ (Mạng, Ứng dụng Android, Máy chủ API, Chip Java Card) kèm trạng thái Đã chặn và Điểm cần vá (`ATK-02`, `ATK-03`, HTTP/BridgeFinder, API Auth) | Tổng hợp khả năng chịu lỗi đa tầng khi một lớp gặp sự cố (ví dụ mất mạng, hỏng Keystore, lỗi ghi EEPROM) | Chứng minh hệ thống đạt chiều sâu phòng thủ (Defense-in-Depth) theo OWASP MASVS và lộ trình nâng điểm pentest từ 3/5 lên 5/5 |
+
+### Mã nguồn Mermaid mẫu cho 5 biểu đồ cốt lõi
+
+Nhóm có thể dán trực tiếp 5 đoạn mã dưới đây vào Mermaid Live Editor (`https://mermaid.live`) để xuất ảnh SVG/PNG độ phân giải cao chèn vào báo cáo Word, rồi dựa theo cấu trúc tương tự để vẽ 5 biểu đồ còn lại.
+
+#### Mẫu Biểu đồ 1: Kiến trúc triển khai 3 tầng và 4 Biên giới tin cậy
+
+```mermaid
+flowchart TB
+    subgraph TB1 ["Biên giới 1: Thiết bị Android (Không tin cậy - Root/RAM/Screen)"]
+        UI["4 Activity + 4 Fragment Sinh viên\nBaseSecureActivity (FLAG_SECURE + EnvCheck)"]
+        SEC["PinSessionManager + CryptoManager\nPBKDF2 (10k) + char[] + Auto-Wipe 3 lần"]
+        CACHE["EncryptedCacheManager\nAES-256-SIV/GCM + AndroidKeyStore\nFallback InMemorySharedPreferences"]
+        NET["ApduClient + BridgeFinder\nHTTP Client + Bearer studentToken"]
+        UI --> SEC --> CACHE
+        UI --> NET
+    end
+
+    subgraph TB2 ["Biên giới 2: Kênh truyền USB / Wi-Fi LAN (HTTP Cleartext - Rủi ro MITM/Rogue Bridge)"]
+        CHAN["TCP 8080: /api/auth/*, /api/apdu,\n/api/attendance/*, /api/books, /api/wallet"]
+    end
+
+    subgraph TB3 ["Biên giới 3: PC Bridge & Admin Web Console (Vùng tin cậy Máy chủ)"]
+        GW["BridgeServer (0.0.0.0:8080)\nAdmin Console + API Gateway\nChặn INS 0x12, 0x16, 0x40, 0x43 từ Phone"]
+        AUTHZ["Auth & Anti-Replay Engine\nAdmin PBKDF2 120k + Lockout 5 phút\nRSA Verify, Nonce & Timestamp Window"]
+        DB[("SQLite smartcard.db (10 bảng)\nPRAGMA foreign_keys=ON, WAL\nissuer-rsa.properties")]
+        GW --> AUTHZ --> DB
+    end
+
+    subgraph TB4 ["Biên giới 4: Chip Java Card (Java Card Applet Firewall)"]
+        CAMPUS["SmartCampusApplet (AID ...06 01)\nOwnerPIN (3 lần) + PUK riêng (0x16)\nDEK AES-128 + IV 16B + CTR + RSA-1024"]
+        WALLET["BankWalletApplet (AID ...07 01)\nOwnerPIN riêng + PUK riêng + RSA-1024 riêng\nTop-up Challenge (0x43) + Debit (0x41)"]
+    end
+
+    NET <-->|"JSON + Hex APDU"| CHAN
+    CHAN <--> GW
+    GW <-->|"PC/SC (javax.smartcardio)\nhoặc VirtualSmartCardEmulator"| CAMPUS
+    GW <-->|"PC/SC / Thẻ ảo"| WALLET
+```
+
+#### Mẫu Biểu đồ 3: Phân cấp khóa và Envelope Encryption
+
+```mermaid
+flowchart LR
+    subgraph AND ["Tầng Android (MASVS-STORAGE & CRYPTO)"]
+        TEE["AndroidKeyStore\nMasterKey AES256_GCM"] -->|"Bọc khóa tệp XML"| ESP["EncryptedSharedPreferences\nKey: AES-256-SIV\nValue: AES-256-GCM"]
+        UPIN["PIN nhập từ người dùng"] -->|"PBKDF2WithHmacSHA256\n10.000 vòng + Salt 16B"| PV["SHA-256 Verifier Hash"]
+        PV -->|"Lưu cục bộ để mở khóa lại"| ESP
+    end
+
+    subgraph CARD ["Tầng Chip SmartCampusApplet (Envelope Encryption)"]
+        SALT["pinSalt 16B ngẫu nhiên\n(sinh khi cài Applet)"]
+        PINC["PIN thẻ (OwnerPIN, 3 lần)"] -->|"SHA-1(pinSalt || PIN)"| KEK1["KEK_PIN (16B đầu)"]
+        PUKC["PUK riêng (INS 0x16, 5 lần)"] -->|"SHA-1(pinSalt || 'PUK' || PUK)"| KEK2["KEK_PUK (16B đầu)"]
+        DEK["DEK ngẫu nhiên 16B\n(Nạp vào RAM CLEAR_ON_DESELECT)"]
+        KEK1 -->|"Bọc / Giải bọc AES-128"| WDEK1["wrappedDekByPin (EEPROM)"]
+        KEK2 -->|"Bọc / Giải bọc AES-128"| WDEK2["wrappedDekByPuk (EEPROM)"]
+        DEK -->|"AES-128-CBC + IV 16B mới"| PROF["encryptedStudentInfo (EEPROM)"]
+        DEK -->|"Bọc khóa ảnh"| AVK["wrappedAvatarKey (EEPROM)"]
+        AVK -->|"AES-128-CTR + Nonce 8B"| AVT["avatarBuffer (EEPROM)"]
+    end
+
+    subgraph WALT ["Tầng Ví & Nhà phát hành"]
+        IPK["Issuer Private Key\n(issuer-rsa.properties)"] -->|"Ký SHA1withRSA\n(challenge || amount || ts)"| WSIGN["Xác minh trên chip\nbằng Issuer Public Key (0x16)"]
+        WRSA["Wallet RSA-1024 Private Key"] -->|"Ký biên lai 13 byte"| WLOG["Xác thực trên BridgeServer"]
+    end
+```
+
+#### Mẫu Biểu đồ 4: Máy trạng thái Vòng đời phiên xác thực và Tự hủy
+
+```mermaid
+stateDiagram-v2
+    [*] --> NoSession: Mở ứng dụng (chưa có phiên)
+    NoSession --> ChallengePassed: Quét thẻ + RSA Challenge (0x14) hợp lệ
+    ChallengePassed --> NoSession: Sai PIN trên chip 3 lần (6983 khóa thẻ)
+    ChallengePassed --> ForceChangePin: PIN đúng + mustChangePin == true
+    ChallengePassed --> ActiveSession: PIN đúng + mustChangePin == false
+    ForceChangePin --> ActiveSession: INS 0x11 đổi PIN + /api/cards/pin-changed thành công
+
+    ActiveSession --> LockedLocal: Mở lại ứng dụng
+    LockedLocal --> ActiveSession: Đúng PIN PBKDF2 + RSA thẻ khớp + còn hiệu lực
+    LockedLocal --> AutoWiped: Sai PIN cục bộ 3 lần liên tiếp
+    LockedLocal --> AutoWiped: Thẻ báo REVOKED / EXPIRED / 6983
+    ActiveSession --> AutoWiped: Bấm Đăng xuất (/api/auth/student-logout)
+    ActiveSession --> AutoWiped: Chạm thẻ mới (tapEventId thay đổi)
+    AutoWiped --> NoSession: Xóa transientVerifiedPin, EncryptedPrefs và studentToken
+
+    state KeystoreFallback {
+        [*] --> OpenEncryptedPrefs
+        OpenEncryptedPrefs --> WipeAndRetry: Lỗi Keystore lần 1
+        WipeAndRetry --> InMemoryMode: Lỗi lần 2 (không ghi file thường)
+    }
+```
+
+#### Mẫu Biểu đồ 5: Tuần tự Đăng nhập 2 yếu tố, Ép đổi PIN mặc định và Đăng xuất
+
+```mermaid
+sequenceDiagram
+    autonumber
+    actor SV as Sinh viên
+    participant APP as LoginPinActivity & RsaCardVerifier
+    participant SEC as PinSessionManager & EncryptedCache
+    participant BRG as BridgeServer
+    participant CARD as SmartCampusApplet
+
+    SV->>APP: Chạm thẻ / nhập 6 số PIN
+    APP->>BRG: POST /api/auth/challenge {studentId}
+    BRG-->>APP: challengeId, challengeHex (16B, TTL 60s)
+    APP->>BRG: POST /api/apdu (SELECT + INS 0x14 ký 16B)
+    BRG->>CARD: 00 A4 04 00 ... & 80 14 00 00 10 [16B]
+    CARD-->>BRG: Chữ ký RSA 128B (hoặc 6983 nếu khóa)
+    BRG-->>APP: signatureHex
+    APP->>BRG: POST /api/auth/verify-challenge (đối chiếu K_pub trong DB)
+    BRG-->>APP: verified=true, studentToken (TTL 2h)
+
+    APP->>BRG: POST /api/apdu (INS 0x10 PIN) [Bearer studentToken]
+    BRG->>CARD: 80 10 00 00 06 [PIN] (che thành ** trên log)
+    CARD-->>BRG: 90 00 (giải bọc DEK vào RAM)
+    APP->>BRG: GET /api/cards/pin-status?studentId=...
+    alt mustChangePin == true
+        BRG-->>APP: mustChangePin=true
+        APP->>SV: Hiện hộp thoại bắt buộc đổi PIN (chặn 123456)
+        SV->>APP: Nhập PIN mới
+        APP->>BRG: INS 0x11 đổi PIN + INS 0x14 ký "PIN_CHANGED|sid|ts"
+        APP->>BRG: POST /api/cards/pin-changed
+    end
+    APP->>SEC: Lưu PBKDF2 hash + hồ sơ AES-256-GCM
+    SV->>APP: Bấm Đăng xuất
+    APP->>SEC: Xóa char[] PIN + xóa EncryptedPrefs
+    APP->>BRG: POST /api/auth/student-logout [Bearer studentToken]
+```
+
+#### Mẫu Biểu đồ 8: Tuần tự Ví điện tử cô lập (Thanh toán và Nạp tiền ký phát hành)
+
+```mermaid
+sequenceDiagram
+    autonumber
+    actor SV as Sinh viên
+    participant TAB4 as SecurityOptLabFragment (Android)
+    participant ADM as Web Console (Admin PC)
+    participant BRG as BridgeServer & SQLite
+    participant WAL as BankWalletApplet (AID ...07 01)
+
+    Note over TAB4,WAL: Nhánh 1: Thanh toán trên Android (INS 0x41)
+    SV->>TAB4: Nhập số tiền + xác nhận + nhập PIN ví riêng
+    TAB4->>BRG: POST /api/apdu (SELECT Wallet + INS 0x10 PIN ví)
+    BRG->>WAL: 80 10 00 00 06 [PIN] (mở transactionAuthorized[0])
+    WAL-->>BRG: 90 00
+    TAB4->>BRG: POST /api/apdu (INS 0x41 [Amount 4B][Ts 4B])
+    BRG->>WAL: Kiểm tra đủ số dư -> Trừ tiền nguyên tử -> Ký 13B biên lai
+    WAL-->>BRG: Chữ ký RSA 128B (90 00)
+    TAB4->>BRG: POST /api/wallet (lưu sao kê vào wallet_transactions)
+
+    Note over ADM,WAL: Nhánh 2: Nạp tiền tại quầy Admin trên thẻ vật lý (INS 0x43 + 0x40)
+    ADM->>BRG: POST /api/cards/topup [Bearer adminToken]
+    BRG->>WAL: SELECT Wallet + INS 0x10 PIN ví
+    BRG->>WAL: INS 0x43 GET_CREDIT_CHALLENGE
+    WAL-->>BRG: challenge 8B ngẫu nhiên (dùng 1 lần)
+    BRG->>BRG: Ký RSA bằng issuer-rsa.properties trên (challenge||amount||ts)
+    BRG->>WAL: INS 0x40 [Amount 4B][Ts 4B][IssuerSig 128B]
+    WAL->>WAL: Xác minh chữ ký phát hành -> Cộng tiền (<=50M) -> Ký biên lai 13B
+    WAL-->>BRG: Chữ ký ví 128B (90 00)
+    BRG->>BRG: Xác minh chữ ký ví & cập nhật SQLite
+```
+
+---
+
+## 4. Bảng Ma trận Rủi ro và Lỗ hổng thực tế cần trình bày trong Chương 5
+
+Các lỗ hổng dưới đây đều đã được kiểm chứng trực tiếp trong mã nguồn hoặc qua bộ công cụ pentest tại `security-pentest/reports/latest-report.html`. Báo cáo cần trình bày thẳng thắn hiện trạng và đề xuất thiết kế khắc phục tương ứng.
+
+| Mã | Mức độ | Tên lỗ hổng & Mã tham chiếu | Vị trí chính xác trong mã nguồn | Tác động nếu bị khai thác | Thiết kế khắc phục đề xuất |
+| :---: | :---: | :--- | :--- | :--- | :--- |
+| R01 | Cao | Truyền HTTP bản rõ và tự kết nối Bridge giả mạo (`CWE-319`, `CWE-295`, `MASVS-NETWORK`) | `network_security_config.xml:10`, `BridgeFinder.java:109-125`, `BridgeServer.java:187` | Kẻ tấn công cùng mạng Wi-Fi nghe lén PIN/token hoặc dựng máy chủ giả cổng 8080 trả chuỗi `"SmartCampusApplet"` để thu thập PIN thẻ, PIN ví | Bật HTTPS qua reverse proxy, đặt `cleartextTrafficPermitted="false"`, xác thực danh tính máy chủ qua Certificate Pinning hoặc khóa công khai khi ghép nối |
+| R02 | Cao (Đã vá) | Bỏ qua xác thực token và QR/OTP khi điểm danh (`CWE-306`, `CWE-287`, `MASVS-AUTH`) | `BridgeServer.java:1210-1290, 6510-6600`, `DynamicQrFragment.java` | Trước khi vá, `POST /api/attendance/checkin` không gọi `requireViewer` và nhận `method="CARD_READER"` bỏ qua QR/OTP | Đã bổ sung `requireViewer(exchange, studentId)` tại `/api/attendance/checkin`, chặn `CARD_READER` ngoài phiên Admin (`403 CARD_READER_ADMIN_ONLY`) và gỡ nút đầu đọc trên Android |
+| R03 | Cao (Đã vá) | Ghi đè hồ sơ sinh viên khác qua `/api/apdu` (`CWE-639`, `MASVS-AUTH`) | `BridgeServer.java:291, 5403-5411`, `CardProfileFragment.java` | Trước khi vá, sinh viên gửi `INS 0x20` kèm mã sinh viên khác làm đổi `activeCardId` trên thẻ ảo và ghi đè SQLite | Đã đưa `0x20`, `0x22`, `0x13 P1=00` vào `isIssuerOnlyApdu` (`403 ISSUER_ONLY`) và gỡ thao tác tự tải ảnh từ Android |
+| R04 | Cao (Đã vá) | Hộp thoại nhập PIN/QR thiếu `FLAG_SECURE` và công tắc tắt không khôi phục (`ATK-03`, `MASVS-PLATFORM`) | `BaseSecureActivity.java`, `LoginPinActivity.java`, `CardProfileFragment.java`, `SecurityOptLabFragment.java`, `DynamicQrFragment.java` | Báo cáo cũ `ATK-03` chụp được khung hình 215 KB khi tắt cờ và bề mặt `Dialog` không thừa kế `FLAG_SECURE` | Đã gắn `FLAG_SECURE` cho mọi `Dialog` PIN/QR/OTP/Ví, khóa không cho tắt ở bản release (`resolveFlagSecure`) và tự bật lại khi đóng hộp thoại QR |
+| R05 | Trung bình (Đã vá phần lớn) | Rò rỉ bản sao PIN dạng `String` trong RAM (`ATK-02`, `CWE-316`, `MASVS-STORAGE`) | `LoginPinActivity.java`, `SecurityOptLabFragment.java`, `ApduClient.java` | Báo cáo cũ `ATK-02` tìm thấy 2 chuỗi PIN khi dump 46,2 MB `.hprof` | Đã thay `StringBuilder` bằng `char[]` xóa `\0`, lắp JSON APDU trực tiếp trên `byte[]`, che `**` trong `CardResponse.rawCommandHex`; còn dư `String` ngắn hạn khi truyền qua `EditText` |
+| R06 | Trung bình | `POST /api/wallet` thiếu xác thực phiên và `POST /api/books` thiếu kiểm tra chủ sở hữu (`CWE-306`, `CWE-639`) | `BridgeServer.java:1634-1679, 1299-1358`, `DatabaseManager.java:2094-2104` | Gửi biên lai cũ hoặc ghi đè trạng thái mượn sách của sinh viên khác khi có chữ ký tự tạo | Bắt buộc `requireViewer`, kiểm tra cửa sổ thời gian cho `/api/wallet`, chặn `CREDIT` ngoài quầy theo `txType`, kiểm tra sách tồn tại và quyền sở hữu trước khi cập nhật `book_loans` |
+| R07 | Trung bình | PUK, PIN mặc định, `session_secret` và `issuer-rsa.properties` lưu rõ trên máy chủ (`CWE-312`, `CWE-522`) | `DatabaseManager.java:68,262`, `BridgeServer.java:2873-2923` | Lộ tệp SQLite hoặc tệp cấu hình máy chủ làm lộ toàn bộ PUK thẻ và khóa phát hành tiền | Mã hóa cột `puk` bằng khóa ứng dụng hoặc chuyển sang quy trình tái phát hành thay vì giữ PUK rõ; đưa khóa phát hành vào Windows KeyStore/HSM |
+| R08 | Trung bình | PBKDF2 cục bộ 10.000 vòng, fail-open `pin-status`, ví xác minh tự khai `K_pub` (`MASVS-CRYPTO`, `MASVS-AUTH`) | `CryptoManager.java:23,72`, `LoginPinActivity.java:374,507`, `SecurityOptLabFragment.java:721-749` | Dễ dò ngoại tuyến PIN 6 số trên cache, bỏ qua ép đổi PIN khi mất mạng, và bỏ qua lỗi chữ ký ví | Tăng vòng PBKDF2 lên tối thiểu 120.000, xử lý fail-closed khi lỗi băm, trả về thất bại nếu `pin-status` không xác nhận được, và xác minh biên lai ví bằng khóa đã đăng ký trên máy chủ |
+| R09 | Trung bình | Thẻ ảo lưu rõ `aesKey`, `rsaPriv` và bỏ qua chữ ký phát hành khi nạp tiền (`CWE-312`) | `BridgeServer.java:669-674, 6842-6850` | Đọc tệp `.eeprom.properties` lấy được khóa bí mật RSA và khóa AES của thẻ ảo | Ghi rõ trong báo cáo đây là giới hạn của trình mô phỏng phục vụ lab; khi triển khai thật bắt buộc dùng chip Java Card vật lý |
+| R10 | Thấp (Đã vá một phần) | `FileProvider` mở rộng, root/debug kiểm tra một lần, lộ băm PIN/PUK trên `/api/chip/dump` | `file_paths.xml`, `BaseSecureActivity.java:43-48`, `BridgeServer.java:6101-6105`, `data_extraction_rules.xml` | `data_extraction_rules.xml` đã chặn `<cloud-backup>` và `<device-transfer>`; các mục còn lại vẫn mở | Thu hẹp `file_paths.xml`, kiểm tra `isDebuggerAttached()` trong `onResume()`, và ẩn `pinHash`/`pukRecord` trong `/api/chip/dump` |
+
+---
+
+## 5. Ma trận Truy vết Bằng chứng Kiểm chứng (Traceability Matrix)
+
+| Yêu cầu An toàn / Bảo mật | Thành phần cài đặt chính | Bằng chứng kiểm thử tự động / thực địa |
+| :--- | :--- | :--- |
+| Không hạ cấp kho mã hóa ra file thường khi lỗi Keystore | `EncryptedCacheManager.openSecurePrefs` | `SecurityHardeningTest.encryptedStoreThatCannotOpenIsNeverReplacedByAPlainFile`, `encryptedStoreIsWipedAndOpenedAgainOnce`, `ATK-01` (Blocked) |
+| Chặn máy root và debugger ở bản release | `SecurityEnvironmentChecker.assess`, `BaseSecureActivity` | `SecurityHardeningTest.releaseBuildStopsOnARootedDeviceOrWithADebugger` |
+| Xóa sạch `char[]` PIN tạm và mảng tạm PBKDF2 | `PinSessionManager.wipeTransientVerifiedPin`, `CryptoManager.deriveKeyFromPin` | `SecurityHardeningTest.logoutOverwritesThePinHeldInMemory`, `keyFromThePinIsUnchangedByWipingTheTemporaryArrays` |
+| Kiểm tra định dạng PIN 6 chữ số và che PIN trên APDU/Logcat | `CardPin.isValid`, `BridgeServer.traceCommandHex`, `proguard-rules.pro` | `CardPinTest`, `BridgeRegressionTest` (test `DebugShellLog` và `carriesSecret`), `ATK-04` (0 dòng lộ trên 302 dòng log), `ATK-05` (`allowBackup=false`, R8 bật) |
+| Chống giả mạo danh tính thẻ khi sửa hồ sơ và kiểm tra khóa DB | `BridgeServer.verifyIdentityQrSignature`, `BridgeServer.isPreLoginApdu` | `BridgeRegressionTest` (các ca `storeForeignKey`, `VICTIM`, `a key that belongs to neither the card nor the DB is rejected`) |
+| Bền vững EEPROM qua khởi động lại và giữ bộ đếm sai PIN/PUK | `PinCryptoManager`, `StudentProfileStore`, `WalletLedgerStore` | `BridgeRegressionTest` (ca `a restart keeps the edited profile, the used PIN try and the used PUK try`) |
+| Chụp lén màn hình và quét RAM tiến trình (trước và sau vá `R04`/`R05`) | `BaseSecureActivity.applyDialogFlagSecure`, `LoginPinActivity.currentPinInput`, `ApduClient.safeCommandHex` | `security-pentest/reports/latest-report.html` (ghi nhận `ATK-02` và `ATK-03` trước vá); `SecurityHardeningTest.releaseBuildCannotDisableFlagSecureAndApduRedactsSecretData` |
+
+---
+
+## 6. Lộ trình thực hiện theo từng bước cho nhóm
+
+1. Bước 1 (Đã hoàn tất bản vá `R02`, `R03`, `R04`, `R05` và `data_extraction_rules.xml`): đã vá trong mã nguồn và xác nhận bằng kiểm thử tự động (`BridgeRegressionTest` 115/115 ca đạt). Có thể chạy lại bộ `security-pentest` trên thiết bị thật để lấy báo cáo "Sau khắc phục" bổ sung vào Chương 6.
+2. Bước 2: Dùng 5 đoạn mã Mermaid ở Mục 3 xuất ảnh và vẽ nốt 5 biểu đồ còn lại (Biểu đồ 2, 6, 7, 9, 10) bằng Draw.io theo đúng bảng quy chuẩn.
+3. Bước 3: Biên soạn chi tiết Chương 1 đến Chương 6 dựa trên đúng tên lớp, mã lệnh APDU và trích đoạn kiểm thử đã kiểm tra trong mã nguồn (tập trung chứng minh đồng thời An toàn và Bảo mật tại mỗi biểu đồ).
+4. Bước 4: Rà soát slide thuyết trình và chuẩn bị câu trả lời vấn đáp cho các điểm kỹ thuật sâu: tại sao chọn Envelope Encryption (`DEK` + `KEK`), tại sao phải ký `INS || P1 || payload`, cách ngăn `BankWalletApplet` bị nạp tiền giả mạo qua `INS 0x43`, và giải thích trung thực lý do `ATK-02`/`ATK-03` xảy ra cùng phương án khắc phục.
