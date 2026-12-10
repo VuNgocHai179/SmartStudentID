@@ -1,6 +1,6 @@
-# Nội dung 17 Slide Báo cáo An toàn và Bảo mật Phần mềm Di động (`SmartStudentID`)
+# Nội dung 19 Slide Báo cáo An toàn và Bảo mật Phần mềm Di động (`SmartStudentID`)
 
-Bộ nội dung này thiết kế cho khung thời lượng 15 đến 20 phút (thời lượng nói dự kiến 18 phút) với 17 trang chính và 2 trang phụ lục ẩn phục vụ vấn đáp. Mỗi trang chỉ giữ tối đa một biểu đồ hoặc một bảng, cỡ chữ khuyến nghị khi dựng trên PowerPoint từ 16pt trở lên cho nội dung và từ 14pt trở lên cho nhãn sơ đồ. Các biểu đồ số 1, 3, 4, 5 và 8 dùng lại trực tiếp mã Mermaid tại `docs/an-toan-bao-mat-di-dong/ke-hoach-phan-tich-thiet-ke-bao-mat.md`; bốn biểu đồ số 2, 7, 9 và 10 được cung cấp mã Mermaid đầy đủ ngay trong tài liệu này.
+Bộ nội dung này thiết kế cho khung thời lượng 15 đến 20 phút (thời lượng nói dự kiến 19 phút) với 18 trang chính và 5 trang phụ lục ẩn phục vụ vấn đáp. Mỗi trang chỉ giữ tối đa một biểu đồ hoặc một bảng, cỡ chữ khuyến nghị khi dựng trên PowerPoint từ 16pt trở lên cho nội dung và từ 14pt trở lên cho nhãn sơ đồ. Các biểu đồ số 1, 3, 4, 5 và 8 dùng lại trực tiếp mã Mermaid tại `docs/an-toan-bao-mat-di-dong/ke-hoach-phan-tich-thiet-ke-bao-mat.md`; bốn biểu đồ số 2, 7, 9 và 10 được cung cấp mã Mermaid đầy đủ ngay trong tài liệu này.
 
 ---
 
@@ -19,7 +19,7 @@ Thông tin nhóm: Tên lớp tín chỉ, Danh sách thành viên, Giảng viên 
 
 #### Lời thoại gợi ý
 
-Em chào thầy và các bạn. Hôm nay nhóm em trình bày báo cáo phân tích và thiết kế an toàn, bảo mật cho hệ thống thẻ sinh viên thông minh `SmartStudentID`. Bài trình bày đi qua bốn phần trong 18 phút: khoanh vùng tài sản và mối đe dọa, thiết kế các lớp phòng vệ từ Android xuống chip thẻ, đối chiếu kết quả kiểm thử thực tế theo OWASP MASTG và demo trực tiếp các cơ chế bảo mật.
+Em chào thầy và các bạn. Hôm nay nhóm em trình bày báo cáo phân tích và thiết kế an toàn, bảo mật cho hệ thống thẻ sinh viên thông minh `SmartStudentID`. Bài trình bày đi qua bốn phần trong 19 phút: khoanh vùng tài sản và mối đe dọa, thiết kế các lớp phòng vệ từ Android xuống chip thẻ, đối chiếu kết quả kiểm thử thực tế theo OWASP MASTG và demo trực tiếp các cơ chế bảo mật.
 
 ---
 
@@ -81,17 +81,23 @@ Thời lượng: 1 phút. Bố cục 16:9: toàn bộ phần giữa trang là Bi
 #### Biểu đồ trên slide (Biểu đồ 2: Luồng dữ liệu và 6 nhóm mối đe dọa STRIDE)
 
 ```mermaid
+%%{init: {"fontFamily": "'Times New Roman', Times, serif", "themeVariables": {"fontFamily": "'Times New Roman', Times, serif"}, "sequence": {"actorFontFamily": "'Times New Roman', Times, serif", "noteFontFamily": "'Times New Roman', Times, serif", "messageFontFamily": "'Times New Roman', Times, serif"}}}%%
 flowchart LR
-    SV["Sinh viên\n(Ứng dụng Android)"] -->|"[S][I] Gửi PIN, Token\n(Nguy cơ nghe lén, giả mạo)"| AUTH["Cổng xác thực\nvà kiểm soát truy cập"]
-    ADM["Quản trị viên\n(Cổng Web)"] -->|"[D][E] Đăng nhập quản trị\n(Nguy cơ thử sai, chiếm quyền)"| AUTH
-    ATK["Kẻ tấn công trên đường truyền (MITM)"] -.->|"[S] Giả mạo máy chủ\nhoặc đánh chặn kết nối"| SV
+    classDef actorNode fill:#f8fafc,stroke:#475569,color:#0f172a
+    classDef threatNode fill:#fef2f2,stroke:#dc2626,color:#7f1d1d
+    classDef procNode fill:#eff6ff,stroke:#0284c7,color:#0c4a6e
+    classDef storeNode fill:#ecfdf5,stroke:#059669,color:#064e3b
 
-    AUTH -->|"[T][R] Yêu cầu nghiệp vụ\n(Nguy cơ sửa dữ liệu, phát lại)"| BIZ["Xử lý nghiệp vụ\n(Điểm danh, Sách, Ví, QR)"]
-    AUTH <-->|"[I][E] Truyền lệnh thẻ\n(Nguy cơ lộ PIN, gửi lệnh đặc quyền)"| CARD["Giao tiếp Chip thẻ"]
+    SV["Sinh viên\n(Ứng dụng Android)"]:::actorNode -->|"[S][I] Gửi PIN, Token\n(Nguy cơ nghe lén, giả mạo)"| AUTH["Cổng xác thực\nvà kiểm soát truy cập"]:::procNode
+    ADM["Quản trị viên\n(Cổng Web)"]:::actorNode -->|"[D][E] Đăng nhập quản trị\n(Nguy cơ thử sai, chiếm quyền)"| AUTH
+    ATK["Kẻ tấn công trên đường truyền (MITM)"]:::threatNode -.->|"[S] Giả mạo máy chủ\nhoặc đánh chặn kết nối"| SV
 
-    BIZ <-->|"[T] Đọc ghi dữ liệu\n(Nguy cơ sai lệch, ghi trùng)"| DB[("CSDL Trường học")]
-    SV <-->|"[I] Lưu phiên và nhập PIN\n(Nguy cơ chụp màn hình, đọc RAM)"| CACHE[("Kho mã hóa trên điện thoại")]
-    CARD <-->|"[T] Ghi bộ nhớ chip\n(Nguy cơ ngắt thẻ giữa chừng)"| CHIP[("Bộ nhớ Chip thẻ")]
+    AUTH -->|"[T][R] Yêu cầu nghiệp vụ\n(Nguy cơ sửa dữ liệu, phát lại)"| BIZ["Xử lý nghiệp vụ\n(Điểm danh, Sách, Ví, QR)"]:::procNode
+    AUTH <-->|"[I][E] Truyền lệnh thẻ\n(Nguy cơ lộ PIN, gửi lệnh đặc quyền)"| CARD["Giao tiếp Chip thẻ"]:::procNode
+
+    BIZ <-->|"[T] Đọc ghi dữ liệu\n(Nguy cơ sai lệch, ghi trùng)"| DB[("CSDL Trường học")]:::storeNode
+    SV <-->|"[I] Lưu phiên và nhập PIN\n(Nguy cơ chụp màn hình, đọc RAM)"| CACHE[("Kho mã hóa trên điện thoại")]:::storeNode
+    CARD <-->|"[T] Ghi bộ nhớ chip\n(Nguy cơ ngắt thẻ giữa chừng)"| CHIP[("Bộ nhớ Chip thẻ")]:::storeNode
 ```
 
 #### Lời thoại gợi ý
@@ -108,11 +114,11 @@ Thời lượng: 1 phút. Bố cục 16:9: bảng 6 dòng trải ngang toàn tra
 
 | Miền OWASP MASVS v2 | Cơ chế đã cài đặt trong dự án | Điểm còn hở cần xử lý |
 | :--- | :--- | :--- |
-| `MASVS-STORAGE` | `EncryptedSharedPreferences` (`AES-256-SIV/GCM`) + `AndroidKeyStore`, fallback `InMemorySharedPreferences`, không gọi `android.util.Log`, `allowBackup="false"` | Lộ bản sao PIN dạng `String` trong RAM (`ATK-02`); `data_extraction_rules.xml` còn rỗng |
-| `MASVS-CRYPTO` | `PBKDF2WithHmacSHA256` + `MessageDigest.isEqual` trên Android; Envelope `DEK` + IV 16B ngẫu nhiên + `AES-128-CTR` trên thẻ | PBKDF2 cục bộ 10.000 vòng; xác minh biên lai ví phía Android đọc `K_pub` từ thẻ |
-| `MASVS-AUTH` | RSA Challenge-Response 16B dùng `K_pub` trong DB; ép đổi `123456`; `Auto-Wipe` 3 lần sai; hủy token khi đăng xuất | `POST /api/attendance/checkin` và `POST /api/wallet` thiếu `studentToken`; cho phép `INS 0x20` từ điện thoại |
+| `MASVS-STORAGE` | `EncryptedSharedPreferences` (`AES-256-SIV/GCM`) + `AndroidKeyStore`, fallback `InMemorySharedPreferences`, không gọi `android.util.Log`, `allowBackup="false"`, `data_extraction_rules.xml` chặn `cloud-backup` và `device-transfer` | Còn bản sao PIN dạng `String` ngắn hạn tạo từ `EditText` (`ATK-02`) |
+| `MASVS-CRYPTO` | `PBKDF2WithHmacSHA256` + `MessageDigest.isEqual` trên Android; Envelope `DEK`: hồ sơ `AES-128-CBC` + IV 16B ngẫu nhiên, ảnh `AES-128-CTR` + nonce 8B | PBKDF2 cục bộ 10.000 vòng; RSA-1024 + `SHA1withRSA` dưới mức khuyến nghị (≥ 2048 bit, SHA-256) |
+| `MASVS-AUTH` | RSA Challenge-Response 16B dùng `K_pub` trong DB; ép đổi `123456`; `Auto-Wipe` 3 lần sai; PUK khóa sau 5 lần; mật khẩu Admin `PBKDF2WithHmacSHA256` 120.000 vòng, khóa 5 phút sau 5 lần sai | `POST /api/wallet` chưa kiểm `studentToken`; trả sách không đối chiếu người mượn; chỉ một vai trò `ADMIN` toàn quyền |
 | `MASVS-NETWORK` | Không gửi header CORS; `BridgeFinder` dùng `Proxy.NO_PROXY`, tắt redirect và bỏ qua mạng di động/VPN | Cho phép HTTP cleartext (`network_security_config.xml`) và chưa gắn chứng chỉ TLS máy chủ |
-| `MASVS-PLATFORM` | `BaseSecureActivity` bật `FLAG_SECURE` mặc định; mọi Activity nội bộ và `FileProvider` đặt `exported="false"` | Các `Dialog` nhập PIN và QR không gắn `FLAG_SECURE`; công tắc tắt không tự bật lại |
+| `MASVS-PLATFORM` | `FLAG_SECURE` cho mọi Activity và `Dialog` PIN/QR (bắt buộc ở release qua `resolveFlagSecure`); Activity nội bộ và `FileProvider` đặt `exported="false"` | `FileProvider` chia sẻ toàn bộ thư mục cache (`file_paths.xml`) |
 | `MASVS-RESILIENCE` | Bản release bật R8 làm rối mã, rút gọn tài nguyên, lược `Log.d/v/i` và chặn máy root hoặc debugger | Kiểm tra root/debugger chỉ chạy một lần lúc khởi tạo tiến trình (`environmentChecked`) |
 
 #### Lời thoại gợi ý
@@ -121,7 +127,7 @@ Từ danh sách mối đe dọa STRIDE, nhóm đối chiếu sáu miền của c
 
 ---
 
-## Phần 2: Thiết kế An toàn và Bảo mật chi tiết theo tầng (8 phút)
+## Phần 2: Thiết kế An toàn và Bảo mật chi tiết theo tầng (9 phút)
 
 ### Slide 6: Bảo mật Lưu trữ và Vệ sinh bộ nhớ RAM trên Android
 
@@ -181,7 +187,7 @@ Thời lượng: 1 phút. Bố cục 16:9: đặt Biểu đồ 3 (Key Hierarchy 
 #### Chữ trên slide
 
 Chốt An toàn: khi đổi PIN (`INS 0x11`), chip chỉ bọc lại khóa dữ liệu `DEK` trong giao dịch `JCSystem.beginTransaction()`, giữ nguyên bản mã hồ sơ trên EEPROM nên không có nguy cơ hỏng dữ liệu cá nhân.
-Chốt Bảo mật: khóa `DEK` ngẫu nhiên không nằm ở dạng rõ cạnh bản mã trên thẻ thật; mỗi thẻ có `pinSalt` 16 byte riêng nên hai thẻ cùng mã PIN vẫn có khóa bọc khác nhau; mỗi lần ghi hồ sơ (`INS 0x20`) sinh IV ngẫu nhiên 16 byte mới và ảnh dùng nonce 8 byte mới (`AES-128-CTR`).
+Chốt Bảo mật: khóa `DEK` ngẫu nhiên không nằm ở dạng rõ cạnh bản mã trên thẻ thật; mỗi thẻ có `pinSalt` 16 byte riêng nên hai thẻ cùng mã PIN vẫn có khóa bọc khác nhau; mỗi lần ghi hồ sơ (`INS 0x20`) sinh IV ngẫu nhiên 16 byte mới (`AES-128-CBC`) và ảnh dùng nonce 8 byte mới (`AES-128-CTR`).
 
 #### Biểu đồ trên slide
 
@@ -245,40 +251,47 @@ Thời lượng: 1 phút. Bố cục 16:9: đặt Biểu đồ 7 (Tuần tự Đ
 
 Chốt An toàn: bước `/api/attendance/precheck` kiểm tra ca học còn mở và sinh viên có đăng ký học phần trước khi ghi EEPROM trên thẻ; SQLite dùng `UNIQUE INDEX (session_id, student_id)` ngăn ghi trùng điểm danh.
 Chốt Bảo mật: 5 lớp xác thực gồm `studentToken` (ở bước precheck), đăng ký học phần, mã QR `HMAC-SHA256` (3 khung giờ) hoặc OTP RFC 4226 6 số (2 khung giờ), cửa sổ lệch thời gian ±300 giây, và chữ ký RSA-1024 phủ `0x31 || 0x01 || sessionId(2B) || ts(4B) || timeSlot(4B)` chống dùng chéo biên lai.
-Lưu ý kiểm toán: `/api/attendance/checkin` cần bổ sung `requireViewer` và khóa nhánh `CARD_READER` chỉ dành cho phiên Kiosk/Admin.
+Đã vá `R02`: `/api/attendance/checkin` gọi `requireViewer(exchange, studentId)`, nhánh `CARD_READER` chỉ dành cho phiên Admin (`403 CARD_READER_ADMIN_ONLY`), mỗi lượt điểm danh ghi vào `card_audit_logs`.
 
-#### Biểu đồ trên slide (Biểu đồ 7: Tuần tự Điểm danh 5 lớp bảo vệ)
+#### Biểu đồ trên slide (Biểu đồ 7: Luồng Bảo mật Điểm danh 5 lớp)
 
 ```mermaid
+%%{init: {"fontFamily": "'Times New Roman', Times, serif", "themeVariables": {"fontFamily": "'Times New Roman', Times, serif"}, "sequence": {"actorFontFamily": "'Times New Roman', Times, serif", "noteFontFamily": "'Times New Roman', Times, serif", "messageFontFamily": "'Times New Roman', Times, serif"}}}%%
 sequenceDiagram
     autonumber
-    actor GV as Giảng viên (Web Console)
-    actor SV as Sinh viên (DynamicQrFragment)
-    participant CAM as QrScannerActivity (CameraX)
-    participant BRG as BridgeServer & SQLite
-    participant CARD as SmartCampusApplet
+    actor SV as Ứng dụng Sinh viên
+    participant SRV as Máy chủ Cầu nối & CSDL
+    participant CHIP as Phân hệ Thẻ SV (Chip)
 
-    GV->>BRG: GET /api/attendance/session-qr [Admin]
-    BRG-->>GV: SVG QR xoay vòng ("ATT|sessionId|course|slot|HMAC8B") + OTP 6 số
-    SV->>BRG: GET /api/attendance/active-sessions [Bearer studentToken]
-    BRG-->>SV: Danh sách ca mở thuộc học phần đã đăng ký
-    SV->>CAM: Quét QR HMAC hoặc nhập OTP 6 số
-    SV->>BRG: POST /api/attendance/precheck [Bearer studentToken]
-    BRG->>BRG: Kiểm tra ca OPEN, enrollment, trạng thái thẻ, HMAC/OTP (cửa sổ slot)
-    BRG-->>SV: ok=true, serverNowSec, resolvedTimeSlot
+    Note over SV,CHIP: Lớp 1 và 2: Kiểm tra quyền phiên và bằng chứng có mặt tại lớp
+    SV->>SV: Quét QR động xoay vòng hoặc nhập OTP 6 số (Chặn chụp màn hình)
+    SV->>SRV: Gửi yêu cầu kiểm tra điều kiện điểm danh (Kèm Token phiên)
+    SRV->>SRV: Kiểm tra Token, ca đang mở, đúng lớp học phần, trạng thái thẻ
+    alt Dùng chế độ đầu đọc từ điện thoại hoặc QR/OTP sai, quá hạn
+        SRV-->>SV: Từ chối ngay, không cho phép ký biên lai điểm danh
+    else Hợp lệ
+        SRV-->>SV: Trả mốc thời gian chuẩn và khung giờ xác nhận
+    end
 
-    SV->>BRG: POST /api/apdu (SELECT + 0x10 PIN + 0x31 P1=01 [10B payload])
-    BRG->>CARD: Tăng attendanceCount (Transaction) + ký RSA (0x31||0x01||10B)
-    CARD-->>BRG: Chữ ký 128B (90 00)
-    BRG-->>SV: signatureHex
-    SV->>BRG: POST /api/attendance/checkin (sessionId, ts, timeSlot, signatureHex)
-    BRG->>BRG: Kiểm tra |now - ts| <= 300s, xác minh RSA theo K_pub DB, UNIQUE INDEX
-    BRG-->>SV: Điểm danh thành công
+    Note over SV,CHIP: Lớp 3: Ký số gắn loại nghiệp vụ trên chip thẻ
+    SV->>CHIP: Gửi mã ca học, mốc thời gian và khung giờ để ký
+    CHIP->>CHIP: Cập nhật bộ đếm nguyên tử và ký RSA gắn mã loại "Điểm danh"
+    CHIP-->>SV: Trả chữ ký số chống dùng chéo sang nghiệp vụ khác
+
+    Note over SV,CHIP: Lớp 4 và 5: Xác minh chữ ký, hạn thời gian và chống ghi trùng
+    SV->>SRV: Nộp biên lai điểm danh (Kèm Token phiên chính chủ)
+    SRV->>SRV: Kiểm tra Token, độ lệch giờ (tối đa 5 phút) và xác minh chữ ký RSA theo CSDL
+    alt Chữ ký không khớp hoặc sinh viên đã điểm danh buổi này
+        SRV-->>SV: Từ chối ghi nhận, giữ nguyên trạng thái CSDL
+    else Đạt đủ 5 lớp bảo vệ
+        SRV->>SRV: Ghi nhận điểm danh với khóa duy nhất chống trùng
+        SRV-->>SV: Xác nhận điểm danh thành công
+    end
 ```
 
 #### Lời thoại gợi ý
 
-Ở tab Điểm danh, dữ liệu đi qua năm lớp kiểm tra liên hoàn. Sinh viên quét mã QR `HMAC-SHA256` xoay vòng trên máy chiếu bằng CameraX hoặc nhập OTP 6 số. Trước khi gửi lệnh xuống chip, ứng dụng gọi `/api/attendance/precheck` để kiểm tra ca học còn mở, sinh viên có thuộc lớp học phần và mã QR/OTP còn trong cửa sổ thời gian hợp lệ. Sau đó thẻ ký RSA lên gói 10 byte ghép thêm hai byte đầu `0x31 0x01` để biên lai điểm danh không bao giờ dùng thay thế được cho biên lai mượn sách. Tuy nhiên khi kiểm toán mã nguồn thật, nhóm cũng phát hiện `/api/attendance/checkin` chưa gọi `requireViewer` và còn mở nhánh `CARD_READER` không cần QR/OTP, đây là lỗ hổng mức Cao sẽ nêu cách vá ở Slide 16.
+Ở tab Điểm danh, dữ liệu đi qua năm lớp kiểm tra liên hoàn. Sinh viên quét mã QR `HMAC-SHA256` xoay vòng trên máy chiếu bằng CameraX hoặc nhập OTP 6 số. Trước khi gửi lệnh xuống chip, ứng dụng gọi `/api/attendance/precheck` để kiểm tra ca học còn mở, sinh viên có thuộc lớp học phần và mã QR/OTP còn trong cửa sổ thời gian hợp lệ. Sau đó thẻ ký RSA lên gói 10 byte ghép thêm hai byte đầu `0x31 0x01` để biên lai điểm danh không bao giờ dùng thay thế được cho biên lai mượn sách. Khi kiểm toán mã nguồn, nhóm từng phát hiện `/api/attendance/checkin` chưa gọi `requireViewer` và còn mở nhánh `CARD_READER` không cần QR/OTP; lỗ hổng mức Cao này (`R02`) đã được vá: endpoint nay kiểm tra `studentToken`, nhánh `CARD_READER` chỉ dành cho phiên Admin và mỗi lượt điểm danh được ghi vào `card_audit_logs`.
 
 ---
 
@@ -296,33 +309,37 @@ Thư viện chống phát lại (`LibraryLabFragment.java`, `BridgeServer.java`)
 Chốt An toàn: mượn trả nguyên tử tránh mất đồng bộ giữa số sách trên chip và kho SQLite.
 Chốt Bảo mật: QR định danh `SSID2` đổi mỗi 30 giây, hạn xác minh 120 giây kèm bộ nhớ nonce một lần `consumedIdentityQrNonces` chống dùng lại ảnh chụp QR.
 
-#### Biểu đồ trên slide (Biểu đồ 9: Tuần tự QR định danh động 30 giây `SSID2`)
+#### Biểu đồ trên slide (Biểu đồ 9: Luồng Chống phát lại cho QR Định danh 30 giây và Biên lai Thư viện)
 
 ```mermaid
+%%{init: {"fontFamily": "'Times New Roman', Times, serif", "themeVariables": {"fontFamily": "'Times New Roman', Times, serif"}, "sequence": {"actorFontFamily": "'Times New Roman', Times, serif", "noteFontFamily": "'Times New Roman', Times, serif", "messageFontFamily": "'Times New Roman', Times, serif"}}}%%
 sequenceDiagram
     autonumber
-    actor SV as Sinh viên (CardProfileFragment)
-    participant CARD as SmartCampusApplet
-    actor ADM as Cán bộ kiểm tra (Web Console)
-    participant BRG as BridgeServer
+    actor SV as Ứng dụng Sinh viên
+    participant CHIP as Phân hệ Thẻ SV (Chip)
+    actor CB as Cán bộ kiểm tra / Kiosk
+    participant SRV as Máy chủ & CSDL
 
-    Note over SV,CARD: Làm mới tự động mỗi 30 giây (windowEpoch = nowSec / 30)
-    SV->>BRG: Kiểm tra thẻ trên đầu đọc khớp studentId + chọn Applet
-    SV->>SV: Sinh 4 byte nonce ngẫu nhiên (SecureRandom)
-    SV->>BRG: POST /api/apdu (INS 0x14 ký "SSID2|sid|nowSec|nonceHex")
-    BRG->>CARD: Ký RSA-1024 bằng Private Key trên chip
-    CARD-->>BRG: Chữ ký 128 byte
-    BRG-->>SV: signatureBytes -> Base64URL
-    SV->>SV: Hiển thị QR "SSID2|sid|nowSec|nonceHex|sigB64Url"
-
-    ADM->>BRG: POST /api/identity/verify-qr [Bearer adminToken]
-    BRG->>BRG: Kiểm tra ts trong [-120s, +15s] & thẻ ACTIVE
-    BRG->>BRG: Xác minh chữ ký RSA bằng K_pub trong bảng cards
-    BRG->>BRG: putIfAbsent(sid + "|" + nonce) vào consumedIdentityQrNonces
-    alt Nonce đã từng dùng
-        BRG-->>ADM: 409 QR_REPLAYED (từ chối)
+    Note over SV,SRV: Luồng 1: Chống dùng lại ảnh chụp QR định danh 30 giây
+    SV->>SV: Bật cờ chống chụp trên hộp thoại và kiểm tra khớp chủ thẻ
+    SV->>CHIP: Sinh số ngẫu nhiên 4 byte mới mỗi 30 giây và yêu cầu ký RSA
+    CHIP-->>SV: Trả chữ ký số đính kèm vào mã QR động
+    CB->>SRV: Quét mã QR gửi máy chủ xác minh (Phiên Quản trị)
+    SRV->>SRV: Kiểm tra hạn dùng (120 giây), trạng thái thẻ, chữ ký RSA và số ngẫu nhiên
+    alt Quá hạn, thẻ bị khóa hoặc số ngẫu nhiên đã từng quét
+        SRV-->>CB: Từ chối ngay vì phát hiện phát lại hoặc hết hạn
     else Hợp lệ lần đầu
-        BRG-->>ADM: 200 Xác thực sinh viên thành công
+        SRV-->>CB: Đánh dấu số ngẫu nhiên đã dùng và xác nhận hợp lệ
+    end
+
+    Note over SV,SRV: Luồng 2: Chống phát lại và chống giả mạo biên lai Thư viện
+    CB->>CHIP: Mượn hoặc trả sách trong giao dịch nguyên tử (tối đa 5 cuốn)
+    CHIP-->>CB: Ký RSA gắn riêng mã loại "Mượn" hoặc "Trả"
+    CB->>SRV: Nộp biên lai cập nhật kho sách
+    alt Biên lai quá 5 phút, cũ hơn giao dịch trước hoặc sai mã loại
+        SRV-->>CB: Từ chối biên lai cũ hoặc phát lại
+    else Hợp lệ
+        SRV-->>CB: Cập nhật trạng thái sách an toàn vào CSDL
     end
 ```
 
@@ -339,7 +356,7 @@ Thời lượng: 1 phút. Bố cục 16:9: đặt Biểu đồ 8 (Tuần tự V�
 #### Chữ trên slide
 
 Chốt An toàn: `WalletLedgerStore` kiểm tra số tiền dương, chặn tràn số 32-bit và chặn vượt trần 50.000.000 VNĐ; cập nhật số dư và nhật ký tài chính nằm trong `JCSystem.beginTransaction()`; Android hiển thị nhãn "Chưa đồng bộ máy chủ" khi mất kết nối thay vì bỏ qua âm thầm.
-Chốt Bảo mật: `BankWalletApplet` (`...07 01`) tách khỏi `SmartCampusApplet` (`...06 01`) qua Java Card Applet Firewall với PIN ví và RSA riêng; cờ `transactionAuthorized[0]` ép nhập lại PIN ví cho từng giao dịch (`INS 0x41`, `0x40`); Android chặn hoàn toàn nút nạp tiền; nạp tiền trên thẻ vật lý bắt buộc có chữ ký nhà phát hành phủ thử thách ngẫu nhiên 8 byte một lần (`INS 0x43`) và ký biên lai chuẩn 13 byte.
+Chốt Bảo mật: `BankWalletApplet` (`...07 01`) tách khỏi `SmartCampusApplet` (`...06 01`) qua Java Card Applet Firewall với PIN ví và RSA riêng; cờ `transactionAuthorized[0]` ép nhập lại PIN ví cho từng giao dịch (`INS 0x41`, `0x40`); điện thoại không gửi được lệnh nạp `INS 0x40`/`0x43` (`403 ISSUER_ONLY`); nạp online chỉ ghi vào chip sau khi cổng thanh toán gửi thông báo ký `HMAC-SHA256`, đúng một lần cho mỗi lệnh và đúng thẻ của chủ lệnh; mọi lần nạp trên thẻ vật lý (tại quầy hay online) bắt buộc có chữ ký nhà phát hành phủ thử thách ngẫu nhiên 8 byte một lần (`INS 0x43`) và ký biên lai chuẩn 13 byte; PIN ví đổi riêng qua `INS 0x11` trên `BankWalletApplet`, PUK ví khóa sau 5 lần sai.
 
 #### Biểu đồ trên slide
 
@@ -347,13 +364,37 @@ Sử dụng Biểu đồ 8 (Tuần tự Ví điện tử cô lập theo Applet F
 
 #### Lời thoại gợi ý
 
-Để bảo vệ tài sản tiền tệ khỏi lỗi hoặc tấn công sang phân hệ điểm danh, nhóm tách ví sang `BankWalletApplet` độc lập nhờ cơ chế Java Card Applet Firewall. Ví có `OwnerPIN` riêng, PUK riêng và cặp khóa RSA riêng. Khác với thẻ sinh viên vốn dùng session, mọi lệnh trừ tiền `INS 0x41` trên ví đều xóa cờ `transactionAuthorized[0]` ngay khi thực hiện nên sinh viên phải nhập lại PIN ví cho từng lần thanh toán. Đặc biệt với luồng nạp tiền `INS 0x40`, ứng dụng Android khóa hoàn toàn thao tác từ phía người dùng; trên thẻ vật lý tại quầy quản trị, thẻ tự sinh thử thách 8 byte một lần qua `INS 0x43` và chỉ cộng tiền khi xác minh đúng chữ ký `SHA1withRSA` của đơn vị phát hành phủ lên thử thách, số tiền và thời điểm.
+Để bảo vệ tài sản tiền tệ khỏi lỗi hoặc tấn công sang phân hệ điểm danh, nhóm tách ví sang `BankWalletApplet` độc lập nhờ cơ chế Java Card Applet Firewall. Ví có `OwnerPIN` riêng, PUK riêng và cặp khóa RSA riêng. Khác với thẻ sinh viên vốn dùng session, mọi lệnh trừ tiền `INS 0x41` trên ví đều xóa cờ `transactionAuthorized[0]` ngay khi thực hiện nên sinh viên phải nhập lại PIN ví cho từng lần thanh toán. Đặc biệt với luồng nạp tiền `INS 0x40`, điện thoại không bao giờ tự gửi được lệnh này. Khi sinh viên nạp online, ứng dụng chỉ tạo lệnh nạp; cổng thanh toán báo về máy chủ bằng thông báo có chữ ký HMAC, rồi chính máy chủ ghi tiền lên đúng thẻ của sinh viên đang đặt trên đầu đọc sau khi sinh viên nhập PIN ví. Dù nạp online hay nạp tại quầy, thẻ tự sinh thử thách 8 byte một lần qua `INS 0x43` và chỉ cộng tiền khi xác minh đúng chữ ký `SHA1withRSA` của đơn vị phát hành phủ lên thử thách, số tiền và thời điểm.
 
 ---
 
-## Phần 3: Kiểm chứng thực nghiệm, Rủi ro tồn đọng và Khắc phục (3 phút)
+## Phần 3: Kiểm chứng thực nghiệm, Rủi ro tồn đọng và Khắc phục (4 phút)
 
-### Slide 14: Bằng chứng Kiểm thử Tự động (Unit Test và Regression Test)
+### Slide 14: Nhật ký kiểm toán và Vòng đời thẻ
+
+Thời lượng: 1 phút. Bố cục 16:9: bên trái bảng trạng thái vòng đời thẻ, bên phải 2 khối chốt An toàn, Bảo mật và 1 khối "Còn hở".
+
+#### Chữ trên slide
+
+| Trạng thái | Điều kiện / Cơ chế | Hệ quả bảo mật |
+| :--- | :--- | :--- |
+| `ACTIVE` | Phát hành: PUK 8 số riêng (`INS 0x16`), PIN mặc định `123456`, `must_change_pin=1` | Ép đổi PIN ở lần đăng nhập đầu |
+| `PIN_LOCKED` | Sai PIN 3 lần (`OwnerPIN`); PUK sai 5 lần thì khóa PUK vĩnh viễn | Chỉ mở bằng PUK tại quầy (`UNBLOCK_BY_PUK`) |
+| `REVOKED` | Thu hồi mềm, giữ nguyên lịch sử giao dịch | Không kích hoạt lại; app chặn đăng nhập |
+| `EXPIRED` | Suy ra từ `expires_at` | Từ chối nạp tiền, giao dịch ví, thư viện |
+| Cấp lại | `reissueCard`: đặt lại PIN mặc định, bật ép đổi PIN | Ghi `REISSUE_CARD` vào nhật ký |
+
+Chốt An toàn: thu hồi là thu hồi mềm nên không mất lịch sử; thẻ `REVOKED`/`EXPIRED` bị từ chối ở nạp tiền (`CARD_REVOKED`, `CARD_EXPIRED`), giao dịch ví và mượn sách (`DatabaseManager.java:1261-1379, 1568-1575`).
+Chốt Bảo mật: `admin_audit_logs` ghi người thao tác, vai trò, thẻ đích cho `ADMIN_LOGIN`/`ADMIN_LOGOUT`, `CHANGE_ADMIN_PASSWORD`, `ISSUE_CARD`, `UPDATE_CARD`, `ADMIN_TOPUP`, `REVOKE_CARD`, `REISSUE_CARD`, `LOCK_BY_PUK`, `UNBLOCK_BY_PUK`, `OPEN_ATT_SESSION`/`CLOSE_ATT_SESSION`, `VERIFY_IDENTITY_QR`; `card_audit_logs` ghi `ATTENDANCE_*`, `WALLET_*`, `BORROW_BOOK`/`RETURN_BOOK`, `STUDENT_PIN_CHANGED` kèm `rsa_signature_hex` để chống chối bỏ (`DatabaseManager.java:107,186`).
+Còn hở: chỉ một vai trò `ADMIN` toàn quyền; nhật ký nằm chung SQLite, chưa có chuỗi băm chống sửa (`R12`).
+
+#### Lời thoại gợi ý
+
+Ngoài bảo vệ dữ liệu, hệ thống còn phải trả lời được câu hỏi ai đã làm gì với thẻ nào. Thẻ đi qua các trạng thái ACTIVE, PIN_LOCKED, REVOKED và EXPIRED. Khi phát hành, mỗi thẻ có PUK 8 số riêng và PIN mặc định 123456 kèm cờ ép đổi PIN. Sai PIN 3 lần thì khóa và chỉ mở bằng PUK tại quầy; sai PUK 5 lần thì khóa PUK vĩnh viễn. Thu hồi là thu hồi mềm nên lịch sử giao dịch vẫn còn, và thẻ đã thu hồi hoặc hết hạn bị từ chối ở nạp tiền, giao dịch ví và thư viện. Mọi thao tác quản trị, từ đăng nhập, phát hành, sửa thẻ, nạp tiền, thu hồi, cấp lại, khóa và mở bằng PUK đến mở, đóng phiên điểm danh và tra cứu QR định danh, đều ghi vào bảng admin_audit_logs kèm người thao tác; các sự kiện của sinh viên như điểm danh, giao dịch ví, mượn trả sách, đổi PIN ghi vào card_audit_logs kèm chữ ký RSA để chống chối bỏ. Điểm còn hở nhóm thừa nhận: chỉ có một vai trò ADMIN toàn quyền, và nhật ký nằm chung SQLite nên chưa chống sửa.
+
+---
+
+### Slide 15: Bằng chứng Kiểm thử Tự động (Unit Test và Regression Test)
 
 Thời lượng: 1 phút. Bố cục 16:9: bảng 6 dòng nối từ Yêu cầu An toàn/Bảo mật sang Lớp cài đặt và Tên ca kiểm thử đã viết sẵn trong repo.
 
@@ -374,13 +415,13 @@ Nhóm kiểm chứng các cơ chế vừa thiết kế bằng hai tầng kiểm 
 
 ---
 
-### Slide 15: Kiểm thử Xâm nhập OWASP MASTG trên thiết bị thật
+### Slide 16: Kiểm thử Xâm nhập OWASP MASTG trên thiết bị thật
 
 Thời lượng: 1 phút. Bố cục 16:9: bên trái đặt bảng kết quả 5 bài tấn công từ `security-pentest/reports/latest-report.html`, bên phải chèn ảnh chụp trích xuất từ báo cáo (`stolen_screen.png` ở `ATK-03` và log `ATK-02`).
 
 #### Chữ trên slide
 
-Kết quả thực nghiệm trên thiết bị thật SM-A366B (Android 17, PID 4763, PIN thử nghiệm `222333`): đạt 3/5 bài kiểm thử đã chặn, lộ 2/5 điểm yếu thực tế.
+Kết quả thực nghiệm trên thiết bị thật SM-A366B (Android 17, PID 4763, PIN thử nghiệm `222333`): đạt 3/5 bài kiểm thử đã chặn, lộ 2/5 điểm yếu thực tế. Lưu ý: bộ pentest chạy trước các commit vá `0a02e59` và `37a2d9a`, nên `ATK-02`/`ATK-03` là số đo trước khi vá; cần chạy lại để có báo cáo "Sau khắc phục".
 
 | Mã bài đo | Miền OWASP MASTG | Kết quả thực đo | Dữ liệu ghi nhận được |
 | :--- | :--- | :--- | :--- |
@@ -396,7 +437,42 @@ Khi đưa ứng dụng lên thiết bị thật SM-A366B để chạy năm kịc
 
 ---
 
-### Slide 16: Đánh giá trung thực Rủi ro tồn đọng và Thiết kế khắc phục
+### Slide 17: Yêu cầu Bảo mật và Thang chấm Rủi ro
+
+Thời lượng: 1 phút. Bố cục 16:9: bên trái bảng 12 yêu cầu bảo mật (`SR-01` đến `SR-12`), bên phải lưới 3×3 Khả năng × Tác động đặt các mã rủi ro `R01` đến `R12` vào đúng ô. Bảng đầy đủ (kèm STRIDE và tên ca kiểm thử) nằm ở Mục 1.4 và 4.1 của `ke-hoach-phan-tich-thiet-ke-bao-mat.md`.
+
+#### Chữ trên slide
+
+| Mã | Yêu cầu bảo mật | Cơ chế chính | Rủi ro |
+| :---: | :--- | :--- | :--- |
+| SR-01 | Hồ sơ, ảnh trên chip luôn mã hóa | `DEK` AES-128 CBC/CTR, IV/nonce mới mỗi lần ghi | `R11` |
+| SR-02 | Không lưu PIN, hồ sơ dạng rõ trên máy | `EncryptedSharedPreferences`, `char[]` xóa sau dùng | `R05` `R08` `R10` |
+| SR-03 | Kênh truyền bí mật, xác thực máy chủ | Chưa có: HTTPS + Certificate Pinning | `R01` |
+| SR-04 | Xác thực 2 yếu tố: thẻ + PIN | RSA Challenge-Response + `OwnerPIN` | `R08` `R11` |
+| SR-05 | API chỉ nhận phiên của đúng sinh viên | `requireViewer` + `studentToken` | `R02` (vá) `R06` |
+| SR-06 | Lệnh ghi chỉ nhà phát hành gửi được | `isIssuerOnlyApdu` (`403`) | `R03` (vá) |
+| SR-07 | Biên lai không giả mạo, không phát lại | Ký `INS \|\| P1 \|\| payload`, cửa sổ 300 giây | `R06` `R11` |
+| SR-08 | Ví chỉ đổi khi có ủy quyền hợp lệ | `INS 0x43` ký phát hành, PIN mỗi giao dịch | `R07` `R09` |
+| SR-09 | Truy vết thao tác | `admin_audit_logs`, `card_audit_logs` | `R12` |
+| SR-10 | Giới hạn dò bí mật | PIN 3, PUK 5, Admin 5 lần/5 phút | `R08`, OTP |
+| SR-11 | Chống chụp màn hình, root, sao lưu | `FLAG_SECURE`, `SecurityEnvironmentChecker` | `R04` (vá) `R10` |
+| SR-12 | Thẻ thu hồi, hết hạn bị chặn | Kiểm `REVOKED`/`EXPIRED` ở ví, sách | `R12` |
+
+Thang chấm: Mức rủi ro = Khả năng (K) × Tác động (T), mỗi trục 3 bậc. K1 cần root hoặc quyền máy chủ, K2 cùng LAN hoặc có tài khoản sinh viên, K3 ai trong mạng cũng làm được. T1 ảnh hưởng một sinh viên và không mất tiền, T2 lộ PIN hoặc sửa dữ liệu một sinh viên, T3 mất tiền hoặc giả mạo hàng loạt. Điểm 6 đến 9 là Cao, 3 đến 4 là Trung bình, 1 đến 2 là Thấp; dấu `*` là chấm theo trạng thái trước khi vá.
+
+| | K1 | K2 | K3 |
+| :---: | :---: | :---: | :---: |
+| T3 | 3: `R05` `R07` `R09` `R11` | 6: `R01` `R03*` `R04*` | 9 |
+| T2 | 2: `R10` `R12` | 4: `R06` `R08` | 6: `R02*` |
+| T1 | 1 | 2 | 3 |
+
+#### Lời thoại gợi ý
+
+Trước khi đi vào rủi ro, nhóm chốt lại 12 yêu cầu bảo mật mà thiết kế phải đạt. Mỗi yêu cầu nối với cơ chế trong mã nguồn và ca kiểm thử chứng minh nó; cột cuối là mã rủi ro xảy ra khi yêu cầu chưa đạt. Chỉ có SR-03, bảo mật kênh truyền, là chưa có cơ chế nào, và đó chính là R01. Bên phải là cách nhóm chấm mức rủi ro: khả năng xảy ra nhân tác động, mỗi trục ba bậc theo phương pháp OWASP Risk Rating; từ 6 điểm trở lên là Cao. Ví dụ R01 chỉ cần ngồi cùng Wi-Fi nhưng lộ PIN của mọi người dùng nên được 6 điểm, còn R11 về RSA-1024 tác động lớn nhưng cần tài nguyên tính toán rất lớn nên chỉ 3 điểm. Các rủi ro đã vá được chấm theo trạng thái trước khi vá.
+
+---
+
+### Slide 18: Đánh giá trung thực Rủi ro tồn đọng và Thiết kế khắc phục
 
 Thời lượng: 1 phút. Bố cục 16:9: bên trái đặt Biểu đồ 10 (Phòng thủ nhiều lớp & điểm vá), bên phải đặt bảng 6 rủi ro chính (`R01` đến `R06`) và giải pháp mục tiêu.
 
@@ -404,23 +480,55 @@ Thời lượng: 1 phút. Bố cục 16:9: bên trái đặt Biểu đồ 10 (Ph
 
 | Mã | Mức độ | Lỗ hổng kiểm toán từ mã nguồn và pentest | Thiết kế khắc phục mục tiêu |
 | :---: | :---: | :--- | :--- |
-| `R01` | Cao | Kết nối HTTP chưa mã hóa (`network_security_config.xml`) và chưa xác thực chứng chỉ máy chủ | Đặt reverse proxy HTTPS/TLS kèm Certificate Pinning, khóa `cleartextTrafficPermitted="false"` ở bản phát hành |
+| `R01` | Cao | Kết nối HTTP chưa mã hóa (`network_security_config.xml`), cầu nối lắng nghe `0.0.0.0:8080` nên cả mạng LAN gọi được API, chưa xác thực chứng chỉ máy chủ | Đặt reverse proxy HTTPS/TLS kèm Certificate Pinning, khóa `cleartextTrafficPermitted="false"` ở bản phát hành |
 | `R02` | Cao (Đã vá) | Bỏ qua `requireViewer` và mở `CARD_READER` trên điểm danh | Đã bổ sung `requireViewer`, khóa `CARD_READER` ngoài phiên Admin (`403 CARD_READER_ADMIN_ONLY`) và gỡ nút đầu đọc trên Android |
 | `R03` | Cao (Đã vá) | `/api/apdu` không chặn `INS 0x20`, `0x22`, `0x13 P1=00` | Đã đưa các lệnh này vào `isIssuerOnlyApdu` (`403 ISSUER_ONLY`) và bỏ tự tải ảnh từ Android |
 | `R04` | Cao (Đã vá) | `Dialog` nhập PIN/QR thiếu `FLAG_SECURE` và công tắc tắt không khôi phục (`ATK-03`) | Đã gắn `FLAG_SECURE` cho mọi `Dialog`, khóa công tắc ở bản release và tự bật lại khi đóng hộp thoại |
 | `R05` | Trung bình (Đã vá phần lớn) | `StringBuilder` và chuỗi hex APDU để lại `String` PIN trong RAM (`ATK-02`) | Đã đổi sang `char[]` xóa `\0`, tạo JSON APDU trên `byte[]` và che `**` trong `rawCommandHex` |
-| `R06` | Trung bình | `POST /api/wallet` thiếu `requireViewer` và hạn thời gian; `POST /api/books` thiếu kiểm tra chủ sở hữu sách | Bổ sung `requireViewer`, kiểm tra cửa sổ thời gian và kiểm tra tồn tại/sở hữu sách trước khi cập nhật DB |
+| `R06` | Trung bình (Vá một phần) | `POST /api/wallet` chưa gọi `requireViewer`; trả sách không đối chiếu người đang mượn (`ON CONFLICT(book_code)` ghi đè `student_id`) | Đã có: `/api/books` kiểm `requireViewer`, trạng thái thẻ, chữ ký RSA `31 02`/`32 01` và `STALE/REPLAYED_RECEIPT`; ví xác minh chữ ký biên lai phía máy chủ và chặn điện thoại gửi lệnh nạp `0x40`/`0x43`; nạp online chỉ ghi chip sau thông báo thanh toán ký HMAC. Cần thêm `requireViewer` cho ví và so `book_loans.student_id` khi trả |
 
-#### Biểu đồ trên slide (Biểu đồ 10: Mô hình Phòng thủ 4 lớp)
+#### Biểu đồ trên slide (Biểu đồ 10: Kiến trúc Phòng thủ 4 lớp)
 
 ```mermaid
+%%{init: {"fontFamily": "'Times New Roman', Times, serif", "themeVariables": {"fontFamily": "'Times New Roman', Times, serif"}, "sequence": {"actorFontFamily": "'Times New Roman', Times, serif", "noteFontFamily": "'Times New Roman', Times, serif", "messageFontFamily": "'Times New Roman', Times, serif"}}}%%
 flowchart TB
-    L1["Lớp 1: Mạng truyền thông\nCơ chế bảo vệ: Không mở CORS, tắt chuyển hướng tự động\nHướng mở rộng: Bật HTTPS/TLS kèm ghim chứng chỉ máy chủ"]
-    L2["Lớp 2: Ứng dụng Android (38/38 ca kiểm thử đạt)\nCơ chế bảo vệ: Kho AES-256, chống sao lưu Android 12+, làm rối mã R8, chặn root/gỡ lỗi,\nchống chụp mọi hộp thoại và bản release, nhập PIN bằng mảng ký tự xóa 0\nHướng mở rộng: Bỏ hẳn chuỗi tạm ở màn đổi PIN và kiểm tra gỡ lỗi định kỳ"]
-    L3["Lớp 3: Máy chủ Cầu nối và CSDL (115/115 ca kiểm thử đạt)\nCơ chế bảo vệ: Xác thực RSA theo CSDL, băm Admin 120k vòng, che PIN trên log, SQL chỉ đọc,\nToken cho điểm danh, khóa đầu đọc và chặn ghi hồ sơ từ điện thoại\nHướng mở rộng: Thêm Token cho ghi sao kê ví, kiểm tra sở hữu sách, mã hóa PUK"]
-    L4["Lớp 4: Chip Thẻ thông minh (Nền tin cậy cuối)\nCơ chế bảo vệ: Tường lửa tách thẻ và ví, bọc khóa hai lớp, giao dịch nguyên tử, ký duyệt nạp tiền\nHướng mở rộng: Nâng cấp khóa RSA lên 2048-bit trên chip thế hệ mới"]
+    classDef threatNode fill:#fef2f2,stroke:#dc2626,stroke-width:2px,color:#7f1d1d
+    classDef secNode fill:#ffffff,stroke:#0284c7,stroke-width:1.5px,color:#0c4a6e
+    classDef safeNode fill:#ffffff,stroke:#059669,stroke-width:1.5px,color:#064e3b
+    classDef coreNode fill:#312e81,stroke:#1e1b4b,stroke-width:2px,color:#ffffff
 
-    L1 --> L2 --> L3 --> L4
+    ATK["Tác nhân đe dọa & Sự cố vận hành\n(Nghe lén, thẻ giả, thiết bị root, lỗi kho khóa, rút thẻ đột ngột)"]:::threatNode
+
+    subgraph L1 ["Lớp 1: Mạng truyền thông (Vòng bảo vệ ngoài cùng)"]
+        L1_SEC["Bảo mật kênh truyền\nChặn CORS, tắt chuyển hướng tự động\nNâng cấp thực tế: HTTPS/TLS ghim chứng chỉ"]:::secNode
+        L1_SAFE["An toàn kết nối\nKhông tự gửi lại lệnh ghi khi đứt mạng\nTránh trùng lặp giao dịch"]:::safeNode
+
+        subgraph L2 ["Lớp 2: Ứng dụng Android (38/38 ca kiểm thử đạt)"]
+            L2_SEC["Bảo mật thiết bị & bộ nhớ\nChặn root/gỡ lỗi, chống chụp màn hình,\nR8, xóa 0 mảng PIN sau khi dùng"]:::secNode
+            L2_SAFE["An toàn lưu trữ cục bộ\nKho mã hóa AES-256, chặn sao lưu,\nlỗi kho khóa chạy trên RAM không ghi file thường"]:::safeNode
+
+            subgraph L3 ["Lớp 3: Máy chủ Cầu nối & CSDL (115/115 ca kiểm thử đạt)"]
+                L3_SEC["Bảo mật xác thực & phân quyền\nXác thực RSA theo CSDL, băm 120k vòng,\nche PIN log, Token điểm danh, chặn ghi từ điện thoại"]:::secNode
+                L3_SAFE["An toàn dữ liệu tập trung\nKhóa ngoại chặt, chống ghi trùng điểm danh,\nSQL chỉ đọc, sao lưu nhất quán"]:::safeNode
+
+                subgraph L4 ["Lớp 4: Chip Thẻ thông minh (Nền tin cậy phần cứng)"]
+                    L4_SEC["Bảo mật phần cứng\nTường lửa tách ví và thẻ, bọc khóa 2 lớp,\nIV/Nonce ngẫu nhiên mới, ký duyệt nạp tiền"]:::secNode
+                    L4_SAFE["An toàn chịu lỗi trên chip\nGiao dịch nguyên tử tự hoàn tác khi rút thẻ,\ntrần ví 50 triệu, xóa RAM khi ngắt thẻ"]:::safeNode
+                    CORE[("TÀI SẢN LÕI ĐƯỢC BẢO VỆ\nKhóa bí mật RSA • Hồ sơ sinh viên • Số dư Ví điện tử")]:::coreNode
+                end
+            end
+        end
+    end
+
+    ATK -.->|"Tấn công & giả mạo"| L1_SEC
+    ATK -.->|"Sự cố & mất kết nối"| L1_SAFE
+    L1_SEC --> L2_SEC --> L3_SEC --> L4_SEC --> CORE
+    L1_SAFE --> L2_SAFE --> L3_SAFE --> L4_SAFE --> CORE
+
+    style L1 fill:#fffbeb,stroke:#d97706,stroke-width:2px,color:#78350f
+    style L2 fill:#eff6ff,stroke:#0284c7,stroke-width:2px,color:#0c4a6e
+    style L3 fill:#ecfdf5,stroke:#059669,stroke-width:2px,color:#064e3b
+    style L4 fill:#f5f3ff,stroke:#7c3aed,stroke-width:2px,color:#4c1d95
 ```
 
 #### Lời thoại gợi ý
@@ -431,7 +539,7 @@ Tổng hợp từ báo cáo pentest và kiểm toán mã nguồn, nhóm đưa ra
 
 ## Phần 4: Kịch bản Demo trực tiếp và Phụ lục vấn đáp (2 phút 30 giây)
 
-### Slide 17: Kịch bản Demo trực tiếp (3 tình huống bảo mật)
+### Slide 19: Kịch bản Demo trực tiếp (3 tình huống bảo mật)
 
 Thời lượng: 2 phút 30 giây. Bố cục 16:9: chia 3 cột thao tác tương ứng 3 cửa sổ cần bật sẵn (App Android, Web Console `http://localhost:8080`, trình duyệt mở `security-pentest/reports/latest-report.html`).
 
@@ -440,19 +548,19 @@ Thời lượng: 2 phút 30 giây. Bố cục 16:9: chia 3 cột thao tác tươ
 Tình huống 1 (Xác thực 2 yếu tố và Che bí mật đường truyền):
 Chạm thẻ trên đầu đọc giả lập -> Android chạy RSA Challenge (`INS 0x14`) và xác thực PIN (`INS 0x10`) -> Chiếu tab APDU Monitor trên Web Console chứng minh byte PIN bị che thành `**`.
 
-Tình huống 2 (Cô lập Ví điện tử và Chặn nạp tiền trái phép):
-Vào Tab `Ví điện tử` trên Android -> Bấm `Nạp tiền` để thấy ứng dụng chặn trực tiếp -> Thực hiện thanh toán (`INS 0x41`), hệ thống bắt buộc nhập PIN ví riêng tách biệt với phiên đăng nhập thẻ.
+Tình huống 2 (Cô lập Ví điện tử và Nạp online an toàn):
+Vào Tab `Ví điện tử` trên Android -> `Tạo lệnh nạp` 50.000 đ và thanh toán trên trang cổng thử nghiệm (băng đỏ "MÔI TRƯỜNG THỬ NGHIỆM") -> Đặt thẻ lên đầu đọc, bấm `Nạp vào thẻ` và nhập PIN ví -> Thực hiện thanh toán (`INS 0x41`), hệ thống bắt buộc nhập PIN ví riêng tách biệt với phiên đăng nhập thẻ.
 
 Tình huống 3 (Kiểm chứng IV ngẫu nhiên và Đối chiếu Pentest):
 Ghi lại cùng một hồ sơ qua Console và đọc `INS 0x21 P1=01` trên Chip Inspector để thấy bản mã AES thay đổi hoàn toàn nhờ IV 16 byte mới -> Mở báo cáo `latest-report.html` trình bày 5 bài đo `ATK-01` đến `ATK-05`.
 
 #### Lời thoại gợi ý
 
-Sau đây nhóm xin trình diễn nhanh ba tình huống bảo mật trọng tâm. Ở tình huống đầu tiên, khi quẹt thẻ và nhập PIN trên điện thoại, thầy có thể quan sát trên APDU Monitor của máy chủ toàn bộ chuỗi hex đi qua lệnh `80 10` đều bị che thành dấu sao. Ở tình huống thứ hai, khi sang tab Ví điện tử, nút nạp tiền trên điện thoại bị khóa hoàn toàn để đẩy về quầy phát hành, còn khi thanh toán hệ thống buộc nhập lại PIN riêng của `BankWalletApplet`. Cuối cùng, nhóm mở Chip Inspector chứng minh hai lần ghi cùng một hồ sơ cho hai bản mã khác nhau nhờ IV ngẫu nhiên, và mở trực tiếp tệp báo cáo pentest `latest-report.html` minh họa kết quả kiểm thử trên máy thật. Em xin kết thúc phần trình bày và mời thầy đặt câu hỏi.
+Sau đây nhóm xin trình diễn nhanh ba tình huống bảo mật trọng tâm. Ở tình huống đầu tiên, khi quẹt thẻ và nhập PIN trên điện thoại, thầy có thể quan sát trên APDU Monitor của máy chủ toàn bộ chuỗi hex đi qua lệnh `80 10` đều bị che thành dấu sao. Ở tình huống thứ hai, khi sang tab Ví điện tử, sinh viên tạo lệnh nạp online và thanh toán trên cổng thử nghiệm; tiền chỉ vào thẻ khi máy chủ đã nhận thông báo thanh toán có chữ ký HMAC và sinh viên nhập PIN ví, còn nếu điện thoại gửi thẳng lệnh nạp `80 40` thì máy chủ trả `403 ISSUER_ONLY`. Khi thanh toán hệ thống buộc nhập lại PIN riêng của `BankWalletApplet`. Cuối cùng, nhóm mở Chip Inspector chứng minh hai lần ghi cùng một hồ sơ cho hai bản mã khác nhau nhờ IV ngẫu nhiên, và mở trực tiếp tệp báo cáo pentest `latest-report.html` minh họa kết quả kiểm thử trên máy thật. Em xin kết thúc phần trình bày và mời thầy đặt câu hỏi.
 
 ---
 
-### Phụ lục A (Ẩn sau Slide 17): Bảng tóm tắt Tập lệnh APDU (`CLA = 0x80`)
+### Phụ lục A (Ẩn sau Slide 19): Bảng tóm tắt Tập lệnh APDU (`CLA = 0x80`)
 
 Dùng để bật ngay khi giảng viên hỏi sâu về giao thức APDU hoặc các mã trạng thái lỗi.
 
@@ -469,16 +577,62 @@ Dùng để bật ngay khi giảng viên hỏi sâu về giao thức APDU hoặc
 
 ---
 
-### Phụ lục B (Ẩn sau Slide 17): Lỗ hổng mức Trung bình và Thấp (`R07` đến `R10`)
+### Phụ lục B (Ẩn sau Slide 19): Lỗ hổng mức Trung bình và Thấp (`R07` đến `R12`) và rủi ro triển khai `R13`
 
 Dùng khi giảng viên hỏi chi tiết về lưu trữ máy chủ và trình mô phỏng thẻ ảo.
 
 | Mã | Mức độ | Mô tả chi tiết trong mã nguồn | Hướng xử lý |
 | :---: | :---: | :--- | :--- |
-| `R07` | Trung bình | Cột `cards.puk`, `cards.default_pin`, `attendance_sessions.session_secret` trong SQLite và khóa phát hành `issuer-rsa.properties` lưu dạng rõ | Mã hóa cột `puk` bằng khóa ứng dụng hoặc chuyển quy trình cấp lại thẻ; nạp khóa phát hành qua Windows KeyStore/HSM |
-| `R08` | Trung bình | `CryptoManager` dùng 10.000 vòng PBKDF2 cho PIN 6 số; `/api/cards/pin-status` fail-open khi mất mạng; ví xác minh biên lai bằng `K_pub` từ thẻ và bỏ qua khi `false` | Tăng lên 120.000 vòng PBKDF2; xử lý fail-closed khi không kiểm tra được `pin-status`; dùng `K_pub` từ DB để xác minh biên lai |
+| `R07` | Trung bình | Cột `cards.default_pin`, `attendance_sessions.session_secret` và khóa phát hành `issuer-rsa.properties` lưu dạng rõ; cột `cards.puk` đã niêm phong AES-256-GCM nhưng khóa `card-secret.properties` nằm cạnh CSDL | Nạp khóa phát hành và khóa niêm phong PUK qua Windows KeyStore/HSM |
+| `R08` | Trung bình (Vá một phần) | `CryptoManager` dùng 10.000 vòng PBKDF2 cho PIN 6 số; `/api/cards/pin-status` fail-open khi mất mạng (`LoginPinActivity.java:384-400`); ứng dụng xác minh biên lai ví bằng `K_pub` do thẻ tự khai. Máy chủ đã xác minh lại biên lai bằng khóa ví trong DB (`verifyWalletReceiptOnServer`, `BridgeServer.java:1665,5622`) | Tăng lên 120.000 vòng PBKDF2; xử lý fail-closed khi không kiểm tra được `pin-status`; ứng dụng lấy khóa ví từ máy chủ thay vì từ thẻ |
 | `R09` | Trung bình | Trình giả lập thẻ ảo lưu khóa phục vụ kiểm thử trên tệp cấu hình; nạp tiền trên thẻ ảo bỏ qua chữ ký nhà phát hành | Khi triển khai chính thức bắt buộc dùng thẻ Java Card vật lý có chip bảo mật phần cứng |
-| `R10` | Thấp | `data_extraction_rules.xml` còn rỗng; `file_paths.xml` mở toàn bộ cache; `BaseSecureActivity` chỉ kiểm tra root/debugger 1 lần; `/api/chip/dump` lộ băm SHA-256 PIN/PUK trên thẻ ảo | Điền rule chặn `<device-transfer>` và `<cloud-backup>`; kiểm tra debugger ở `onResume()`; che các khóa băm khi dump chip ảo |
+| `R10` | Thấp (Vá một phần) | `file_paths.xml` mở toàn bộ cache; `BaseSecureActivity` chỉ kiểm tra root/debugger 1 lần; `/api/chip/dump` lộ băm SHA-256 PIN/PUK trên thẻ ảo (`data_extraction_rules.xml` đã chặn `<cloud-backup>` và `<device-transfer>`) | Thu hẹp `file_paths.xml`; kiểm tra debugger ở `onResume()`; che các khóa băm khi dump chip ảo |
+| `R11` | Trung bình | RSA-1024 + `SHA1withRSA` (`ALG_RSA_SHA_PKCS1`) cho chữ ký thẻ, ví và khóa phát hành; khóa bọc `DEK` dẫn xuất từ PIN/PUK bằng `ALG_SHA` (SHA-1) | Chuyển RSA-2048 + SHA-256 (hoặc ECDSA P-256) nếu chip hỗ trợ; dẫn xuất khóa bằng KDF có salt và nhiều vòng |
+| `R13` | Cao khi triển khai | Cổng thanh toán thử nghiệm `/sandbox-bank/pay` mặc định bật: ai biết mã lệnh cũng "thanh toán" bằng tiền giả; khóa HMAC `payment-gateway.properties` lưu dạng rõ | Đặt `sandbox.enabled=false`, nối cổng thật với khóa do cổng cấp trong KeyStore/HSM, nhận thông báo qua HTTPS và giới hạn IP nguồn |
+| `R12` | Thấp | Chỉ một vai trò `ADMIN` toàn quyền nạp tiền, thu hồi, cấp lại (`DatabaseManager.java:29,551`); `admin_audit_logs` nằm chung SQLite nên sửa/xóa được | Tách vai trò (phát hành thẻ, quầy ví, quầy thư viện); nhật ký có chuỗi băm hoặc lưu ở kho chỉ-ghi-thêm |
+
+---
+
+### Phụ lục C (Ẩn sau Slide 19): Bảo vệ bộ nhớ chip khi ghi dữ liệu
+
+Dùng Biểu đồ 6 khi giảng viên hỏi sâu về cách chip bảo vệ dữ liệu khi ghi hồ sơ, tải ảnh và đổi PIN: ghi trong `JCSystem.beginTransaction()`, lệnh ghi `INS 0x20`/`0x22` chỉ dành cho nhà phát hành, mỗi lần ghi sinh IV 16 byte mới (CBC), ảnh dùng nonce 8 byte mới (CTR).
+
+---
+
+### Phụ lục D (Ẩn sau Slide 19): Chức năng × Cơ chế (Quản trị và Sinh viên)
+
+Dùng khi giảng viên hỏi một chức năng cụ thể được bảo vệ bằng cơ chế nào và còn rủi ro gì.
+
+| Chức năng | Cơ chế An toàn / Bảo mật | Rủi ro |
+| :--- | :--- | :--- |
+| Đăng nhập Web Console (Admin) | `PBKDF2WithHmacSHA256` 120.000 vòng, `admin123` không bị ép đổi (đổi thủ công), `429` sau 5 lần sai; ghi `ADMIN_LOGIN`/`ADMIN_LOGOUT` | `R12` |
+| Phát hành thẻ và PUK | PUK 8 số ghi một lần (`INS 0x16`), PIN `123456` + `must_change_pin`, cặp RSA sinh trên chip; ghi `ISSUE_CARD` | `R07` |
+| Sửa hồ sơ, tải ảnh | `INS 0x20`/`0x22` chỉ nhà phát hành, IV/nonce mới mỗi lần ghi, giao dịch nguyên tử; ghi `UPDATE_CARD` | `R03` (đã vá) |
+| Khóa và mở khóa thẻ | `OwnerPIN` 3 lần, PUK 5 lần rồi khóa vĩnh viễn; quản trị viên xác nhận lại mật khẩu, máy chủ tự gửi PUK riêng của thẻ (không hiển thị); ghi `LOCK_BY_PUK`/`UNBLOCK_BY_PUK`/`ADMIN_REAUTH_FAILED` | `R07` |
+| Thu hồi và cấp lại thẻ | Thu hồi mềm giữ lịch sử; cấp lại đặt lại PIN và sinh khóa mới; ghi `REVOKE_CARD`/`REISSUE_CARD` | `R12` |
+| Đồng bộ SQLite, SQL Explorer | `foreign_keys = ON`, `WAL`, `UNIQUE INDEX` chống trùng; SQL Explorer `query_only = ON` | `R07` |
+| Đăng nhập sinh viên | RSA Challenge-Response với `K_pub` trong DB + `OwnerPIN`; PBKDF2 cục bộ, `Auto-Wipe` sau 3 lần sai | `R01`, `R08` |
+| Xem hồ sơ, ảnh WebP | Giải mã trên chip sau PIN; cache `EncryptedSharedPreferences`; `FLAG_SECURE` | `R04` (đã vá), `R10` |
+| Đổi PIN | Ép đổi PIN mặc định, máy chủ xác minh chữ ký đổi PIN, `char[]` xóa sau dùng; ghi `STUDENT_PIN_CHANGED` | `R05` |
+
+---
+
+### Phụ lục E (Ẩn sau Slide 19): Chức năng × Cơ chế (Điểm danh, Ví và Thư viện)
+
+| Chức năng | Cơ chế An toàn / Bảo mật | Rủi ro |
+| :--- | :--- | :--- |
+| QR định danh `SSID2` | Ký RSA, hạn 120 giây, nonce một lần `consumedIdentityQrNonces`; ghi `VERIFY_IDENTITY_QR` | `R11` |
+| Điểm danh QR / OTP / đầu đọc | QR `HMAC-SHA256`, OTP 6 số, `requireViewer`, `CARD_READER` chỉ ở máy Admin, `UNIQUE (session_id, student_id)` | `R02` (đã vá); OTP chưa giới hạn số lần sai |
+| Tiến độ chuyên cần theo môn | `CourseAttendanceProgress` từ `/api/attendance/active-sessions`, chỉ trả cho phiên của đúng sinh viên | `R01` |
+| Nạp tiền ví tại quầy | Chỉ quản trị viên (`COUNTER_ADMIN_ONLY`), thử thách `INS 0x43` ký bằng khóa phát hành, trần 50 triệu; ghi `ADMIN_TOPUP` | `R07`, `R09`, `R11` |
+| Nạp tiền ví online (cổng thử nghiệm) | Lệnh nạp mã `SecureRandom`, hạn 15 phút; thông báo cổng ký `HMAC-SHA256`, lệch giờ ≤ 300 giây, `gateway_txn_id` không dùng lại; chỉ nạp vào thẻ của chủ lệnh trên đầu đọc sau PIN ví, ký phát hành `INS 0x43`/`0x40`, đối soát `INS 0x33` khi mất phản hồi; ghi `ONLINE_TOPUP_PAID`/`ONLINE_TOPUP_APPLIED` | `R13`, `R01` |
+| Thanh toán ví | PIN ví mỗi giao dịch, giao dịch nguyên tử, biên lai 13 byte ký RSA, máy chủ xác minh lại bằng khóa ví trong DB | `R06`, `R08` |
+| Đổi PIN ví | `INS 0x11` trên `BankWalletApplet`, PUK ví 5 lần, `autoWalletPinSyncBlocked` tránh khóa oan | `R05` |
+| Sao kê có chữ ký | `card_audit_logs` kèm `rsa_signature_hex`; nhật ký giao dịch trên chip (`INS 0x33`) | `R12` |
+| Mượn, trả sách, phiếu mượn | Biên lai `31 02`/`32 01` ký `INS \|\| P1 \|\| payload`, `requireViewer`, `STALE/REPLAYED_RECEIPT` | `R06` |
+| Nhật ký hoạt động trên chip | Bộ đệm vòng 10 mục (`INS 0x33`), ghi trong giao dịch nguyên tử | Không có |
+
+Ghi chú: OTP điểm danh hiện chưa giới hạn số lần nhập sai (`BridgeServer.java:6582-6595`); đề xuất khóa sau 5 lần sai mỗi sinh viên mỗi phiên.
 
 ---
 
@@ -493,4 +647,4 @@ Dùng khi giảng viên hỏi chi tiết về lưu trữ máy chủ và trình m
 4. Tại sao bản demo chạy HTTP trực tiếp và cần nâng cấp gì khi triển khai thực tế?
    Trả lời: Khi bảo vệ đồ án trên lớp, máy chủ `BridgeServer` chạy trực tiếp cùng mạng thử nghiệm để tiện demo nhanh với đầu đọc thẻ mà không cần thuê tên miền hay công cụ trung gian. Khi đưa hệ thống ra môi trường thực tế, kiến trúc yêu cầu tắt `cleartextTrafficPermitted`, đặt máy chủ API phía sau reverse proxy HTTPS/TLS có chứng chỉ số hợp lệ và cấu hình Certificate Pinning trên Android để chống tấn công nghe lén và giả mạo máy chủ trên đường truyền.
 5. `BankWalletApplet` ngăn nạp tiền giả mạo từ ứng dụng hoặc phát lại gói tin nạp tiền như thế nào?
-   Trả lời: Thứ nhất, cổng `/api/apdu` chặn các lệnh `0x40` và `0x43` đối với điện thoại, đồng thời nút nạp tiền trên Android cũng bị khóa. Thứ hai, khi nạp tiền tại quầy trên thẻ vật lý, thẻ tự sinh thử thách ngẫu nhiên 8 byte dùng một lần qua `INS 0x43` (lưu trong `CLEAR_ON_DESELECT` RAM và xóa ngay sau một lần kiểm tra). Lệnh `INS 0x40` chỉ chấp nhận cộng số dư khi kèm chữ ký `SHA1withRSA` 128 byte của khóa phát hành phủ lên thử thách đó ghép với số tiền và thời điểm.
+   Trả lời: Thứ nhất, cổng `/api/apdu` chặn các lệnh `0x40` và `0x43` đối với điện thoại, còn nạp online thì ứng dụng chỉ được tạo lệnh và yêu cầu nạp: máy chủ chỉ ghi tiền khi đã nhận thông báo thanh toán có chữ ký `HMAC-SHA256` của cổng (thông báo lặp lại không làm gì thêm, mã giao dịch của cổng không dùng được cho lệnh khác) và chỉ vào đúng thẻ của chủ lệnh. Thứ hai, mỗi lần ghi tiền trên thẻ vật lý (tại quầy hay online), thẻ tự sinh thử thách ngẫu nhiên 8 byte dùng một lần qua `INS 0x43` (lưu trong `CLEAR_ON_DESELECT` RAM và xóa ngay sau một lần kiểm tra). Lệnh `INS 0x40` chỉ chấp nhận cộng số dư khi kèm chữ ký `SHA1withRSA` 128 byte của khóa phát hành phủ lên thử thách đó ghép với số tiền và thời điểm.

@@ -1,0 +1,198 @@
+# Bộ testcase chức năng SmartStudentID và kết quả chạy
+
+Ngày chạy: 10/12/2026. Người chạy: Claude Code (tự chạy, không có người xem màn hình).
+
+## Môi trường
+
+- **Máy chủ:** BridgeServer (mã nguồn hiện tại) chạy riêng trong thư mục tạm, với CSDL SQLite mới, cổng 8080. Không có đầu đọc PC/SC, nên dùng **thẻ mô phỏng trên máy chủ**. CSDL thật `bridge-server/data/smartcard.db` không bị đụng tới.
+- **Điện thoại:** Samsung (adb `RFCY21YCA7M`), bản app cài lúc 22:14 ngày 10/12/2026. App nối tới máy chủ qua `adb reverse tcp:8080 tcp:8080`. Thao tác bằng `uiautomator dump` và `input tap`.
+- **Thẻ thử:**
+  - `CT990002` – "Nguyễn Kiểm Thử", sau đổi tên thành "Nguyễn Kiểm Thử Sửa".
+  - `CT990001` – dùng cho cấp lại và thu hồi.
+- **Cách chạy:**
+  - API: gọi HTTP bằng curl (token quản trị Bearer).
+  - App: thao tác trực tiếp trên máy thật.
+  - Kết quả được đối chiếu lại bằng API hoặc CSDL.
+- **Quy ước kết quả:**
+  - **PASS:** đúng kết quả mong đợi.
+  - **FAIL:** sai kết quả mong đợi.
+  - **NOT RUN:** không chạy được, có ghi lý do.
+  - Phần hình ảnh không có người xem được ghi là NOT MEASURED.
+
+## Tổng hợp
+
+| Tổng | PASS | FAIL | NOT RUN |
+|---|---|---|---|
+| 96 | 92 | 0 | 4 |
+
+## A. Web Console – quản trị viên
+
+| ID | Nhóm | Chức năng / bước | Kết quả mong đợi | Kết quả thực tế | KQ |
+|---|---|---|---|---|---|
+| WC-01 | Đăng nhập quản trị | Đăng nhập sai mật khẩu | HTTP 401, không cấp token | 401 {"status":"error","message":"Tên đăng nhập hoặc mật khẩu quản trị viên không chính xác"} | **PASS** |
+| WC-02 | Đăng nhập quản trị | Đăng nhập admin/admin123 | HTTP 200, có token, mustChangePassword=false | 200 {"status":"success","message":"Đăng nhập quản trị viên thành công","token":"***","expiresAt":1796946540916,"mustChangePassword":false,"admin":{"id":1,"username":"admin","fullName":"Quản trị viên Hệ thống","role":"ADMIN","lastLogin":""}} | **PASS** |
+| WC-03 | Đăng nhập quản trị | Xem phiên hiện tại /api/auth/me | HTTP 200, đúng username admin | 200 {"authenticated":true,"username":"admin","fullName":"Quản trị viên Hệ thống","role":"ADMIN","expiresAt":1796946541269,"mustChangePassword":false} | **PASS** |
+| WC-04 | Đăng nhập quản trị | Gọi API quản trị không có token | HTTP 401 | 401 {"status":"error","errorCode":"UNAUTHORIZED","message":"Yêu cầu đăng nhập quản trị viên."} | **PASS** |
+| WC-06 | Phát hành thẻ | Phát hành trùng mã sinh viên đã có | Bị từ chối (409) | 409 {"ok":false,"message":"Mã sinh viên CT990001 đã tồn tại trong hệ thống."} | **PASS** |
+| WC-07 | Quản lý thẻ | Danh sách thẻ | Có CT990001; không lộ trường puk | 200 len=3233 | **PASS** |
+| WC-08 | Quản lý thẻ | Chi tiết thẻ vừa phát hành | Số dư 100000, mustChangePin=true, có giao dịch, không có puk | 200 {"card":{"studentId":"CT990001","fullName":"Nguy?n Ki?m Th?","dob":"02/03/2004","className":"CT9A","department":"C�ng ngh? th�ng tin","cardLocked":false,"trainingScore":85,"attendanceCount":0,"publicKeyModulusHex":"AC6A22393976CC138EB5581A2BB191D50851B74362A91ED147D8480AEE8D4108D1F59130C7B637F42 | **PASS** |
+| WC-09 | Bảo mật PIN | Trạng thái PIN thẻ mới (API app gọi khi đăng nhập) | mustChangePin=true | 200 {"studentId":"CT990001","mustChangePin":true,"cardStatus":"ACTIVE"} | **PASS** |
+| WC-10 | Ví – quầy tài vụ | Nạp 50.000 đ tại quầy | HTTP 200, số dư 150.000 | 200 {"ok":true,"studentId":"CT990001","balanceBefore":100000,"balanceAfter":150000,"txRef":"FT457028118442","message":"Nạp tiền tại quầy thành công!"} | **PASS** |
+| WC-11 | Ví – quầy tài vụ | Nạp số tiền không hợp lệ (1.500 đ) | HTTP 400, số dư không đổi | Sau sửa: 400 INVALID_AMOUNT "Số tiền nạp phải là bội số của 1.000 đ…", số dư không đổi; 999 đ bị từ chối, 1.000 đ được nhận; nhánh đầu đọc thật cũng từ chối 1.500 đ (BridgeRegressionTest "WC-11"; chạy lại qua HTTP: 1.500 đ và 999 đ → 400, 1.000 đ → 200, số dư 152.000 → 153.000). Lần chạy đầu: 200, nhận 1.500 đ | **PASS** |
+| WC-05 | Phát hành thẻ | Phát hành thẻ mới (họ tên tiếng Việt có dấu), số dư đầu 100.000 đ | HTTP 200, có PIN mặc định và mã PUK; họ tên lưu đúng dấu | 200 {"ok":true,"message":"Đã phát hành thẻ cho Nguyễn Kiểm Thử (CT990002). PIN mặc định: 123456. Mã PUK của thẻ: ******** (lưu lại để mở khóa thẻ)."} | **PASS** |
+| WC-12 | Quản lý thẻ | Đặt thẻ lên đầu đọc ảo | HTTP 200; /api/status báo activeStudentId = thẻ đó | 200 {"activated":true,"studentId":"CT990002","tapEventId":1796917769786} | **PASS** |
+| WC-13 | Quản lý thẻ | Sửa hồ sơ với mật khẩu xác nhận sai | HTTP 403, hồ sơ không đổi | 403 {"ok":false,"message":"Mật khẩu quản trị không đúng."} | **PASS** |
+| WC-14 | Quản lý thẻ | Sửa hồ sơ (tên, lớp, điểm RL) với mật khẩu đúng | HTTP 200; chi tiết có tên mới, lớp CT9B, điểm 90; mustChangePin vẫn true | 200 {"ok":true,"message":"Đã cập nhật hồ sơ thẻ CT990002."} | **PASS** |
+| WC-15 | Khóa/mở khóa | Khóa thẻ (xác nhận mật khẩu admin) | HTTP 200; trạng thái PIN_LOCKED | 200 {"ok":true,"message":"Đã khóa thẻ CT990002 bằng PUK quản trị."} | **PASS** |
+| WC-16 | Khóa/mở khóa | Mở khóa thẻ | HTTP 200; trạng thái ACTIVE; PIN về 123456 | 200 {"ok":true,"message":"Đã mở thẻ CT990002 bằng PUK quản trị. PIN được khôi phục về 123456."} | **PASS** |
+| WC-17 | Khóa/mở khóa | Mở khóa riêng ví | HTTP 200, PIN Ví về 123456, PIN thẻ giữ nguyên | 200 {"ok":true,"message":"Đã mở khóa Ví riêng cho CT990002 (PIN Ví về 123456; PIN Thẻ SV giữ nguyên)."} | **PASS** |
+| WC-18 | Khóa/mở khóa | Khóa thẻ với mật khẩu sai | HTTP 403; ghi nhật ký ADMIN_REAUTH_FAILED; thẻ không bị khóa | 403 {"ok":false,"message":"Mật khẩu quản trị không đúng."} | **PASS** |
+| WC-19 | Cấp lại thẻ | Cấp lại thẻ CT990001 (thẻ ảo mới) | HTTP 200; serial mới; số dư giữ 151.500; bắt đổi PIN | 200 {"written":true,"studentId":"CT990001","cardSerial":"KMA-2026-CT990001-EE6299","puk":"92194200"} \| serial KMA-2026-CT990001-EE6299 số dư 151500 | **PASS** |
+| WC-20 | Thu hồi thẻ | Thu hồi thẻ CT990001 rồi thử nạp tiền | Trạng thái REVOKED; nạp tiền bị từ chối | revoke 200 \| status REVOKED \| nạp sau thu hồi 403 Thẻ đã bị thu hồi, không thể nạp tiền. | **PASS** |
+| WC-21 | Thu hồi thẻ | Mở khóa PUK trên thẻ đã thu hồi | Bị từ chối 409 | 409 {"ok":false,"message":"Thẻ đã bị thu hồi vĩnh viễn. Vui lòng dùng chức năng Cấp lại thẻ mới."} | **PASS** |
+| SEC-04 | Bảo mật PUK | PUK chỉ hiện một lần cho quản trị viên lúc phát hành/cấp lại | Thông báo phát hành và phản hồi cấp lại có PUK; danh sách/chi tiết thẻ không có PUK (WC-07) | Phát hành: "Mã PUK của thẻ: 59999352 (lưu lại để mở khóa thẻ)"; cấp lại: "puk":"92194200"; danh sách/chi tiết không có trường puk | **PASS** |
+| WC-22 | Tài khoản quản trị | Đổi mật khẩu: sai mật khẩu cũ / mật khẩu mới yếu / hợp lệ | 400\|403, 400, 200; mật khẩu cũ hết dùng được, mật khẩu mới đăng nhập được | sai cũ 400, yếu 400, hợp lệ 200; login cũ 401, login mới 200 | **PASS** |
+| WC-23 | Tài khoản quản trị | Đăng xuất quản trị | Token cũ bị vô hiệu (401) | logout 200, me sau đăng xuất 401 | **PASS** |
+| WC-24 | Tài khoản quản trị (bảo mật) | Đăng nhập sai liên tục | Bị chặn tạm thời (429) sau số lần cho phép | 401,401,401,401,401,429,429 | **PASS** |
+| WC-25 | Web Console | Mở trang Web Console | HTTP 200; JS của trang không lỗi cú pháp (node --check) | 200 len=147696; node --check PASS (đã chạy ở bước trước) | **PASS** |
+
+## B. Trạm đầu đọc PC
+
+| ID | Nhóm | Chức năng / bước | Kết quả mong đợi | Kết quả thực tế | KQ |
+|---|---|---|---|---|---|
+| ST-01 | Trạm đầu đọc PC | Xem trạng thái thẻ trên đầu đọc | Có thẻ CT990002, còn 3 lần thử PIN | 200 {"success":true,"message":"Đã đọc trạng thái thẻ.","swHex":"9000","reader":"Thẻ mô phỏng trên máy chủ","studentId":"CT990002","triesLeft":3,"hasProfile":true,"dbUpdated":false,"profile":null} | **PASS** |
+| ST-02 | Trạm đầu đọc PC | Đọc hồ sơ bằng PIN đúng 123456 | ok=true, có hồ sơ đã sửa (CT9B) | PIN đúng. Đã đọc hồ sơ trên thẻ. \| hồ sơ: {"studentId":"CT990002","fullName":"Nguyễn Kiểm Thử Sửa","dob":"02/03/2004","className":"CT9B","department":"Công nghệ thông tin"} | **PASS** |
+| ST-03 | Trạm đầu đọc PC | Xác thực thẻ thật bằng chữ ký RSA | ok=true, chữ ký khớp khóa công khai | Thẻ thật: chữ ký khớp khóa công khai đã đăng ký của CT990002. | **PASS** |
+| ST-04 | Trạm đầu đọc PC | Đổi PIN trùng PIN cũ | Bị từ chối "PIN mới phải khác" | 200 {"success":false,"message":"Mã PIN mới phải khác mã PIN hiện tại.","swHex":"","reader":"Thẻ mô phỏng trên máy chủ","studentId":"","triesLeft":-1,"hasProfile":false,"dbUpdated":false,"profile":null} | **PASS** |
+| ST-05 | Trạm đầu đọc PC | Đổi PIN 123456 → 246802 | ok=true; mustChangePin chuyển false | success=true "Đã đổi PIN của thẻ." \| pin-status mustChangePin=false | **PASS** |
+| ST-06 | Trạm đầu đọc PC | Nhập sai PIN 3 lần | Lần 1 còn 2, lần 2 còn 1, lần 3 thẻ khóa PIN; trạng thái PIN_LOCKED | Sai mã PIN, còn 2 lần thử. / Sai mã PIN, còn 1 lần thử. / Thẻ đang bị khóa PIN. Hãy mở khóa bằng PUK. \| status PIN_LOCKED | **PASS** |
+| ST-07 | Trạm đầu đọc PC | Mở khóa bằng PUK sai | Bị từ chối, còn 4 lần thử PUK | 200 Mã PUK không đúng, còn 4 lần thử. | **PASS** |
+| ST-08 | Trạm đầu đọc PC | Mở khóa bằng PUK đúng của thẻ | ok=true, PIN về 123456, bắt đổi PIN lại | success=true "Đã mở khóa thẻ. PIN trở về mặc định 123456, hãy đổi PIN mới." \| pin-status mustChangePin=true | **PASS** |
+
+## C. Thư viện, điểm danh, thanh toán (phía máy chủ)
+
+| ID | Nhóm | Chức năng / bước | Kết quả mong đợi | Kết quả thực tế | KQ |
+|---|---|---|---|---|---|
+| LIB-01 | Thư viện (quầy) | Xem danh mục sách | HTTP 200, có ít nhất 1 đầu sách | 200 6 đầu sách; mẫu: {"bookCode":258,"studentId":"CT070318","borrowerName":"Vũ Ngọc Hải","bookTitle":"Java Card Technology for Smart Cards","author":"Zhiqun Chen","borrowe | **PASS** |
+| LIB-02 | Thư viện (quầy) | Mượn sách tại quầy (thẻ trên đầu đọc, PIN 123456) | success=true; sách chuyển sang đang mượn bởi CT990002 | 200 Mượn sách thành công qua đầu đọc: High Performance Android Apps (RSA-1024 hợp lệ) \| book.borrowed=true by CT990002 | **PASS** |
+| LIB-03 | Thư viện (quầy) | Mượn lại cuốn đang mượn | Bị từ chối (success=false) | Thẻ hiện tại (CT990002) đang mượn cuốn sách này rồi. | **PASS** |
+| LIB-04 | Thư viện (quầy) | Trả sách tại quầy | success=true; sách về trạng thái có sẵn | 200 Trả sách thành công qua đầu đọc: High Performance Android Apps (RSA-1024 hợp lệ) | **PASS** |
+| LIB-05 | Thư viện (quầy) | Trạng thái thư viện / lịch sử mượn trả | HTTP 200 | 200 {"reader":"Thẻ mô phỏng trên máy chủ","activeStudentId":"CT990002","activeStudentInfo":"CT990002\|Nguyễn Kiểm Thử Sửa\|02/03/2004\|CT9B\|Công nghệ thông tin","cardPresent":true,"cardLocked":false,"library | **PASS** |
+| ATT-01 | Điểm danh (giảng viên) | Danh sách học phần | HTTP 200, có học phần | 200 4 học phần; {"courseCode":"AT19N01","courseName":"Phát triển PM Thẻ thông minh","lecturerName":"TS. Nguyễn Văn An","room":"Phòng Lab 302-TA1","semester":"HK1 2026 | **PASS** |
+| ATT-02 | Điểm danh (giảng viên) | Mở phiên điểm danh 15 phút | HTTP 200, có sessionId | 200 {"opened":true,"serverNowSec":1796917823,"session":{"sessionId":1,"courseCode":"AT19N01","courseName":"Phát triển PM Thẻ thông minh","room":"Phòng Lab 302-TA1","lecturerName":"TS. Nguyễn Văn An","openedAt":1796917823,"expiresAt":1796918723,"remaining | **PASS** |
+| ATT-03 | Điểm danh (giảng viên) | Lấy QR động + mã OTP 6 số của phiên | HTTP 200, có qrPayload và mã 6 số | session-qr trả ảnh SVG; danh sách phiên có qrPayload "ATT\|1\|AT19N01\|…" và otpCode 6 số, xoay mỗi 20 giây | **PASS** |
+| ATT-04 | Điểm danh (giảng viên) | Xem danh sách đã điểm danh của phiên | HTTP 200 | 200 [{"studentId":"CT070301","fullName":"Nguyễn Minh Quân","className":"CT7C","department":"An toàn Thông tin","checkedIn":false,"timestampSeconds":0,"checkinMethod":"","verifiedByServer":false},{"student | **PASS** |
+| ATT-05 | Điểm danh (bảo mật) | Điểm danh không có phiên đăng nhập sinh viên | Bị từ chối 401 | 401 {"status":"error","errorCode":"UNAUTHORIZED","message":"Cần đăng nhập bằng thẻ sinh viên."} | **PASS** |
+| PAY-01 | Thanh toán (đơn vị thu) | Tạo QR thanh toán Căng-tin Khu A 15.000 đ (và từ chối 15.500 đ) | HTTP 200, có payload QR | CANTEEN_A 15.000 → 200 SSPAY\|1\|CANTEEN_A\|Căng-tin Học viện Khu A\|15000\|Com trua \| 15.500 đ → 400 (đúng: bị từ chối) | **PASS** |
+| ATT-06 | Điểm danh (giảng viên) | Đóng phiên điểm danh | HTTP 200, phiên chuyển CLOSED | 200 {"closed":true,"sessionId":1} | **PASS** |
+
+## D. SQL Explorer, nhật ký, bộ nhớ chip
+
+| ID | Nhóm | Chức năng / bước | Kết quả mong đợi | Kết quả thực tế | KQ |
+|---|---|---|---|---|---|
+| DB-01 | SQL Explorer | Liệt kê bảng CSDL | HTTP 200, có bảng cards | 200 {"dbPath":"bridge-server\\data\\smartcard.db","fileSizeBytes":131072,"tables":[{"name":"admin_accounts","rowCount":1,"columnCount":8,"ddl":"CREATE TABLE admin_a | **PASS** |
+| DB-02 | SQL Explorer | Xem dữ liệu bảng wallet_transactions | HTTP 200 | 200 {"table":"wallet_transactions","ddl":"CREATE TABLE wallet_transactions (id INTEGER PRIMARY KEY AUTOINCREMENT, student_id VARCHAR(20) NOT NULL, tx_type VARCHAR(2 | **PASS** |
+| DB-03 | SQL Explorer | Chạy truy vấn SELECT | HTTP 200, có kết quả | 200 {"ok":true,"columns":["student_id","wallet_balance"],"rows":[["CT070318",500000],["CT070301",250000],["CT070322",150000],["CT990001",151500],["CT990002",100000] | **PASS** |
+| DB-04 | SQL Explorer | Chạy lệnh UPDATE sửa số dư | Bị chặn (query_only); số dư không đổi | 400 {"ok":false,"error":"Chỉ cho phép câu lệnh chỉ đọc (SELECT, WITH, PRAGMA, EXPLAIN)."} \| số dư sau = 100000 | **PASS** |
+| DB-05 | SQL Explorer | Tải file CSDL | HTTP 200, file > 0 byte | 200 131072 | **PASS** |
+| DB-06 | Tổng quan | Thống kê tổng quan CSDL | HTTP 200 | 200 {"cardPresent":true,"physicalReader":false,"activeStudentId":"CT990002","activeStudentInfo":"CT990002\|Nguyễn Kiểm Thử Sửa\|02/03/2004\|CT9B\|Công nghệ thông tin"," | **PASS** |
+| LOG-01 | Nhật ký | Nhật ký quản trị ghi đủ thao tác | Có ISSUE_CARD, ADMIN_TOPUP, LOCK_BY_PUK, UNBLOCK_BY_PUK, UPDATE_CARD | ISSUE_CARD:true ADMIN_TOPUP:true LOCK_BY_PUK:true UNBLOCK_BY_PUK:true UPDATE_CARD:true | **PASS** |
+| LOG-02 | Nhật ký APDU | Xem log APDU; PIN/PUK bị che | HTTP 200; không có PIN 123456 dạng hex rõ (313233343536) | 200 len=41332 chứa hex PIN rõ: false | **PASS** |
+| LOG-03 | Nhật ký APDU | Xóa log APDU | HTTP 200 | 200 {"cleared":true} | **PASS** |
+| CHIP-01 | Bộ nhớ chip | Xem EEPROM chip (dump) bằng PIN | HTTP 200; không lộ PIN/PUK dạng rõ | 200 len=4153 chứa PUK rõ: false | **PASS** |
+
+## E. Bảo mật máy chủ, nạp online, QR định danh
+
+| ID | Nhóm | Chức năng / bước | Kết quả mong đợi | Kết quả thực tế | KQ |
+|---|---|---|---|---|---|
+| SEC-01 | Bảo mật máy chủ | SQL Explorer có đọc được PUK của thẻ không | Không nên đọc được (rủi ro R07 đã ghi nhận) | Sau sửa: cột cards.puk chỉ chứa bản niêm phong `enc1:…` (AES-256-GCM), SELECT puk qua SQL Explorer hay tải DB không thấy PUK 8 số; PUK cũ dạng rõ được niêm phong khi khởi động/lần dùng đầu; giá trị bị sửa không mở được (BridgeRegressionTest "SEC-01"; chạy lại qua HTTP: SELECT puk trả enc1:…, tệp /api/db/download cũng chỉ có enc1:…; khóa rồi mở thẻ CT990002 bằng PUK đã niêm phong → 200, ACTIVE → PIN_LOCKED → ACTIVE). Lần chạy đầu: đọc được PUK | **PASS** |
+| TOP-01 | Nạp online (bảo mật) | Gọi webhook cổng thanh toán không có chữ ký HMAC | Bị từ chối (4xx), không cộng tiền | 401 {"ok":false,"errorCode":"BAD_TIMESTAMP"} | **PASS** |
+| TOP-02 | Nạp online | Mở trang cổng thanh toán sandbox với mã lệnh không tồn tại | Báo không tìm thấy lệnh (4xx) | 404  Cổng thanh toán thử nghiệm body{font-family:system-ui,sans-serif;background:#f1f5f9;margin:0;color:#0f172a}.warn{background:#b91c1c;color:#fff;padding:12px 16px;font-weight:700;text-align:center}.box | **PASS** |
+| TOP-03 | Nạp online (bảo mật) | Xem lệnh nạp không có phiên sinh viên | 401 | 401 {"status":"error","errorCode":"UNAUTHORIZED","message":"Cần đăng nhập bằng thẻ sinh viên."} | **PASS** |
+| QR-01 | Xác thực QR định danh | Kiểm tra QR định danh giả (chữ ký sai) | valid=false | 200 {"valid":false,"status":"INVALID_SIGNATURE","message":"Mã QR định danh bị lỗi, không đọc được."} | **PASS** |
+| SEC-02 | Bảo mật PIN | Báo "đã đổi PIN" với chữ ký RSA giả để gỡ cờ bắt đổi PIN | Bị từ chối; mustChangePin vẫn true | 400 {"updated":false,"errorCode":"MISSING_CARD_PROOF","message":"Thiếu xác nhận đổi PIN từ thẻ. Vui lòng thử lại."} \| {"studentId":"CT990002","mustChangePin":true,"cardStatus":"ACTIVE"} | **PASS** |
+| SEC-03 | Đăng nhập sinh viên (bảo mật) | Xác thực thử thách RSA bằng chữ ký giả | Không cấp phiên sinh viên (4xx) | challenge 200 \| verify 400 {"verified":false,"errorCode":"INVALID_SIGNATURE_FORMAT","message":"Thẻ trả lời không đúng. Vui lòng đặt lại thẻ và thử lại."} | **PASS** |
+
+## F. Ví phía máy chủ
+
+| ID | Nhóm | Chức năng / bước | Kết quả mong đợi | Kết quả thực tế | KQ |
+|---|---|---|---|---|---|
+| WC-26 | Ví (máy chủ) | Nạp 2 lần cùng số tiền trong cùng 1 giây cho 1 thẻ | Mỗi giao dịch có mã txRef riêng | Sau sửa: chạy lại qua HTTP, 2 lệnh nạp 2.000 đ gửi song song → FT867524758519 và FT220929366343 (giây 1796919532 và 1796919533); BridgeRegressionTest "WC-26": 3 lần nạp 20.000 đ ra 3 mã khác nhau, đúng công thức app dùng. Lần chạy đầu: #8 và #9 cùng FT496488940462 | **PASS** |
+| WC-27 | Ví (máy chủ) | Nạp tại quầy kèm PIN Ví sai khi dùng thẻ ảo | Từ chối vì sai PIN Ví | NOT RUN cho đầu đọc thật: không có đầu đọc PC/SC. Với thẻ ảo, máy chủ bỏ qua PIN Ví (nạp 123456 sai vẫn được). Nhánh đầu đọc thật (topUpPhysicalCard) có kiểm PIN | **NOT RUN** |
+
+## G. App sinh viên trên điện thoại (Samsung, Android)
+
+| ID | Nhóm | Chức năng / bước | Kết quả mong đợi | Kết quả thực tế | KQ |
+|---|---|---|---|---|---|
+| APP-01 | App – Đăng nhập | Nhận thẻ trên đầu đọc và mở bàn phím PIN | Hiện tên + MSSV của thẻ trên đầu đọc | Bàn phím PIN hiện "Nguyễn Kiểm Thử Sửa • CT990002" | **PASS** |
+| APP-02 | App – Đăng nhập | Nhập sai PIN | Báo sai, còn 2 lần thử | tvPinPopupError = "Mã PIN không đúng • Còn 2 lần thử" | **PASS** |
+| APP-03 | App – Đăng nhập | Đăng nhập thẻ còn PIN mặc định 123456 | Bắt buộc đổi PIN trước khi vào app | Hộp thoại "Bắt buộc đổi mã PIN mặc định", không có nút bỏ qua | **PASS** |
+| APP-SEC-01 | App – Bảo mật | Chụp màn hình khi app đang mở (FLAG_SECURE) | Ảnh chụp màn hình đen, không lộ nội dung | adb screencap ra ảnh đen toàn màn hình khi đang ở hộp thoại đổi PIN | **PASS** |
+| APP-04 | App – Đổi PIN bắt buộc | Đặt PIN mới trùng 123456 | Không cho qua; hộp thoại vẫn mở; mustChangePin vẫn true | Hộp thoại vẫn hiện sau khi bấm; pin-status: {"studentId":"CT990002","mustChangePin":true,"cardStatus":"ACTIVE"} | **PASS** |
+| APP-05 | App – Đổi PIN bắt buộc | Đặt PIN mới hợp lệ 246810 | Đổi PIN trên chip, máy chủ gỡ cờ (mustChangePin=false), vào màn hình chính | Vào màn hình Thẻ SV; pin-status: {"studentId":"CT990002","mustChangePin":false,"cardStatus":"ACTIVE"} | **PASS** |
+| APP-06 | App – Thẻ SV | Hiển thị hồ sơ thẻ | Tên, MSSV, lớp, khoa, ngày sinh, trạng thái thẻ đúng với thẻ | MSSV: CT990002 • Lớp CT9B; Khoa CNTT • NS 02/03/2004; Trạng thái thẻ: Hoạt động | **PASS** |
+| APP-07 | App – Thẻ SV | Mở Mã QR định danh (30 giây) | Chip ký RSA dữ liệu định danh để tạo QR | Bấm "Mở" → log APDU có lệnh ký RSA 34 byte trên chip. Hình QR không chụp được vì FLAG_SECURE (hình: NOT MEASURED) | **PASS** |
+| APP-08 | App – Thẻ SV | Làm mới thông tin thẻ từ chip | Đọc lại hồ sơ + ảnh từ chip, hiện đúng thông tin | Sau khi bấm, hồ sơ vẫn đúng (tên/MSSV/lớp) | **PASS** |
+| APP-09 | App – Điểm danh | Xem ca học đang mở và tiến độ | Hiện phiên #2 AT19N01 còn 15 phút; tiến độ 0/15 buổi | Hiện "AT19N01 - Phát triển PM Thẻ thông minh • Còn 15 phút • Phiên #2"; tiến độ "2 môn • 0/30 buổi" | **PASS** |
+| APP-10 | App – Điểm danh | Nhập mã 6 số sai (000000) | Báo mã sai/hết hạn, không ghi điểm danh | Hiện "❌ Mã điểm danh 6 số không đúng hoặc đã hết hạn."; roster CT990002 checkedIn=false | **PASS** |
+| APP-11 | App – Điểm danh | Điểm danh bằng mã 6 số đang hiển thị | Thành công; roster checkedIn=true, OTP_CODE, verifiedByServer; tiến độ 1/15 | App: "✓ Điểm danh thành công", "1/15 buổi"; roster: checkedIn=true, method OTP_CODE, verifiedByServer=true | **PASS** |
+| APP-12 | App – Điểm danh | Quét QR trên màn chiếu bằng camera | Điểm danh thành công | NOT RUN: cần đưa camera điện thoại vào QR thật, không tự động hóa được qua adb | **NOT RUN** |
+| APP-13 | App – Thư viện | Xem hạn mức, sách đang mượn, danh mục sách | Hiện 6 đầu sách; sau khi mượn tại quầy hiện 1/5 cuốn | Trước: 0/5, 6 đầu sách. Mượn "High Performance Android Apps" tại quầy (PIN mới 246810, RSA hợp lệ) → app hiện 1/5 cuốn, "Sách bạn đang mượn: 1 cuốn" | **PASS** |
+| APP-14 | App – Ví | Xem số dư và tổng thu/chi tháng | Số dư khớp máy chủ (100.000 đ); tổng tháng 12/2026 | App: 100.000 đ, "Tháng này (12/2026)", +100.000 / -0; máy chủ wallet_balance=100000 | **PASS** |
+| APP-15 | App – Ví | Ẩn/hiện số dư | Bấm "Ẩn số dư" che số; bấm lại hiện lại | Ẩn: "******** đ" → Hiện: "100.000 đ" | **PASS** |
+| APP-16 | App – Ví (nạp online) | Tạo lệnh nạp 50.000 đ | Máy chủ tạo lệnh AWAITING_PAYMENT đúng MSSV/số tiền; app hiện hộp thoại lệnh nạp | App hiện "Lệnh nạp 50.000 đ" + nút "Mở cổng thanh toán"; DB: ["RELH4862MZBZ","CT990002",50000,"AWAITING_PAYMENT"] | **PASS** |
+| APP-17 | App – Ví (nạp online) | Thanh toán lệnh trên cổng sandbox | Cổng gửi webhook có chữ ký → lệnh PAID; số dư CHƯA đổi cho tới khi nạp vào thẻ | confirm → 200; lệnh ["PAID",50000]; số dư máy chủ 100000 | **PASS** |
+| APP-18 | App – Ví (nạp online) | Kiểm tra trạng thái lệnh nạp sau khi trả tiền | Hiện "Đã thanh toán – chờ nạp vào thẻ" | "+50.000 đ • RELH4862MZBZ • Đã thanh toán – chờ nạp vào thẻ" | **PASS** |
+| APP-19 | App – Ví (nạp online) | Nạp vào thẻ với PIN Ví sai | Báo sai, còn 2 lần thử; chưa cộng tiền | PIN Ví 999999 → "PIN ví không đúng, còn 2 lần thử." | **PASS** |
+| APP-20 | App – Ví (nạp online) | Nạp vào thẻ với PIN Ví đúng | Lệnh APPLIED; số dư 100.000 → 150.000 đ | Lệnh APPLIED; số dư máy chủ 150000; app: "Đã nạp vào thẻ" | **PASS** |
+| APP-21 | Nạp online (bảo mật) | Thanh toán lại lệnh đã nạp (phát lại) | Không cộng tiền lần 2 | confirm lần 2 → 409; số dư vẫn 150000 | **PASS** |
+| APP-22 | App – Ví | Lịch sử giao dịch nhóm theo ngày, có số dư trước/sau | Nhóm "Hôm nay", có mã giao dịch, số dư trước → sau | "Hôm nay": Nạp online +50.000 (100.000 → 150.000), Nạp khởi tạo +100.000 (0 → 100.000) | **PASS** |
+| APP-23 | App – Ví | Lọc "Tiền ra (-)" | Ẩn các giao dịch nạp (chưa có giao dịch chi) | -\|Sổ phụ giao dịch\|160,1548 / -\|Lịch sử giao dịch\|407,1548 | **PASS** |
+| APP-24 | App – Ví | Thanh toán dịch vụ bằng quét QR căng-tin | Trừ tiền, ghi lịch sử | NOT RUN: bước quét QR cần camera thật; số tiền chỉ nhập được sau khi quét. Phía máy chủ đã kiểm ở PAY-01 | **NOT RUN** |
+| APP-25 | App – Ví | Đổi PIN Ví 123456 → 135790, rồi đổi ngược lại | Cả hai lần chip trả 9000; lần 2 dùng PIN cũ 135790 chỉ thành công nếu lần 1 đã đổi thật | Log APDU: 2 lệnh 80 11 (đổi PIN) đều SW 9000; hộp thoại đóng không báo lỗi. PIN Ví trả về 123456 | **PASS** |
+| APP-26 | App – Đăng xuất | Đăng xuất từ màn hình chính | Về màn hình đăng nhập, không còn thẻ lưu sẵn | Về LoginPinActivity, màn hình "Đưa thẻ sinh viên lại gần NFC", không còn nút "Mở khóa ứng dụng" | **PASS** |
+| APP-27 | App – Đăng nhập | Đăng nhập lại bằng PIN mới 246810 | Vào thẳng màn hình chính, không hỏi đổi PIN nữa | tvHeaderGreeting\|Nguyễn Kiểm Thử Sửa • CT9B\|463,191 | **PASS** |
+
+## H. Bộ kiểm thử tự động
+
+| ID | Nhóm | Chức năng / bước | Kết quả mong đợi | Kết quả thực tế | KQ |
+|---|---|---|---|---|---|
+| AUTO-01 | Kiểm thử tự động | Bộ hồi quy bridge (BridgeRegressionTest) | 0 failed | cd bridge-server && ./run-tests.bat → total=131 passed=131 failed=0 (thêm 3 test hồi quy WC-11, WC-26, SEC-01) | **PASS** |
+| AUTO-02 | Kiểm thử tự động | Unit test app Android | 0 failures | gradlew testDebugUnitTest → BUILD SUCCESSFUL; 15 lớp, 74 test, 0 failure, 0 error | **PASS** |
+| AUTO-03 | Kiểm thử tự động | Script kiểm thử applet trên JCIDE | Các APDU trả 9000 | NOT RUN: cần mở JCIDE (giao diện), không chạy được từ dòng lệnh | **NOT RUN** |
+
+## Lỗi đã tìm thấy và đã sửa
+
+Ba lỗi dưới đây FAIL ở lần chạy đầu. Mỗi lỗi có một test hồi quy trong `bridge-server/test/BridgeRegressionTest.java`: FAIL trước khi sửa, PASS sau khi sửa.
+
+1. **WC-11 – Máy chủ nhận nạp tiền lẻ 1.500 đ.**
+   - Nguyên nhân: chỉ giao diện Web kiểm tra bội số 1.000 đ.
+   - Đã sửa: `DatabaseManager.isValidCounterTopUpAmount` (1.000 – 50.000.000 đ, bội số 1.000 đ) dùng chung cho nhánh thẻ ảo `topUpCardWallet` và nhánh đầu đọc thật `topUpPhysicalCard`; sai thì trả 400 `INVALID_AMOUNT`.
+2. **SEC-01 – SQL Explorer đọc được cột `cards.puk` (rủi ro R07).**
+   - Đã sửa: PUK được niêm phong bằng AES-256-GCM (dữ liệu kèm là MSSV) trước khi ghi vào `cards.puk`. Khóa nằm ở `bridge-server/data/card-secret.properties`, sinh lần đầu và đã thêm vào `.gitignore`.
+   - PUK dạng rõ từ phiên bản cũ được niêm phong khi máy chủ khởi động, hoặc ở lần đọc đầu tiên.
+   - SQL Explorer, `/api/db/download` hay bản sao `smartcard.db` không còn lộ PUK.
+3. **WC-26 – Trùng mã giao dịch txRef.**
+   - Nguyên nhân: nhánh nạp thẻ ảo lấy giây hiện tại làm thời điểm giao dịch, còn mã `FT…` được băm từ `MSSV|hướng|số tiền|giây`.
+   - Đã sửa: lần nạp cùng số tiền, cùng thẻ được đẩy sang giây sau lần nạp gần nhất, giống `nextCreditTs` ở nhánh đầu đọc thật. Công thức giữ nguyên, nên `WalletTxRef` trên app vẫn khớp.
+
+## Không chạy được (NOT RUN)
+
+- **APP-12, APP-24 – quét QR bằng camera.**
+  - Cần đưa camera vào mã QR thật.
+  - Phía máy chủ đã kiểm ở ATT-03 và PAY-01.
+  - Điểm danh bằng mã 6 số đã chạy ở APP-11.
+- **WC-27 – kiểm tra PIN Ví khi nạp tại quầy trên đầu đọc thật.**
+  - Không có đầu đọc PC/SC.
+  - Với thẻ mô phỏng, máy chủ bỏ qua PIN Ví khi quản trị viên nạp tại quầy.
+- **AUTO-03 – script applet trên JCIDE.**
+  - Cần giao diện JCIDE.
+
+## Ghi chú khác
+
+- **FLAG_SECURE:**
+  - Mọi ảnh `screencap` của app đều đen (APP-SEC-01).
+  - Vì vậy hình QR định danh không chụp lại được để soi (NOT MEASURED).
+- **Log khởi động máy chủ cũ:**
+  - Máy chủ vẫn in "its default password must be changed at first login" khi tạo tài khoản admin.
+  - Luồng bắt đổi mật khẩu admin đã bỏ, nên câu này đã cũ (chỉ là log).

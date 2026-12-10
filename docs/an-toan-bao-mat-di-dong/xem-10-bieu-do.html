@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Bộ 10 Biểu đồ Phân tích và Thiết kế Bảo mật (SmartStudentID)</title>
+  <title>Bộ 10 Biểu đồ An toàn và Bảo mật (SmartStudentID)</title>
   <style>
     :root {
       --bg: #f8fafc;
@@ -144,9 +144,15 @@
       overflow-x: auto;
       text-align: center;
     }
+    .diagram-box,
+    .diagram-box svg,
+    .diagram-box svg * {
+      font-family: 'Times New Roman', Times, serif !important;
+    }
     .diagram-box svg { max-width: 100%; height: auto; }
     .caption {
       margin-top: 10px;
+      font-family: 'Times New Roman', Times, serif;
       font-size: 0.86rem;
       color: var(--muted);
       font-style: italic;
@@ -172,23 +178,23 @@
   <header>
     <div class="head-row">
       <div>
-        <h1>Bộ 10 Biểu đồ Phân tích và Thiết kế Bảo mật (SmartStudentID)</h1>
-        <div class="sub">Bản tinh gọn cho Slide thuyết trình và Báo cáo Word. Bấm "Tải PNG (2x)" hoặc "Tải SVG" ở từng hình để lưu ảnh.</div>
+        <h1>Bộ 10 Biểu đồ An toàn và Bảo mật (SmartStudentID)</h1>
+        <div class="sub">Tập trung trực diện vào cửa kiểm soát bảo mật, nhánh từ chối, hoàn tác giao dịch và dự phòng sự cố. Bấm "Tải PNG (2x)" hoặc "Tải SVG" để xuất ảnh.</div>
       </div>
       <div class="actions">
         <button class="btn-primary" onclick="window.print()">In / Lưu toàn bộ thành PDF</button>
       </div>
     </div>
     <nav class="nav-pills">
-      <a href="#fig-1">Hình 1: Kiến trúc &amp; Vùng tin cậy</a>
-      <a href="#fig-2">Hình 2: Luồng dữ liệu STRIDE</a>
+      <a href="#fig-1">Hình 1: Kiến trúc &amp; Cửa kiểm soát</a>
+      <a href="#fig-2">Hình 2: Luồng STRIDE</a>
       <a href="#fig-3">Hình 3: Phân cấp khóa</a>
-      <a href="#fig-4">Hình 4: Vòng đời phiên</a>
-      <a href="#fig-5">Hình 5: Đăng nhập 2 yếu tố</a>
-      <a href="#fig-6">Hình 6: Hồ sơ, Ảnh &amp; Đổi PIN</a>
+      <a href="#fig-4">Hình 4: Trạng thái An toàn/Bảo mật</a>
+      <a href="#fig-5">Hình 5: Đăng nhập &amp; Xóa phiên</a>
+      <a href="#fig-6">Hình 6: Lưu dữ liệu &amp; Hoàn tác</a>
       <a href="#fig-7">Hình 7: Điểm danh 5 lớp</a>
-      <a href="#fig-8">Hình 8: Ví điện tử cô lập</a>
-      <a href="#fig-9">Hình 9: QR định danh 30s</a>
+      <a href="#fig-8">Hình 8: An toàn Ví điện tử</a>
+      <a href="#fig-9">Hình 9: Chống phát lại QR/Sách</a>
       <a href="#fig-10">Hình 10: Phòng thủ 4 lớp</a>
     </nav>
   </header>
@@ -202,52 +208,58 @@
       <div class="card-top">
         <div>
           <span class="badge">Hình 1 • Slide 3 • Chương 1</span>
-          <h2>Kiến trúc 3 tầng và 4 Vùng tin cậy</h2>
+          <h2>Kiến trúc 3 tầng và các Cửa kiểm soát An toàn, Bảo mật qua 4 Vùng tin cậy</h2>
         </div>
         <div class="actions">
-          <button onclick="downloadSvg('fig-1', 'bieu-do-01-kien-truc-vung-tin-cay.svg')">Tải SVG</button>
-          <button class="btn-primary" onclick="downloadPng('fig-1', 'bieu-do-01-kien-truc-vung-tin-cay.png')">Tải PNG (2x)</button>
+          <button onclick="downloadSvg('fig-1', 'bieu-do-01-kien-truc-kiem-soat.svg')">Tải SVG</button>
+          <button class="btn-primary" onclick="downloadPng('fig-1', 'bieu-do-01-kien-truc-kiem-soat.png')">Tải PNG (2x)</button>
           <button onclick="copySource('fig-1', this)">Copy Mermaid</button>
         </div>
       </div>
       <div class="proof-grid">
-        <div class="proof proof-safe"><strong>Chứng minh An toàn</strong>Tách CSDL tập trung về máy chủ, chỉ lưu tạm phiên của một sinh viên kèm dự phòng bộ nhớ tạm khi lỗi kho khóa.</div>
-        <div class="proof proof-sec"><strong>Chứng minh Bảo mật</strong>Gỡ quyền quản trị khỏi Android, chống chụp mọi màn hình và hộp thoại, cô lập ví tiền trên chip bằng tường lửa.</div>
+        <div class="proof proof-safe"><strong>Chứng minh An toàn</strong>Tách CSDL tập trung về máy chủ, giữ trên điện thoại duy nhất 1 phiên kèm dự phòng RAM khi kho khóa gặp lỗi.</div>
+        <div class="proof proof-sec"><strong>Chứng minh Bảo mật</strong>Kiểm tra root/gỡ lỗi, chống chụp màn hình mọi hộp thoại, chặn lệnh quản trị từ điện thoại và cô lập ví bằng tường lửa chip.</div>
       </div>
-      <div class="diagram-box"><pre class="mermaid">flowchart TB
-    subgraph TB1 ["Vùng 1: Thiết bị di động của sinh viên (Không tin cậy)"]
-        UI["Ứng dụng Android (4 tab sinh viên)\nChống chụp màn hình, kiểm tra root và gỡ lỗi"]
-        CACHE["Kho mã hóa trên điện thoại\nLưu phiên AES-256, băm PIN, dự phòng RAM"]
-        UI --> CACHE
+      <div class="diagram-box"><pre class="mermaid">%%{init: {"fontFamily": "'Times New Roman', Times, serif", "themeVariables": {"fontFamily": "'Times New Roman', Times, serif"}, "sequence": {"actorFontFamily": "'Times New Roman', Times, serif", "noteFontFamily": "'Times New Roman', Times, serif", "messageFontFamily": "'Times New Roman', Times, serif"}}}%%
+flowchart TB
+    classDef safeNode fill:#ecfdf5,stroke:#059669,color:#064e3b
+    classDef secNode fill:#eff6ff,stroke:#0284c7,color:#0c4a6e
+    classDef warnNode fill:#fffbeb,stroke:#d97706,color:#78350f
+    classDef chipNode fill:#f5f3ff,stroke:#7c3aed,color:#4c1d95
+
+    subgraph TB1 ["Vùng 1: Thiết bị di động (Không tin cậy: nguy cơ root, chụp màn hình, đọc RAM)"]
+        GATE_APP["Cửa kiểm soát 1: Kiểm tra môi trường\nChặn root/gỡ lỗi bản phát hành, chống chụp màn hình"]:::secNode
+        CACHE["An toàn lưu trữ: Kho mã hóa AES-256\nChỉ giữ 1 phiên, dự phòng RAM nếu lỗi kho khóa"]:::safeNode
+        GATE_APP --&gt; CACHE
     end
 
-    subgraph TB2 ["Vùng 2: Mạng truyền thông (Mạng trường / Internet)"]
-        CHAN["Kênh truyền mạng giữa ứng dụng và máy chủ\nChuẩn triển khai: HTTPS/TLS kèm ghim chứng chỉ"]
+    subgraph TB2 ["Vùng 2: Kênh truyền mạng Client và Server (Nguy cơ nghe lén MITM)"]
+        CHAN["Kiểm soát truyền thông:\nTắt CORS, tắt chuyển hướng tự động\nChuẩn triển khai: HTTPS/TLS kèm ghim chứng chỉ"]:::warnNode
     end
 
-    subgraph TB3 ["Vùng 3: Máy chủ và Cổng quản trị nhà trường (Tin cậy)"]
-        GW["Máy chủ Cầu nối và Cổng Quản trị Web\nXác thực Token, chống phát lại, chặn lệnh đặc quyền"]
-        DB[("CSDL Trường học tập trung\nHồ sơ, khóa công khai RSA, nhật ký giao dịch")]
-        GW &lt;--&gt; DB
+    subgraph TB3 ["Vùng 3: Máy chủ và Cổng quản trị (Vùng tin cậy)"]
+        GATE_SRV["Cửa kiểm soát 2: Cổng xác thực &amp; phân quyền\nKiểm tra Token phiên, chữ ký RSA, chống phát lại,\nchặn lệnh quản trị và ghi hồ sơ từ điện thoại"]:::secNode
+        DB[("CSDL Trường học tập trung\nKhóa ngoại chặt, chỉ mục chống trùng")]:::safeNode
+        GATE_SRV &lt;--&gt; DB
     end
 
     subgraph TB4 ["Vùng 4: Chip Thẻ thông minh (Tường lửa tách ứng dụng trên chip)"]
-        CAMPUS["Phân hệ Thẻ SV (Chip)\nPIN &amp; PUK riêng, hồ sơ AES-128, khóa ký RSA"]
-        WALLET["Phân hệ Ví điện tử (Chip)\nPIN ví riêng, số dư nguyên tử, khóa ký RSA riêng"]
+        CAMPUS["Phân hệ Thẻ SV (Chip)\nPIN &amp; PUK riêng, khóa dữ liệu AES-128,\ngiao dịch nguyên tử, xóa RAM khi ngắt thẻ"]:::chipNode
+        WALLET["Phân hệ Ví điện tử (Chip)\nPIN ví riêng từng giao dịch, khóa RSA riêng,\nchỉ nạp tiền khi có chữ ký duyệt của nhà phát hành"]:::chipNode
     end
 
-    UI &lt;--&gt;|"Dữ liệu phiên và lệnh thẻ"| CHAN
-    CHAN &lt;--&gt; GW
-    GW &lt;--&gt;|"Đầu đọc thẻ thông minh"| CAMPUS
-    GW &lt;--&gt;|"Đầu đọc thẻ thông minh"| WALLET</pre></div>
-      <div class="caption">Hình 1. Kiến trúc triển khai 3 tầng và 4 vùng tin cậy của hệ thống SmartStudentID.</div>
+    GATE_APP &lt;--&gt;|"Dữ liệu phiên đã xác thực"| CHAN
+    CHAN &lt;--&gt; GATE_SRV
+    GATE_SRV &lt;--&gt;|"Lệnh thẻ đã lọc quyền"| CAMPUS
+    GATE_SRV &lt;--&gt;|"Lệnh ví đã lọc quyền"| WALLET</pre></div>
+      <div class="caption">Hình 1. Kiến trúc 3 tầng và các cửa kiểm soát an toàn, bảo mật qua 4 vùng tin cậy.</div>
     </section>
 
     <section id="fig-2" class="card">
       <div class="card-top">
         <div>
           <span class="badge">Hình 2 • Slide 4 • Chương 2</span>
-          <h2>Luồng dữ liệu và 6 nhóm mối đe dọa STRIDE</h2>
+          <h2>Sơ đồ luồng dữ liệu và 6 nhóm mối đe dọa STRIDE</h2>
         </div>
         <div class="actions">
           <button onclick="downloadSvg('fig-2', 'bieu-do-02-dfd-stride.svg')">Tải SVG</button>
@@ -256,20 +268,26 @@
         </div>
       </div>
       <div class="proof-grid">
-        <div class="proof proof-safe"><strong>Chứng minh An toàn</strong>Khoanh vùng điểm dễ xung đột ghi CSDL và ngắt kết nối thẻ giữa chừng để áp dụng giao dịch nguyên tử.</div>
-        <div class="proof proof-sec"><strong>Chứng minh Bảo mật</strong>Xác định đủ 6 nhóm đe dọa STRIDE trên từng luồng dữ liệu làm đầu vào cho thiết kế bảo mật.</div>
+        <div class="proof proof-safe"><strong>Chứng minh An toàn</strong>Khoanh vùng điểm dễ hư hại dữ liệu khi ghi đồng thời CSDL hoặc rút thẻ giữa chừng.</div>
+        <div class="proof proof-sec"><strong>Chứng minh Bảo mật</strong>Định vị đầy đủ 6 nhóm đe dọa STRIDE theo từng đường truyền dữ liệu làm cơ sở đặt các chốt kiểm soát.</div>
       </div>
-      <div class="diagram-box"><pre class="mermaid">flowchart LR
-    SV["Sinh viên\n(Ứng dụng Android)"] -->|"[S][I] Gửi PIN, Token\n(Nguy cơ nghe lén, giả mạo)"| AUTH["Cổng xác thực\nvà kiểm soát truy cập"]
-    ADM["Quản trị viên\n(Cổng Web)"] -->|"[D][E] Đăng nhập quản trị\n(Nguy cơ thử sai, chiếm quyền)"| AUTH
-    ATK["Kẻ tấn công trên đường truyền (MITM)"] -.->|"[S] Giả mạo máy chủ\nhoặc đánh chặn kết nối"| SV
+      <div class="diagram-box"><pre class="mermaid">%%{init: {"fontFamily": "'Times New Roman', Times, serif", "themeVariables": {"fontFamily": "'Times New Roman', Times, serif"}, "sequence": {"actorFontFamily": "'Times New Roman', Times, serif", "noteFontFamily": "'Times New Roman', Times, serif", "messageFontFamily": "'Times New Roman', Times, serif"}}}%%
+flowchart LR
+    classDef actorNode fill:#f8fafc,stroke:#475569,color:#0f172a
+    classDef threatNode fill:#fef2f2,stroke:#dc2626,color:#7f1d1d
+    classDef procNode fill:#eff6ff,stroke:#0284c7,color:#0c4a6e
+    classDef storeNode fill:#ecfdf5,stroke:#059669,color:#064e3b
 
-    AUTH -->|"[T][R] Yêu cầu nghiệp vụ\n(Nguy cơ sửa dữ liệu, phát lại)"| BIZ["Xử lý nghiệp vụ\n(Điểm danh, Sách, Ví, QR)"]
-    AUTH &lt;--&gt;|"[I][E] Truyền lệnh thẻ\n(Nguy cơ lộ PIN, gửi lệnh đặc quyền)"| CARD["Giao tiếp Chip thẻ"]
+    SV["Sinh viên\n(Ứng dụng Android)"]:::actorNode -->|"[S][I] Gửi PIN, Token\n(Nguy cơ nghe lén, giả mạo)"| AUTH["Cổng xác thực\nvà kiểm soát truy cập"]:::procNode
+    ADM["Quản trị viên\n(Cổng Web)"]:::actorNode -->|"[D][E] Đăng nhập quản trị\n(Nguy cơ thử sai, chiếm quyền)"| AUTH
+    ATK["Kẻ tấn công trên đường truyền (MITM)"]:::threatNode -.->|"[S] Giả mạo máy chủ\nhoặc đánh chặn kết nối"| SV
 
-    BIZ &lt;--&gt;|"[T] Đọc ghi dữ liệu\n(Nguy cơ sai lệch, ghi trùng)"| DB[("CSDL Trường học")]
-    SV &lt;--&gt;|"[I] Lưu phiên và nhập PIN\n(Nguy cơ chụp màn hình, đọc RAM)"| CACHE[("Kho mã hóa trên điện thoại")]
-    CARD &lt;--&gt;|"[T] Ghi bộ nhớ chip\n(Nguy cơ ngắt thẻ giữa chừng)"| CHIP[("Bộ nhớ Chip thẻ")]</pre></div>
+    AUTH -->|"[T][R] Yêu cầu nghiệp vụ\n(Nguy cơ sửa dữ liệu, phát lại)"| BIZ["Xử lý nghiệp vụ\n(Điểm danh, Sách, Ví, QR)"]:::procNode
+    AUTH &lt;--&gt;|"[I][E] Truyền lệnh thẻ\n(Nguy cơ lộ PIN, gửi lệnh đặc quyền)"| CARD["Giao tiếp Chip thẻ"]:::procNode
+
+    BIZ &lt;--&gt;|"[T] Đọc ghi dữ liệu\n(Nguy cơ sai lệch, ghi trùng)"| DB[("CSDL Trường học")]:::storeNode
+    SV &lt;--&gt;|"[I] Lưu phiên và nhập PIN\n(Nguy cơ chụp màn hình, đọc RAM)"| CACHE[("Kho mã hóa trên điện thoại")]:::storeNode
+    CARD &lt;--&gt;|"[T] Ghi bộ nhớ chip\n(Nguy cơ ngắt thẻ giữa chừng)"| CHIP[("Bộ nhớ Chip thẻ")]:::storeNode</pre></div>
       <div class="caption">Hình 2. Sơ đồ luồng dữ liệu cấp 1 gắn nhãn 6 nhóm mối đe dọa STRIDE.</div>
     </section>
 
@@ -277,7 +295,7 @@
       <div class="card-top">
         <div>
           <span class="badge">Hình 3 • Slide 8 • Chương 3 &amp; 4</span>
-          <h2>Sơ đồ Phân cấp khóa và Mã hóa hai lớp</h2>
+          <h2>Phân cấp khóa, Mã hóa hai lớp và Bảo toàn dữ liệu khi đổi PIN</h2>
         </div>
         <div class="actions">
           <button onclick="downloadSvg('fig-3', 'bieu-do-03-phan-cap-khoa.svg')">Tải SVG</button>
@@ -286,171 +304,220 @@
         </div>
       </div>
       <div class="proof-grid">
-        <div class="proof proof-safe"><strong>Chứng minh An toàn</strong>Đổi PIN chỉ bọc lại khóa dữ liệu ngẫu nhiên trong giao dịch nguyên tử, không giải mã hay ghi lại hồ sơ cá nhân.</div>
-        <div class="proof proof-sec"><strong>Chứng minh Bảo mật</strong>Khóa dữ liệu không nằm dạng rõ cạnh bản mã trên chip thật, mỗi thẻ có muối ngẫu nhiên riêng chống trùng khóa.</div>
+        <div class="proof proof-safe"><strong>Chứng minh An toàn</strong>Đổi PIN chỉ bọc lại khóa dữ liệu trong giao dịch nguyên tử, giữ nguyên bản mã hồ sơ và hỗ trợ khôi phục qua PUK riêng.</div>
+        <div class="proof proof-sec"><strong>Chứng minh Bảo mật</strong>Khóa dữ liệu chỉ mở trên RAM và tự xóa khi ngắt thẻ, không nằm dạng rõ trên chip thật; muối riêng chống trùng khóa giữa các thẻ.</div>
       </div>
-      <div class="diagram-box"><pre class="mermaid">flowchart LR
-    subgraph AND ["Trên điện thoại Android"]
-        HW["Chip bảo mật phần cứng máy\n(Lưu khóa chủ)"] -->|"Bảo vệ tệp phiên"| ESP["Kho mã hóa AES-256\n(Lưu hồ sơ phiên và băm PIN)"]
-        UPIN["PIN 6 số sinh viên nhập"] -->|"Băm chậm 10.000 vòng\nkèm muối ngẫu nhiên"| ESP
+      <div class="diagram-box"><pre class="mermaid">%%{init: {"fontFamily": "'Times New Roman', Times, serif", "themeVariables": {"fontFamily": "'Times New Roman', Times, serif"}, "sequence": {"actorFontFamily": "'Times New Roman', Times, serif", "noteFontFamily": "'Times New Roman', Times, serif", "messageFontFamily": "'Times New Roman', Times, serif"}}}%%
+flowchart LR
+    classDef hwNode fill:#eff6ff,stroke:#0284c7,color:#0c4a6e
+    classDef safeNode fill:#ecfdf5,stroke:#059669,color:#064e3b
+    classDef chipNode fill:#f5f3ff,stroke:#7c3aed,color:#4c1d95
+
+    subgraph AND ["Bảo mật trên Điện thoại"]
+        HW["Chip bảo mật phần cứng máy\n(Khóa chủ không xuất khỏi chip)"]:::hwNode --&gt;|"Bọc tệp lưu trữ"| ESP["Kho mã hóa AES-256\n(Dự phòng RAM nếu hỏng khóa)"]:::safeNode
+        UPIN["PIN 6 số sinh viên nhập\n(Xóa sạch sau khi băm)"]:::hwNode --&gt;|"Băm chậm 10.000 vòng\nkèm muối ngẫu nhiên"| ESP
     end
 
-    subgraph CARD ["Trên Phân hệ Thẻ SV (Chip)"]
-        SALT["Muối ngẫu nhiên riêng của thẻ"]
-        PINC["PIN thẻ (tối đa 3 lần sai)"] -->|"Sinh khóa bọc từ PIN"| KEK1["Khóa bọc theo PIN"]
-        PUKC["PUK riêng của thẻ (tối đa 5 lần sai)"] -->|"Sinh khóa bọc từ PUK"| KEK2["Khóa bọc theo PUK"]
-        DEK["Khóa dữ liệu ngẫu nhiên AES-128\n(Chỉ mở trên RAM khi đúng PIN)"]
-        KEK1 -->|"Bọc và mở khóa"| DEK
-        KEK2 -->|"Khôi phục khi quên PIN"| DEK
-        DEK -->|"Mã hóa AES-128 kèm IV ngẫu nhiên mới"| PROF["Hồ sơ cá nhân trên chip"]
-        DEK -->|"Bọc khóa ảnh riêng"| AVK["Ảnh chân dung mã hóa luồng"]
+    subgraph CARD ["Bảo mật và An toàn trên Chip Thẻ SV"]
+        SALT["Muối ngẫu nhiên riêng từng thẻ"]:::chipNode
+        PINC["PIN thẻ (Khóa sau 3 lần sai)"]:::hwNode --&gt;|"Dẫn xuất khóa bọc"| KEK1["Khóa bọc theo PIN"]:::chipNode
+        PUKC["PUK riêng từng thẻ (Khóa sau 5 lần sai)"]:::hwNode --&gt;|"Dẫn xuất khóa bọc"| KEK2["Khóa bọc theo PUK"]:::chipNode
+        DEK["Khóa dữ liệu ngẫu nhiên AES-128\n(Chỉ mở trên RAM, tự xóa khi ngắt thẻ)"]:::safeNode
+        KEK1 --&gt;|"Mở khóa khi dùng và bọc lại khi đổi PIN"| DEK
+        KEK2 --&gt;|"An toàn: Khôi phục khi quên PIN"| DEK
+        DEK --&gt;|"Mã hóa AES-128 + IV ngẫu nhiên mới"| PROF["Hồ sơ cá nhân\n(Giữ nguyên khi đổi PIN)"]:::safeNode
+        DEK --&gt;|"Bọc khóa ảnh + Nonce mới"| AVK["Ảnh chân dung mã hóa luồng"]:::safeNode
     end
 
-    subgraph WALT ["Trên Ví điện tử và Nhà phát hành"]
-        IPK["Khóa ký của Nhà phát hành\n(Lưu trên máy chủ)"] -->|"Duyệt lệnh nạp tiền"| WSIGN["Xác minh trên Chip Ví\nbằng khóa công khai phát hành"]
-        WRSA["Khóa ký riêng của Chip Ví"] -->|"Ký biên lai 13 byte"| WLOG["Kiểm tra trên Máy chủ"]
+    subgraph WALT ["Tách khóa Ví và Nhà phát hành"]
+        IPK["Khóa bí mật Nhà phát hành\n(Chỉ nằm trên máy chủ)"]:::hwNode --&gt;|"Ký duyệt từng lệnh nạp tiền"| WSIGN["Xác minh trên Chip Ví\nbằng khóa công khai phát hành"]:::chipNode
+        WRSA["Khóa bí mật riêng của Chip Ví"]:::chipNode --&gt;|"Ký biên lai 13 byte"| WLOG["Kiểm tra toàn vẹn trên Máy chủ"]:::safeNode
     end</pre></div>
-      <div class="caption">Hình 3. Sơ đồ phân cấp khóa và cơ chế bọc khóa dữ liệu hai lớp trên điện thoại và chip thẻ.</div>
+      <div class="caption">Hình 3. Sơ đồ phân cấp khóa, mã hóa hai lớp và cơ chế bảo toàn dữ liệu khi đổi PIN.</div>
     </section>
 
     <section id="fig-4" class="card">
       <div class="card-top">
         <div>
           <span class="badge">Hình 4 • Slide 10 • Chương 4</span>
-          <h2>Vòng đời phiên đăng nhập và Cơ chế tự bảo vệ</h2>
+          <h2>Máy trạng thái An toàn và Bảo mật của Phiên đăng nhập</h2>
         </div>
         <div class="actions">
-          <button onclick="downloadSvg('fig-4', 'bieu-do-04-vong-doi-phien.svg')">Tải SVG</button>
-          <button class="btn-primary" onclick="downloadPng('fig-4', 'bieu-do-04-vong-doi-phien.png')">Tải PNG (2x)</button>
+          <button onclick="downloadSvg('fig-4', 'bieu-do-04-trang-thai-an-toan.svg')">Tải SVG</button>
+          <button class="btn-primary" onclick="downloadPng('fig-4', 'bieu-do-04-trang-thai-an-toan.png')">Tải PNG (2x)</button>
           <button onclick="copySource('fig-4', this)">Copy Mermaid</button>
         </div>
       </div>
       <div class="proof-grid">
-        <div class="proof proof-safe"><strong>Chứng minh An toàn</strong>Mất kết nối tạm thời giữ nguyên phiên hợp lệ; lỗi kho khóa chuyển sang chạy trên RAM không ghi file thường.</div>
-        <div class="proof proof-sec"><strong>Chứng minh Bảo mật</strong>Ép đổi PIN mặc định trước khi dùng; nhập sai cục bộ 3 lần tự xóa sạch dữ liệu phiên và hủy quyền từ máy chủ.</div>
+        <div class="proof proof-safe"><strong>Chứng minh An toàn</strong>Mất kết nối tạm thời giữ phiên hợp lệ; lỗi kho khóa chuyển sang chạy trên RAM không ghi file thường.</div>
+        <div class="proof proof-sec"><strong>Chứng minh Bảo mật</strong>Chặn khởi chạy trên máy root/gỡ lỗi ở bản phát hành, ép đổi PIN mặc định, tự xóa sạch sau 3 lần sai cục bộ và khóa thẻ sau 3 lần sai trên chip.</div>
       </div>
-      <div class="diagram-box"><pre class="mermaid">stateDiagram-v2
-    [*] --> ChuaDangNhap: Mở ứng dụng lần đầu
-    ChuaDangNhap --> DaXacThucThe: Chạm thẻ và xác thực chữ ký RSA thành công
-    DaXacThucThe --> ChuaDangNhap: Sai PIN trên chip 3 lần (Khóa thẻ)
-    DaXacThucThe --> BatBuocDoiPinMacDinh: Đúng PIN nhưng đang dùng PIN mặc định
-    DaXacThucThe --> DangHoatDong: Đúng PIN và đã đổi PIN riêng
-    BatBuocDoiPinMacDinh --> DangHoatDong: Đổi PIN trên chip và báo máy chủ thành công
+      <div class="diagram-box"><pre class="mermaid">%%{init: {"fontFamily": "'Times New Roman', Times, serif", "themeVariables": {"fontFamily": "'Times New Roman', Times, serif"}, "sequence": {"actorFontFamily": "'Times New Roman', Times, serif", "noteFontFamily": "'Times New Roman', Times, serif", "messageFontFamily": "'Times New Roman', Times, serif"}}}%%
+stateDiagram-v2
+    state "Kiểm tra môi trường" as S_ENV
+    state "Chặn khởi chạy" as S_BLOCK
+    state "Chưa đăng nhập" as S_IDLE
+    state "Đã xác thực thẻ" as S_CARD
+    state "Bắt buộc đổi PIN mặc định" as S_FORCE
+    state "Đang hoạt động" as S_ACTIVE
+    state "Mở khóa cục bộ" as S_LOCK
+    state "Tự động xóa phiên" as S_WIPE
 
-    DangHoatDong --> MoKhoaCucBo: Mở lại ứng dụng ở lần sau
-    MoKhoaCucBo --> DangHoatDong: Đúng PIN cục bộ và thẻ vẫn hợp lệ
-    MoKhoaCucBo --> TuDongXoaPhien: Sai PIN cục bộ 3 lần liên tiếp
-    MoKhoaCucBo --> TuDongXoaPhien: Thẻ bị khóa hoặc thu hồi trên máy chủ
-    DangHoatDong --> TuDongXoaPhien: Sinh viên đăng xuất hoặc chạm thẻ khác
-    TuDongXoaPhien --> ChuaDangNhap: Xóa bộ nhớ PIN, xóa kho đệm và hủy Token phiên
+    state C_ENV &lt;&lt;choice&gt;&gt;
+    state C_PIN &lt;&lt;choice&gt;&gt;
+    state C_LOCK &lt;&lt;choice&gt;&gt;
 
-    state DuPhongKhoKhoa {
-        [*] --> MoKhoMaHoa
-        MoKhoMaHoa --> ThuMoLai: Lỗi khóa phần cứng lần 1
-        ThuMoLai --> ChayTrenRAM: Lỗi lần 2 (Không lưu file thường)
+    [*] --> S_ENV: Khởi chạy ứng dụng
+    S_ENV --> C_ENV: Đánh giá môi trường
+    C_ENV --> S_BLOCK: Phát hiện root hoặc gỡ lỗi ở bản phát hành
+    C_ENV --> S_IDLE: Môi trường an toàn (hoặc cảnh báo ở bản thử nghiệm)
+
+    S_IDLE --> S_CARD: Chạm thẻ và xác thực chữ ký RSA thành công
+    S_CARD --> C_PIN: Nhập PIN xác thực trên chip
+    C_PIN --> S_IDLE: Sai PIN trên chip 3 lần (Khóa thẻ)
+    C_PIN --> S_FORCE: Đúng PIN nhưng đang dùng PIN mặc định
+    C_PIN --> S_ACTIVE: Đúng PIN và đã có PIN riêng
+    S_FORCE --> S_ACTIVE: Đổi PIN đồng bộ trên chip và máy chủ
+
+    S_ACTIVE --> S_LOCK: Mở lại ứng dụng ở lần sau
+    S_LOCK --> C_LOCK: Nhập PIN cục bộ và kiểm tra trạng thái thẻ
+    C_LOCK --> S_ACTIVE: Đúng PIN cục bộ và thẻ vẫn hợp lệ
+    C_LOCK --> S_ACTIVE: Mất kết nối tạm thời (An toàn: giữ phiên hợp lệ)
+    C_LOCK --> S_WIPE: Sai PIN cục bộ 3 lần liên tiếp
+    C_LOCK --> S_WIPE: Thẻ bị khóa hoặc thu hồi trên máy chủ
+    S_ACTIVE --> S_WIPE: Đăng xuất hoặc chạm thẻ sinh viên khác
+    S_WIPE --> S_IDLE: Ghi đè 0 mảng PIN, xóa kho đệm và hủy Token phiên
+
+    state "Dự phòng khi lỗi kho khóa" as S_FALLBACK {
+        state "Mở kho mã hóa" as F_OPEN
+        state "Xóa tệp hỏng và thử lại" as F_RETRY
+        state "Chạy tạm trên RAM (Không ghi file thường)" as F_RAM
+        [*] --> F_OPEN
+        F_OPEN --> F_RETRY: Lỗi kho khóa phần cứng lần 1
+        F_RETRY --> F_RAM: Lỗi lần 2 (An toàn: không hạ cấp ra file thường)
     }</pre></div>
-      <div class="caption">Hình 4. Biểu đồ trạng thái vòng đời phiên đăng nhập, ép đổi PIN mặc định và tự xóa phiên an toàn.</div>
+      <div class="caption">Hình 4. Máy trạng thái kiểm soát an toàn và bảo mật của vòng đời phiên đăng nhập.</div>
     </section>
 
     <section id="fig-5" class="card">
       <div class="card-top">
         <div>
           <span class="badge">Hình 5 • Slide 9 • Chương 4</span>
-          <h2>Luồng Đăng nhập 2 yếu tố, Đổi PIN mặc định và Đăng xuất</h2>
+          <h2>Luồng Bảo mật Đăng nhập 2 yếu tố, Chặn thẻ giả và Xóa phiên an toàn</h2>
         </div>
         <div class="actions">
-          <button onclick="downloadSvg('fig-5', 'bieu-do-05-dang-nhap-2-yeu-to.svg')">Tải SVG</button>
-          <button class="btn-primary" onclick="downloadPng('fig-5', 'bieu-do-05-dang-nhap-2-yeu-to.png')">Tải PNG (2x)</button>
+          <button onclick="downloadSvg('fig-5', 'bieu-do-05-dang-nhap-bao-mat.svg')">Tải SVG</button>
+          <button class="btn-primary" onclick="downloadPng('fig-5', 'bieu-do-05-dang-nhap-bao-mat.png')">Tải PNG (2x)</button>
           <button onclick="copySource('fig-5', this)">Copy Mermaid</button>
         </div>
       </div>
       <div class="proof-grid">
-        <div class="proof proof-safe"><strong>Chứng minh An toàn</strong>Chỉ cho vào màn hình chính sau khi cả chip thẻ lẫn máy chủ cùng xác nhận hoàn tất đổi PIN mặc định.</div>
-        <div class="proof proof-sec"><strong>Chứng minh Bảo mật</strong>Kiểm tra chữ ký bằng khóa công khai trong CSDL, xóa PIN tạm khỏi bộ nhớ sau khi gửi và hủy ngay Token khi đăng xuất.</div>
+        <div class="proof proof-safe"><strong>Chứng minh An toàn</strong>Đổi PIN mặc định chỉ cho phép vào ứng dụng khi cả chip và máy chủ cùng xác nhận thành công.</div>
+        <div class="proof proof-sec"><strong>Chứng minh Bảo mật</strong>Thử thách 16B đối chiếu khóa công khai trong CSDL, che PIN trên log, chặn thẻ sai 3 lần, bảo vệ chống chụp màn hình và hủy Token ngay khi thoát.</div>
       </div>
-      <div class="diagram-box"><pre class="mermaid">sequenceDiagram
+      <div class="diagram-box"><pre class="mermaid">%%{init: {"fontFamily": "'Times New Roman', Times, serif", "themeVariables": {"fontFamily": "'Times New Roman', Times, serif"}, "sequence": {"actorFontFamily": "'Times New Roman', Times, serif", "noteFontFamily": "'Times New Roman', Times, serif", "messageFontFamily": "'Times New Roman', Times, serif"}}}%%
+sequenceDiagram
     autonumber
     actor SV as Sinh viên
-    participant APP as Ứng dụng Android
+    participant APP as Ứng dụng Android (Chống chụp màn hình)
     participant SRV as Máy chủ Cầu nối &amp; CSDL
     participant CHIP as Phân hệ Thẻ SV (Chip)
 
-    SV-&gt;&gt;APP: Chạm thẻ và nhập 6 số PIN (Hộp thoại chống chụp)
-    APP-&gt;&gt;SRV: Xin chuỗi thử thách ngẫu nhiên (1 lần)
-    SRV--&gt;&gt;APP: Trả thử thách 16 byte (hiệu lực 60 giây)
-    APP-&gt;&gt;CHIP: Gửi thử thách xuống thẻ yêu cầu ký số
-    CHIP--&gt;&gt;APP: Trả chữ ký số RSA (Từ chối nếu thẻ đang khóa)
-    APP-&gt;&gt;SRV: Gửi chữ ký đối chiếu khóa công khai trong CSDL
-    SRV--&gt;&gt;APP: Xác nhận thẻ thật và cấp Token phiên (2 giờ)
-
-    APP-&gt;&gt;CHIP: Gửi mã PIN xác thực (Che giá trị trên log cầu nối)
-    CHIP--&gt;&gt;APP: Mở khóa dữ liệu trên RAM và trả kết quả
-    APP-&gt;&gt;SRV: Kiểm tra trạng thái PIN mặc định của thẻ
-    alt Đang dùng PIN mặc định
-        SRV--&gt;&gt;APP: Yêu cầu bắt buộc đổi PIN mới
-        APP-&gt;&gt;SV: Hiện hộp thoại ép đổi PIN (Chặn 123456)
-        SV-&gt;&gt;APP: Nhập PIN mới
-        APP-&gt;&gt;CHIP: Cập nhật PIN mới và ký bằng chứng đổi PIN
-        APP-&gt;&gt;SRV: Gửi bằng chứng xác nhận hoàn tất đổi PIN
+    Note over SV,CHIP: Giai đoạn 1: Xác thực sở hữu thẻ thật (Chống làm giả thẻ)
+    SV-&gt;&gt;APP: Chạm thẻ và nhập 6 số PIN vào mảng ký tự tạm
+    APP-&gt;&gt;SRV: Xin chuỗi thử thách ngẫu nhiên (1 lần, hạn 60 giây)
+    SRV--&gt;&gt;APP: Trả thử thách 16 byte
+    APP-&gt;&gt;CHIP: Yêu cầu ký số RSA lên thử thách
+    CHIP--&gt;&gt;APP: Trả chữ ký số (Từ chối ngay nếu thẻ bị khóa)
+    APP-&gt;&gt;SRV: Gửi chữ ký đối chiếu khóa công khai lưu sẵn trong CSDL
+    alt Chữ ký sai hoặc thẻ bị khóa/thu hồi
+        SRV--&gt;&gt;APP: Từ chối đăng nhập, không cấp Token phiên
+    else Thẻ hợp lệ
+        SRV--&gt;&gt;APP: Cấp Token phiên (hiệu lực 2 giờ)
     end
-    APP-&gt;&gt;APP: Lưu hồ sơ vào kho mã hóa và xóa mảng PIN tạm
+
+    Note over SV,CHIP: Giai đoạn 2: Xác thực PIN và chống dò mã
+    APP-&gt;&gt;CHIP: Gửi mã PIN (Che giá trị PIN trên toàn bộ log cầu nối)
+    alt Sai PIN đủ 3 lần
+        CHIP--&gt;&gt;APP: Khóa thẻ vĩnh viễn cho tới khi mở bằng PUK
+    else Đúng PIN
+        CHIP--&gt;&gt;APP: Giải bọc khóa dữ liệu vào RAM tạm
+        APP-&gt;&gt;SRV: Kiểm tra trạng thái PIN mặc định
+        alt Vẫn dùng PIN mặc định
+            SRV--&gt;&gt;APP: Yêu cầu bắt buộc đổi PIN mới
+            APP-&gt;&gt;SV: Hộp thoại chống chụp ép đổi PIN (Chặn 123456)
+            SV-&gt;&gt;APP: Nhập PIN mới
+            APP-&gt;&gt;CHIP: Đổi PIN nguyên tử và ký bằng chứng đổi PIN
+            APP-&gt;&gt;SRV: Gửi bằng chứng xác nhận hoàn tất cả hai phía
+        end
+        APP-&gt;&gt;APP: Lưu phiên mã hóa AES-256 và xóa sạch mảng PIN tạm
+    end
+
+    Note over SV,CHIP: Giai đoạn 3: Đăng xuất và tự hủy an toàn
     SV-&gt;&gt;APP: Bấm Đăng xuất
-    APP-&gt;&gt;APP: Xóa kho đệm trên điện thoại
-    APP-&gt;&gt;SRV: Gửi yêu cầu hủy Token phiên ngay lập tức</pre></div>
-      <div class="caption">Hình 5. Tuần tự xác thực hai yếu tố giữa thẻ và PIN, ép đổi PIN mặc định và hủy phiên khi đăng xuất.</div>
+    APP-&gt;&gt;APP: Ghi đè 0 mảng PIN, xóa sạch kho đệm trên điện thoại
+    APP-&gt;&gt;SRV: Yêu cầu hủy ngay Token phiên hiện tại</pre></div>
+      <div class="caption">Hình 5. Luồng xác thực hai yếu tố, chặn thẻ giả, ép đổi PIN mặc định và xóa sạch phiên khi đăng xuất.</div>
     </section>
 
     <section id="fig-6" class="card">
       <div class="card-top">
         <div>
           <span class="badge">Hình 6 • Phụ lục • Chương 4</span>
-          <h2>Luồng Lưu hồ sơ bảo mật, Tải ảnh và Đổi PIN an toàn</h2>
+          <h2>Luồng An toàn và Bảo mật Lưu dữ liệu, Tải ảnh và Đổi PIN trên Chip</h2>
         </div>
         <div class="actions">
-          <button onclick="downloadSvg('fig-6', 'bieu-do-06-ho-so-anh-doi-pin.svg')">Tải SVG</button>
-          <button class="btn-primary" onclick="downloadPng('fig-6', 'bieu-do-06-ho-so-anh-doi-pin.png')">Tải PNG (2x)</button>
+          <button onclick="downloadSvg('fig-6', 'bieu-do-06-luu-du-lieu-an-toan.svg')">Tải SVG</button>
+          <button class="btn-primary" onclick="downloadPng('fig-6', 'bieu-do-06-luu-du-lieu-an-toan.png')">Tải PNG (2x)</button>
           <button onclick="copySource('fig-6', this)">Copy Mermaid</button>
         </div>
       </div>
       <div class="proof-grid">
-        <div class="proof proof-safe"><strong>Chứng minh An toàn</strong>Ghi hồ sơ, ảnh và bọc lại khóa dữ liệu đều dùng giao dịch nguyên tử, tự hoàn tác nếu rút thẻ giữa chừng.</div>
-        <div class="proof proof-sec"><strong>Chứng minh Bảo mật</strong>Chặn quyền ghi hồ sơ và ảnh từ điện thoại; sinh vector ngẫu nhiên mới ở mỗi lần ghi và xóa sạch RAM tạm sau khi xong.</div>
+        <div class="proof proof-safe"><strong>Chứng minh An toàn</strong>Ghi hồ sơ, ảnh kèm nonce và bọc lại khóa dữ liệu đều dùng giao dịch nguyên tử, tự hoàn tác khi mất nguồn giữa chừng.</div>
+        <div class="proof proof-sec"><strong>Chứng minh Bảo mật</strong>Chặn lệnh ghi hồ sơ và ảnh từ điện thoại, tạo vector/nonce ngẫu nhiên mới ở mỗi lần ghi và xóa sạch RAM tạm sau khi xử lý.</div>
       </div>
-      <div class="diagram-box"><pre class="mermaid">sequenceDiagram
+      <div class="diagram-box"><pre class="mermaid">%%{init: {"fontFamily": "'Times New Roman', Times, serif", "themeVariables": {"fontFamily": "'Times New Roman', Times, serif"}, "sequence": {"actorFontFamily": "'Times New Roman', Times, serif", "noteFontFamily": "'Times New Roman', Times, serif", "messageFontFamily": "'Times New Roman', Times, serif"}}}%%
+sequenceDiagram
     autonumber
-    actor USER as Quản trị viên / Sinh viên
-    participant SRV as Máy chủ Cầu nối
+    actor USER as Người gửi yêu cầu (Điện thoại / Quản trị)
+    participant SRV as Cổng kiểm soát trên Máy chủ
     participant CHIP as Phân hệ Thẻ SV (Chip)
 
-    Note over USER,CHIP: Nhánh 1: Quản trị viên ghi hồ sơ (Bị chặn nếu gọi từ điện thoại)
-    USER-&gt;&gt;SRV: Gửi hồ sơ sinh viên (Phiên Quản trị)
-    SRV-&gt;&gt;CHIP: Truyền chuỗi hồ sơ xuống chip thẻ
-    CHIP-&gt;&gt;CHIP: Sinh vector ngẫu nhiên 16 byte mới và mã hóa AES-128
-    CHIP-&gt;&gt;CHIP: Ghi nguyên tử vào bộ nhớ chip và xóa vùng đệm RAM
-    CHIP--&gt;&gt;USER: Hoàn tất ghi hồ sơ
-
-    Note over USER,CHIP: Nhánh 2: Quản trị viên nạp ảnh chân dung nén WebP theo từng mảnh
-    loop Từng mảnh 240 byte cho đến hết ảnh
-        USER-&gt;&gt;SRV: Gửi mảnh ảnh kế tiếp
-        SRV-&gt;&gt;CHIP: Truyền mảnh ảnh theo vị trí byte
-        CHIP-&gt;&gt;CHIP: Sinh khóa luồng ngẫu nhiên mới (ở mảnh đầu) và mã hóa
-        CHIP-&gt;&gt;CHIP: Ghi nguyên tử và xóa vùng đệm tạm
+    Note over USER,CHIP: Kiểm soát quyền ghi hồ sơ và ảnh chân dung
+    USER-&gt;&gt;SRV: Gửi yêu cầu ghi hồ sơ hoặc tải ảnh lên thẻ
+    alt Yêu cầu đến từ phiên Sinh viên trên điện thoại
+        SRV--&gt;&gt;USER: Chặn ngay (Chỉ Quản trị viên mới được ghi hồ sơ và ảnh)
+    else Yêu cầu đến từ phiên Quản trị viên hợp lệ
+        SRV-&gt;&gt;CHIP: Truyền dữ liệu xuống chip thẻ
+        CHIP-&gt;&gt;CHIP: Sinh vector hoặc nonce ngẫu nhiên mới và mã hóa AES-128
+        CHIP-&gt;&gt;CHIP: Mở giao dịch nguyên tử ghi vào bộ nhớ chip
+        alt Thẻ bị rút hoặc mất nguồn giữa chừng
+            CHIP--&gt;&gt;SRV: Tự động hoàn tác, giữ nguyên dữ liệu hợp lệ trước đó
+        else Ghi hoàn tất
+            CHIP-&gt;&gt;CHIP: Xóa sạch khóa tạm và vùng đệm RAM
+            CHIP--&gt;&gt;USER: Xác nhận ghi thành công
+        end
     end
 
-    Note over USER,CHIP: Nhánh 3: Sinh viên đổi mã PIN trên ứng dụng Android
-    USER-&gt;&gt;SRV: Gửi yêu cầu đổi PIN kèm Token phiên sinh viên
-    SRV-&gt;&gt;CHIP: Kiểm tra PIN cũ và dẫn xuất khóa bọc từ PIN mới
-    CHIP-&gt;&gt;CHIP: Bọc lại khóa dữ liệu ngẫu nhiên trong giao dịch nguyên tử
-    Note right of CHIP: Toàn bộ bản mã hồ sơ và ảnh cũ giữ nguyên
-    CHIP--&gt;&gt;USER: Đổi PIN thành công</pre></div>
-      <div class="caption">Hình 6. Quy trình ghi hồ sơ bằng vector khởi tạo ngẫu nhiên, tải ảnh phân mảnh mã hóa và đổi PIN bọc lại khóa dữ liệu.</div>
+    Note over USER,CHIP: Đổi PIN an toàn và bảo toàn hồ sơ cũ
+    USER-&gt;&gt;SRV: Yêu cầu đổi PIN (Phiên Sinh viên hợp lệ)
+    SRV-&gt;&gt;CHIP: Kiểm tra PIN cũ trên chip
+    alt Sai PIN cũ
+        CHIP--&gt;&gt;USER: Trừ lượt thử và khóa khóa tạm trên RAM
+    else Đúng PIN cũ
+        CHIP-&gt;&gt;CHIP: Bọc lại duy nhất khóa dữ liệu theo PIN mới trong giao dịch nguyên tử
+        Note right of CHIP: Bản mã hồ sơ và ảnh cũ giữ nguyên, không có nguy cơ hỏng dữ liệu
+        CHIP-&gt;&gt;CHIP: Xóa khóa tạm và vùng đệm APDU
+        CHIP--&gt;&gt;USER: Đổi PIN an toàn thành công
+    end</pre></div>
+      <div class="caption">Hình 6. Cơ chế chặn ghi trái phép, mã hóa ngẫu nhiên mới và giao dịch nguyên tử bảo vệ bộ nhớ chip.</div>
     </section>
 
     <section id="fig-7" class="card">
       <div class="card-top">
         <div>
           <span class="badge">Hình 7 • Slide 11 • Chương 4</span>
-          <h2>Luồng Điểm danh lớp học 5 lớp kiểm tra</h2>
+          <h2>Luồng Bảo mật Điểm danh 5 lớp (Chống điểm danh hộ và Chống ghi trùng)</h2>
         </div>
         <div class="actions">
           <button onclick="downloadSvg('fig-7', 'bieu-do-07-diem-danh-5-lop.svg')">Tải SVG</button>
@@ -459,139 +526,228 @@
         </div>
       </div>
       <div class="proof-grid">
-        <div class="proof proof-safe"><strong>Chứng minh An toàn</strong>Kiểm tra trước điều kiện ca mở và học phần, kết hợp khóa duy nhất trên CSDL để không ghi trùng hai lần.</div>
-        <div class="proof proof-sec"><strong>Chứng minh Bảo mật</strong>Bắt buộc Token phiên ở mọi bước, chỉ cho phép QR động hoặc OTP 6 số trên điện thoại, giới hạn lệch giờ và xác minh chữ ký RSA.</div>
+        <div class="proof proof-safe"><strong>Chứng minh An toàn</strong>Kiểm tra ca mở và đăng ký học phần trước khi ghi thẻ, kết hợp khóa duy nhất trên CSDL chống ghi trùng.</div>
+        <div class="proof proof-sec"><strong>Chứng minh Bảo mật</strong>Kiểm tra Token phiên ở cả 2 bước, từ chối chế độ đầu đọc từ điện thoại, kiểm tra QR động/OTP, giới hạn 5 phút và xác minh chữ ký gắn loại.</div>
       </div>
-      <div class="diagram-box"><pre class="mermaid">sequenceDiagram
+      <div class="diagram-box"><pre class="mermaid">%%{init: {"fontFamily": "'Times New Roman', Times, serif", "themeVariables": {"fontFamily": "'Times New Roman', Times, serif"}, "sequence": {"actorFontFamily": "'Times New Roman', Times, serif", "noteFontFamily": "'Times New Roman', Times, serif", "messageFontFamily": "'Times New Roman', Times, serif"}}}%%
+sequenceDiagram
     autonumber
-    actor GV as Giảng viên (Web Console)
     actor SV as Ứng dụng Sinh viên
     participant SRV as Máy chủ Cầu nối &amp; CSDL
     participant CHIP as Phân hệ Thẻ SV (Chip)
 
-    GV-&gt;&gt;SRV: Mở ca và hiển thị QR động (hoặc OTP 6 số) trên máy chiếu
-    SV-&gt;&gt;SRV: Lấy danh sách buổi học đang mở (Kèm Token phiên)
-    SRV--&gt;&gt;SV: Trả các ca đã đăng ký (Chỉ mở Quét QR và Nhập OTP)
-    SV-&gt;&gt;SV: Quét QR động qua Camera hoặc nhập mã 6 số
-    SV-&gt;&gt;SRV: Gửi yêu cầu kiểm tra điều kiện điểm danh (Kèm Token)
-    SRV-&gt;&gt;SRV: Kiểm tra ca mở, đăng ký môn, trạng thái thẻ và mã QR/OTP
-    Note right of SRV: Từ chối nếu điện thoại gửi chế độ đầu đọc thẻ
-    SRV--&gt;&gt;SV: Xác nhận đủ điều kiện và trả mốc thời gian máy chủ
+    Note over SV,CHIP: Lớp 1 và 2: Kiểm tra quyền phiên và bằng chứng có mặt tại lớp
+    SV-&gt;&gt;SV: Quét QR động xoay vòng hoặc nhập OTP 6 số (Chặn chụp màn hình)
+    SV-&gt;&gt;SRV: Gửi yêu cầu kiểm tra điều kiện điểm danh (Kèm Token phiên)
+    SRV-&gt;&gt;SRV: Kiểm tra Token, ca đang mở, đúng lớp học phần, trạng thái thẻ
+    alt Dùng chế độ đầu đọc từ điện thoại hoặc QR/OTP sai, quá hạn
+        SRV--&gt;&gt;SV: Từ chối ngay, không cho phép ký biên lai điểm danh
+    else Hợp lệ
+        SRV--&gt;&gt;SV: Trả mốc thời gian chuẩn và khung giờ xác nhận
+    end
 
-    SV-&gt;&gt;CHIP: Gửi mã ca học và thời gian để thẻ ký số xác nhận
-    CHIP--&gt;&gt;SV: Trả chữ ký số RSA gắn loại nghiệp vụ điểm danh
-    SV-&gt;&gt;SRV: Nộp biên lai đã ký số (Kèm Token phiên)
-    SRV-&gt;&gt;SRV: Kiểm tra hạn thời gian, xác minh chữ ký và ghi chống trùng
-    SRV--&gt;&gt;SV: Xác nhận điểm danh thành công</pre></div>
-      <div class="caption">Hình 7. Luồng điểm danh 5 lớp kiểm tra chống điểm danh hộ.</div>
+    Note over SV,CHIP: Lớp 3: Ký số gắn loại nghiệp vụ trên chip thẻ
+    SV-&gt;&gt;CHIP: Gửi mã ca học, mốc thời gian và khung giờ để ký
+    CHIP-&gt;&gt;CHIP: Cập nhật bộ đếm nguyên tử và ký RSA gắn mã loại "Điểm danh"
+    CHIP--&gt;&gt;SV: Trả chữ ký số chống dùng chéo sang nghiệp vụ khác
+
+    Note over SV,CHIP: Lớp 4 và 5: Xác minh chữ ký, hạn thời gian và chống ghi trùng
+    SV-&gt;&gt;SRV: Nộp biên lai điểm danh (Kèm Token phiên chính chủ)
+    SRV-&gt;&gt;SRV: Kiểm tra Token, độ lệch giờ (tối đa 5 phút) và xác minh chữ ký RSA theo CSDL
+    alt Chữ ký không khớp hoặc sinh viên đã điểm danh buổi này
+        SRV--&gt;&gt;SV: Từ chối ghi nhận, giữ nguyên trạng thái CSDL
+    else Đạt đủ 5 lớp bảo vệ
+        SRV-&gt;&gt;SRV: Ghi nhận điểm danh với khóa duy nhất chống trùng
+        SRV--&gt;&gt;SV: Xác nhận điểm danh thành công
+    end</pre></div>
+      <div class="caption">Hình 7. Quy trình kiểm soát điểm danh 5 lớp ngăn điểm danh hộ, dùng chéo biên lai và ghi trùng dữ liệu.</div>
     </section>
 
     <section id="fig-8" class="card">
       <div class="card-top">
         <div>
           <span class="badge">Hình 8 • Slide 13 • Chương 4</span>
-          <h2>Luồng Ví điện tử cô lập</h2>
+          <h2>Luồng An toàn Tài chính và Cô lập Ví điện tử trên Chip</h2>
         </div>
         <div class="actions">
-          <button onclick="downloadSvg('fig-8', 'bieu-do-08-vi-dien-tu-co-lap.svg')">Tải SVG</button>
-          <button class="btn-primary" onclick="downloadPng('fig-8', 'bieu-do-08-vi-dien-tu-co-lap.png')">Tải PNG (2x)</button>
+          <button onclick="downloadSvg('fig-8', 'bieu-do-08-vi-an-toan-co-lap.svg')">Tải SVG</button>
+          <button class="btn-primary" onclick="downloadPng('fig-8', 'bieu-do-08-vi-an-toan-co-lap.png')">Tải PNG (2x)</button>
           <button onclick="copySource('fig-8', this)">Copy Mermaid</button>
         </div>
       </div>
       <div class="proof-grid">
-        <div class="proof proof-safe"><strong>Chứng minh An toàn</strong>Chặn số âm, chống tràn số học, trần 50 triệu đồng, cập nhật nguyên tử và báo trạng thái chưa đồng bộ khi mất mạng.</div>
-        <div class="proof proof-sec"><strong>Chứng minh Bảo mật</strong>Tách biệt bằng tường lửa trên chip, nhập lại PIN ví cho từng giao dịch, khóa nạp tiền trên Android và đòi chữ ký nhà phát hành.</div>
+        <div class="proof proof-safe"><strong>Chứng minh An toàn</strong>Chặn số tiền âm/0, chống tràn số, trần 50 triệu, cập nhật nguyên tử và gắn nhãn "Chưa đồng bộ máy chủ" khi mất mạng.</div>
+        <div class="proof proof-sec"><strong>Chứng minh Bảo mật</strong>Tường lửa tách ví khỏi thẻ SV, PIN ví dùng riêng cho từng lệnh, chặn lệnh nạp gửi thẳng từ điện thoại, nạp online chỉ ghi chip sau thông báo thanh toán ký HMAC (đúng 1 lần, đúng thẻ chủ lệnh) và đòi chữ ký nhà phát hành phủ thử thách 1 lần.</div>
       </div>
-      <div class="diagram-box"><pre class="mermaid">sequenceDiagram
+      <div class="diagram-box"><pre class="mermaid">%%{init: {"fontFamily": "'Times New Roman', Times, serif", "themeVariables": {"fontFamily": "'Times New Roman', Times, serif"}, "sequence": {"actorFontFamily": "'Times New Roman', Times, serif", "noteFontFamily": "'Times New Roman', Times, serif", "messageFontFamily": "'Times New Roman', Times, serif"}}}%%
+sequenceDiagram
     autonumber
     actor SV as Sinh viên (Android)
     actor ADM as Quản trị (Quầy nạp)
+    participant GW as Cổng thanh toán (thử nghiệm)
     participant SRV as Máy chủ &amp; CSDL
     participant WAL as Phân hệ Ví điện tử (Chip)
 
-    Note over SV,WAL: Nhánh 1: Thanh toán trên ứng dụng Android
-    SV-&gt;&gt;WAL: Xác thực PIN ví riêng (Cho phép duy nhất 1 giao dịch)
-    WAL--&gt;&gt;SV: Cho phép thực hiện thanh toán
-    SV-&gt;&gt;WAL: Gửi số tiền cần thanh toán và thời gian
-    WAL-&gt;&gt;WAL: Kiểm tra đủ số dư, trừ tiền nguyên tử và ký biên lai 13 byte
-    WAL--&gt;&gt;SV: Trả biên lai đã ký số
-    SV-&gt;&gt;SRV: Gửi biên lai thanh toán để cập nhật sao kê CSDL
+    Note over SV,WAL: Luồng 1: Thanh toán an toàn và bảo mật trên điện thoại
+    SV-&gt;&gt;WAL: Xác thực PIN ví riêng (Cờ cho phép dùng đúng 1 giao dịch)
+    alt Sai PIN đủ 3 lần
+        WAL--&gt;&gt;SV: Khóa ví, không thực hiện trừ tiền
+    else Đúng PIN ví
+        SV-&gt;&gt;WAL: Gửi số tiền thanh toán và thời gian
+        WAL-&gt;&gt;WAL: Xóa cờ cho phép ngay, kiểm tra số dương và đủ số dư
+        alt Số dư không đủ hoặc số tiền không hợp lệ
+            WAL--&gt;&gt;SV: Từ chối, số dư giữ nguyên hoàn toàn
+        else Hợp lệ
+            WAL-&gt;&gt;WAL: Trừ tiền nguyên tử và ký biên lai chuẩn 13 byte
+            WAL--&gt;&gt;SV: Trả biên lai đã ký số
+            SV-&gt;&gt;SRV: Gửi biên lai lưu sao kê CSDL
+            alt Điện thoại mất kết nối máy chủ
+                SV-&gt;&gt;SV: Báo nhãn "Chưa đồng bộ máy chủ", không trừ tiền lần hai
+            end
+        end
+    end
 
-    Note over ADM,WAL: Nhánh 2: Nạp tiền tại quầy Quản trị trên thẻ vật lý
-    ADM-&gt;&gt;WAL: Xác thực PIN ví và xin thử thách ngẫu nhiên một lần
-    WAL--&gt;&gt;ADM: Trả thử thách 8 byte dùng một lần
-    ADM-&gt;&gt;SRV: Dùng khóa bí mật nhà phát hành ký duyệt thử thách và số tiền
-    SRV--&gt;&gt;ADM: Trả chữ ký duyệt của nhà phát hành
-    ADM-&gt;&gt;WAL: Gửi số tiền kèm chữ ký duyệt xuống chip ví
-    WAL-&gt;&gt;WAL: Xác minh chữ ký nhà phát hành, kiểm tra trần 50 triệu và cộng tiền
-    WAL--&gt;&gt;ADM: Trả biên lai nạp tiền đã ký số để ghi CSDL</pre></div>
-      <div class="caption">Hình 8. Giao dịch thanh toán trên Android và nạp tiền có chữ ký nhà phát hành trên Phân hệ Ví điện tử.</div>
+    Note over ADM,WAL: Luồng 2: Chặn lệnh nạp từ điện thoại và Nạp tại quầy có chữ ký Nhà phát hành
+    alt Điện thoại gửi thẳng lệnh nạp xuống chip
+        SRV--&gt;&gt;SV: Chặn tại cổng kiểm soát máy chủ (chỉ nhà phát hành được ghi tiền)
+    else Nạp tiền tại quầy Quản trị trên thẻ vật lý
+        ADM-&gt;&gt;WAL: Xác thực PIN ví và xin thử thách ngẫu nhiên một lần
+        WAL--&gt;&gt;ADM: Trả thử thách 8 byte (Tự xóa sau 1 lần kiểm tra)
+        ADM-&gt;&gt;SRV: Ký duyệt bằng khóa bí mật nhà phát hành trên thử thách và số tiền
+        SRV--&gt;&gt;ADM: Trả chữ ký duyệt phát hành
+        ADM-&gt;&gt;WAL: Nạp tiền kèm chữ ký duyệt xuống chip ví
+        alt Chữ ký duyệt giả hoặc vượt trần 50 triệu
+            WAL--&gt;&gt;ADM: Từ chối và hủy thử thách một lần
+        else Hợp lệ
+            WAL-&gt;&gt;WAL: Cộng tiền nguyên tử và ký biên lai nạp tiền lưu CSDL
+        end
+    end
+
+    Note over SV,WAL: Luồng 3: Nạp online qua cổng thanh toán thử nghiệm
+    SV-&gt;&gt;SRV: Tạo lệnh nạp bằng phiên sinh viên (số tiền hợp lệ, tối đa 3 lệnh chờ)
+    SRV--&gt;&gt;SV: Mã lệnh ngẫu nhiên 12 ký tự, hạn 15 phút
+    SV-&gt;&gt;GW: Thanh toán trên trang cổng thử nghiệm
+    GW-&gt;&gt;SRV: Thông báo đã thanh toán kèm chữ ký HMAC và thời điểm
+    alt Chữ ký sai, quá hạn, sai số tiền hoặc trùng mã giao dịch
+        SRV--&gt;&gt;GW: Từ chối, lệnh giữ nguyên trạng thái
+    else Hợp lệ
+        SRV-&gt;&gt;SRV: Ghi lệnh Đã thanh toán và nhật ký kiểm toán
+    end
+    SV-&gt;&gt;SRV: Đặt đúng thẻ của mình lên đầu đọc, nhập PIN ví, bấm Nạp vào thẻ
+    SRV-&gt;&gt;WAL: PIN ví, thử thách một lần và lệnh nạp kèm chữ ký nhà phát hành
+    alt Mất phản hồi giữa chừng
+        SRV-&gt;&gt;WAL: Lần sau đọc nhật ký chip để đối soát, không nạp đôi
+    else Biên lai hợp lệ
+        WAL--&gt;&gt;SRV: Biên lai 13 byte đã ký số
+        SRV-&gt;&gt;SRV: Đánh dấu Đã nạp và ghi sao kê
+    end</pre></div>
+      <div class="caption">Hình 8. Kiểm soát an toàn số dư, cô lập tường lửa và xác thực chữ ký hai chiều trên Phân hệ Ví điện tử.</div>
     </section>
 
     <section id="fig-9" class="card">
       <div class="card-top">
         <div>
           <span class="badge">Hình 9 • Slide 12 • Chương 4</span>
-          <h2>Luồng QR Định danh động 30 giây và Chống dùng lại ảnh chụp</h2>
+          <h2>Luồng Chống phát lại cho QR Định danh 30 giây và Biên lai Thư viện</h2>
         </div>
         <div class="actions">
-          <button onclick="downloadSvg('fig-9', 'bieu-do-09-qr-dinh-danh-30s.svg')">Tải SVG</button>
-          <button class="btn-primary" onclick="downloadPng('fig-9', 'bieu-do-09-qr-dinh-danh-30s.png')">Tải PNG (2x)</button>
+          <button onclick="downloadSvg('fig-9', 'bieu-do-09-chong-phat-lai.svg')">Tải SVG</button>
+          <button class="btn-primary" onclick="downloadPng('fig-9', 'bieu-do-09-chong-phat-lai.png')">Tải PNG (2x)</button>
           <button onclick="copySource('fig-9', this)">Copy Mermaid</button>
         </div>
       </div>
       <div class="proof-grid">
-        <div class="proof proof-safe"><strong>Chứng minh An toàn</strong>Kiểm tra thẻ trên đầu đọc khớp đúng chủ phiên trước khi ký để không xuất nhầm mã giữa hai sinh viên.</div>
-        <div class="proof proof-sec"><strong>Chứng minh Bảo mật</strong>Bật cờ chống chụp trên hộp thoại, ký RSA kèm số ngẫu nhiên 4 byte, giới hạn 120 giây và từ chối mọi mã đã từng quét.</div>
+        <div class="proof proof-safe"><strong>Chứng minh An toàn</strong>Đối chiếu khớp chủ thẻ trước khi cấp QR; mượn/trả tối đa 5 cuốn trong giao dịch nguyên tử.</div>
+        <div class="proof proof-sec"><strong>Chứng minh Bảo mật</strong>Bật cờ chống chụp trên hộp thoại QR, ký kèm số ngẫu nhiên 1 lần hạn 120s và kiểm tra mốc thời gian, mã loại trên biên lai sách.</div>
       </div>
-      <div class="diagram-box"><pre class="mermaid">sequenceDiagram
+      <div class="diagram-box"><pre class="mermaid">%%{init: {"fontFamily": "'Times New Roman', Times, serif", "themeVariables": {"fontFamily": "'Times New Roman', Times, serif"}, "sequence": {"actorFontFamily": "'Times New Roman', Times, serif", "noteFontFamily": "'Times New Roman', Times, serif", "messageFontFamily": "'Times New Roman', Times, serif"}}}%%
+sequenceDiagram
     autonumber
     actor SV as Ứng dụng Sinh viên
     participant CHIP as Phân hệ Thẻ SV (Chip)
-    actor CB as Cán bộ kiểm tra (Web Console)
+    actor ADM as Quản trị viên (Cổng Web)
     participant SRV as Máy chủ &amp; CSDL
 
-    Note over SV,CHIP: Hộp thoại bật chống chụp màn hình, tự làm mới mỗi 30 giây
-    SV-&gt;&gt;SV: Kiểm tra thẻ khớp chủ phiên và sinh số ngẫu nhiên 4 byte
-    SV-&gt;&gt;CHIP: Ký số RSA lên mã sinh viên, thời gian và số ngẫu nhiên
-    CHIP--&gt;&gt;SV: Trả chữ ký số
-    SV-&gt;&gt;SV: Kết xuất mã QR định danh động hiển thị trên màn hình
-
-    CB-&gt;&gt;SRV: Quét và gửi mã QR lên máy chủ xác minh (Phiên Quản trị)
-    SRV-&gt;&gt;SRV: Kiểm tra thời hạn (120 giây), trạng thái thẻ và chữ ký RSA
-    SRV-&gt;&gt;SRV: Kiểm tra số ngẫu nhiên trong danh sách đã sử dụng
-    alt Mã đã từng được quét trước đó
-        SRV--&gt;&gt;CB: Từ chối vì phát hiện mã bị phát lại
+    Note over SV,SRV: Luồng 1: Chống dùng lại ảnh chụp QR định danh 30 giây
+    SV-&gt;&gt;SV: Bật cờ chống chụp trên hộp thoại và kiểm tra khớp chủ thẻ
+    SV-&gt;&gt;CHIP: Sinh số ngẫu nhiên 4 byte mới mỗi 30 giây và yêu cầu ký RSA
+    CHIP--&gt;&gt;SV: Trả chữ ký số đính kèm vào mã QR động
+    ADM-&gt;&gt;SRV: Quét mã QR và gửi xác minh qua phiên Quản trị
+    SRV-&gt;&gt;SRV: Kiểm tra hạn dùng (120 giây), trạng thái thẻ, chữ ký RSA và số ngẫu nhiên
+    alt Quá hạn, thẻ bị khóa hoặc số ngẫu nhiên đã từng quét
+        SRV--&gt;&gt;ADM: Từ chối ngay vì phát hiện phát lại hoặc hết hạn
     else Hợp lệ lần đầu
-        SRV--&gt;&gt;CB: Đánh dấu đã dùng và xác nhận đúng sinh viên
+        SRV--&gt;&gt;ADM: Đánh dấu số ngẫu nhiên đã dùng và xác nhận hợp lệ
+    end
+
+    Note over SV,SRV: Luồng 2: Chống phát lại và chống giả mạo biên lai Thư viện
+    ADM-&gt;&gt;CHIP: Mượn hoặc trả sách trên Cổng Web Kiosk (giao dịch nguyên tử, tối đa 5 cuốn)
+    CHIP--&gt;&gt;ADM: Ký RSA gắn riêng mã loại "Mượn" hoặc "Trả"
+    ADM-&gt;&gt;SRV: Nộp biên lai cập nhật kho sách
+    alt Biên lai quá 5 phút, cũ hơn giao dịch trước hoặc sai mã loại
+        SRV--&gt;&gt;ADM: Từ chối biên lai cũ hoặc phát lại
+    else Hợp lệ
+        SRV--&gt;&gt;ADM: Cập nhật trạng thái sách an toàn vào CSDL
     end</pre></div>
-      <div class="caption">Hình 9. Cơ chế tạo mã QR định danh đổi mỗi 30 giây và kiểm soát chống phát lại mã trên máy chủ.</div>
+      <div class="caption">Hình 9. Cơ chế chống phát lại ảnh chụp QR định danh và chống dùng lại biên lai thư viện.</div>
     </section>
 
     <section id="fig-10" class="card">
       <div class="card-top">
         <div>
           <span class="badge">Hình 10 • Slide 16 • Chương 5 &amp; 6</span>
-          <h2>Mô hình Phòng thủ 4 lớp</h2>
+          <h2>Kiến trúc Phòng thủ 4 lớp (An toàn chịu lỗi và Bảo mật chiều sâu)</h2>
         </div>
         <div class="actions">
-          <button onclick="downloadSvg('fig-10', 'bieu-do-10-mo-hinh-phong-thu-4-lop.svg')">Tải SVG</button>
-          <button class="btn-primary" onclick="downloadPng('fig-10', 'bieu-do-10-mo-hinh-phong-thu-4-lop.png')">Tải PNG (2x)</button>
+          <button onclick="downloadSvg('fig-10', 'bieu-do-10-phong-thu-4-lop.svg')">Tải SVG</button>
+          <button class="btn-primary" onclick="downloadPng('fig-10', 'bieu-do-10-phong-thu-4-lop.png')">Tải PNG (2x)</button>
           <button onclick="copySource('fig-10', this)">Copy Mermaid</button>
         </div>
       </div>
       <div class="proof-grid">
-        <div class="proof proof-safe"><strong>Chứng minh An toàn</strong>Chịu lỗi nối tiếp qua bốn lớp: mất mạng giữ phiên, hỏng kho khóa chạy RAM, gián đoạn thẻ hoàn tác giao dịch.</div>
-        <div class="proof proof-sec"><strong>Chứng minh Bảo mật</strong>Chứng minh chiều sâu phòng thủ bốn lớp kết hợp các kiểm thử tự động đã đạt (115/115 ca cầu nối và 38/38 ca Android) cùng các hạng mục nâng cấp khi triển khai thực tế.</div>
+        <div class="proof proof-safe"><strong>Chứng minh An toàn</strong>Giữ toàn vẹn dữ liệu và khôi phục an toàn ở từng lớp khi mất mạng, lỗi kho khóa hoặc ngắt thẻ đột ngột.</div>
+        <div class="proof proof-sec"><strong>Chứng minh Bảo mật</strong>4 lớp phòng thủ phối hợp cùng 115/115 ca cầu nối và 38/38 ca Android đã vượt qua, kèm hướng nâng cấp triển khai thực tế.</div>
       </div>
-      <div class="diagram-box"><pre class="mermaid">flowchart TB
-    L1["Lớp 1: Mạng truyền thông\nCơ chế bảo vệ: Không mở CORS, tắt chuyển hướng tự động\nHướng mở rộng: Bật HTTPS/TLS kèm ghim chứng chỉ máy chủ"]
-    L2["Lớp 2: Ứng dụng Android (38/38 ca kiểm thử đạt)\nCơ chế bảo vệ: Kho AES-256, chống sao lưu Android 12+, làm rối mã R8, chặn root/gỡ lỗi,\nchống chụp mọi hộp thoại và bản release, nhập PIN bằng mảng ký tự xóa 0\nHướng mở rộng: Bỏ hẳn chuỗi tạm ở màn đổi PIN và kiểm tra gỡ lỗi định kỳ"]
-    L3["Lớp 3: Máy chủ Cầu nối và CSDL (115/115 ca kiểm thử đạt)\nCơ chế bảo vệ: Xác thực RSA theo CSDL, băm Admin 120k vòng, che PIN trên log, SQL chỉ đọc,\nToken cho điểm danh, khóa đầu đọc và chặn ghi hồ sơ từ điện thoại\nHướng mở rộng: Thêm Token cho ghi sao kê ví, kiểm tra sở hữu sách, mã hóa PUK"]
-    L4["Lớp 4: Chip Thẻ thông minh (Nền tin cậy cuối)\nCơ chế bảo vệ: Tường lửa tách thẻ và ví, bọc khóa hai lớp, giao dịch nguyên tử, ký duyệt nạp tiền\nHướng mở rộng: Nâng cấp khóa RSA lên 2048-bit trên chip thế hệ mới"]
+      <div class="diagram-box"><pre class="mermaid">%%{init: {"fontFamily": "'Times New Roman', Times, serif", "themeVariables": {"fontFamily": "'Times New Roman', Times, serif"}, "sequence": {"actorFontFamily": "'Times New Roman', Times, serif", "noteFontFamily": "'Times New Roman', Times, serif", "messageFontFamily": "'Times New Roman', Times, serif"}}}%%
+flowchart TB
+    classDef threatNode fill:#fef2f2,stroke:#dc2626,stroke-width:2px,color:#7f1d1d
+    classDef secNode fill:#ffffff,stroke:#0284c7,stroke-width:1.5px,color:#0c4a6e
+    classDef safeNode fill:#ffffff,stroke:#059669,stroke-width:1.5px,color:#064e3b
+    classDef coreNode fill:#312e81,stroke:#1e1b4b,stroke-width:2px,color:#ffffff
 
-    L1 --&gt; L2 --&gt; L3 --&gt; L4</pre></div>
-      <div class="caption">Hình 10. Kiến trúc phòng thủ 4 lớp của hệ thống SmartStudentID và hướng hoàn thiện khi triển khai thực tế.</div>
+    ATK["Tác nhân đe dọa &amp; Sự cố vận hành\n(Nghe lén, thẻ giả, thiết bị root, lỗi kho khóa, rút thẻ đột ngột)"]:::threatNode
+
+    subgraph L1 ["Lớp 1: Mạng truyền thông (Vòng bảo vệ ngoài cùng)"]
+        L1_SEC["Bảo mật kênh truyền\nChặn CORS, tắt chuyển hướng tự động\nNâng cấp thực tế: HTTPS/TLS ghim chứng chỉ"]:::secNode
+        L1_SAFE["An toàn kết nối\nKhông tự gửi lại lệnh ghi khi đứt mạng\nTránh trùng lặp giao dịch"]:::safeNode
+
+        subgraph L2 ["Lớp 2: Ứng dụng Android (38/38 ca kiểm thử đạt)"]
+            L2_SEC["Bảo mật thiết bị &amp; bộ nhớ\nChặn root/gỡ lỗi, chống chụp màn hình,\nR8, xóa 0 mảng PIN sau khi dùng"]:::secNode
+            L2_SAFE["An toàn lưu trữ cục bộ\nKho mã hóa AES-256, chặn sao lưu,\nlỗi kho khóa chạy trên RAM không ghi file thường"]:::safeNode
+
+            subgraph L3 ["Lớp 3: Máy chủ Cầu nối &amp; CSDL (115/115 ca kiểm thử đạt)"]
+                L3_SEC["Bảo mật xác thực &amp; phân quyền\nXác thực RSA theo CSDL, băm 120k vòng,\nche PIN log, Token điểm danh, chặn ghi từ điện thoại"]:::secNode
+                L3_SAFE["An toàn dữ liệu tập trung\nKhóa ngoại chặt, chống ghi trùng điểm danh,\nSQL chỉ đọc, sao lưu nhất quán"]:::safeNode
+
+                subgraph L4 ["Lớp 4: Chip Thẻ thông minh (Nền tin cậy phần cứng)"]
+                    L4_SEC["Bảo mật phần cứng\nTường lửa tách ví và thẻ, bọc khóa 2 lớp,\nIV/Nonce ngẫu nhiên mới, ký duyệt nạp tiền"]:::secNode
+                    L4_SAFE["An toàn chịu lỗi trên chip\nGiao dịch nguyên tử tự hoàn tác khi rút thẻ,\ntrần ví 50 triệu, xóa RAM khi ngắt thẻ"]:::safeNode
+                    CORE[("TÀI SẢN LÕI ĐƯỢC BẢO VỆ\nKhóa bí mật RSA • Hồ sơ sinh viên • Số dư Ví điện tử")]:::coreNode
+                end
+            end
+        end
+    end
+
+    ATK -.-&gt;|"Tấn công &amp; giả mạo"| L1_SEC
+    ATK -.-&gt;|"Sự cố &amp; mất kết nối"| L1_SAFE
+    L1_SEC --&gt; L2_SEC --&gt; L3_SEC --&gt; L4_SEC --&gt; CORE
+    L1_SAFE --&gt; L2_SAFE --&gt; L3_SAFE --&gt; L4_SAFE --&gt; CORE
+
+    style L1 fill:#fffbeb,stroke:#d97706,stroke-width:2px,color:#78350f
+    style L2 fill:#eff6ff,stroke:#0284c7,stroke-width:2px,color:#0c4a6e
+    style L3 fill:#ecfdf5,stroke:#059669,stroke-width:2px,color:#064e3b
+    style L4 fill:#f5f3ff,stroke:#7c3aed,stroke-width:2px,color:#4c1d95</pre></div>
+      <div class="caption">Hình 10. Kiến trúc phòng thủ 4 lớp phân tách rõ cơ chế An toàn chịu lỗi và Bảo mật chiều sâu.</div>
     </section>
   </main>
 
@@ -628,6 +784,13 @@
         : { width: rect.width || 1200, height: rect.height || 700 };
       clone.setAttribute('width', vb.width);
       clone.setAttribute('height', vb.height);
+      const fontStyle = document.createElementNS('http://www.w3.org/2000/svg', 'style');
+      fontStyle.textContent = "text, tspan, foreignObject, foreignObject *, .nodeLabel, .edgeLabel, .label, .actor, .messageText, .noteText, .loopText, .labelText { font-family: 'Times New Roman', Times, serif !important; }";
+      clone.insertBefore(fontStyle, clone.firstChild);
+      clone.style.fontFamily = "'Times New Roman', Times, serif";
+      clone.querySelectorAll('text, tspan').forEach(el => {
+        el.setAttribute('font-family', "'Times New Roman', Times, serif");
+      });
       const xml = new XMLSerializer().serializeToString(clone);
       return { xml, width: vb.width, height: vb.height };
     }
@@ -679,12 +842,24 @@
     try {
       const mod = await import('https://cdn.jsdelivr.net/npm/mermaid@11/dist/mermaid.esm.min.mjs');
       const mermaid = mod.default;
+      const diagramFont = "'Times New Roman', Times, serif";
       mermaid.initialize({
         startOnLoad: false,
         theme: 'default',
         securityLevel: 'loose',
+        fontFamily: diagramFont,
+        themeVariables: {
+          fontFamily: diagramFont
+        },
+        themeCSS: "text, tspan, foreignObject, foreignObject *, .nodeLabel, .edgeLabel, .label, .actor, .messageText, .noteText, .loopText, .labelText { font-family: 'Times New Roman', Times, serif !important; }",
         flowchart: { htmlLabels: false, useMaxWidth: true },
-        sequence: { useMaxWidth: true, showSequenceNumbers: true }
+        sequence: {
+          useMaxWidth: true,
+          showSequenceNumbers: true,
+          actorFontFamily: diagramFont,
+          noteFontFamily: diagramFont,
+          messageFontFamily: diagramFont
+        }
       });
       await mermaid.run({ querySelector: '.mermaid' });
     } catch (e) {

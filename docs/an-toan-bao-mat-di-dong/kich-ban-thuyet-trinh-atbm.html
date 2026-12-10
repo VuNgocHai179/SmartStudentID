@@ -1,0 +1,841 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Kịch bản Thuyết trình SmartStudentID · An toàn và Bảo mật Phần mềm Di động</title>
+<style>
+  :root {
+    --bg: #F8FAFC;
+    --surface: #FFFFFF;
+    --ink: #0F172A;
+    --body: #1E293B;
+    --muted: #64748B;
+    --border: #E2E8F0;
+    --border-strong: #CBD5E1;
+    --accent: #0284C7;
+    --accent-soft: #F0F9FF;
+    --diagram-bg: #F8FAFC;
+    --font-size: 16px;
+  }
+  * { box-sizing: border-box; }
+  html { scroll-behavior: smooth; }
+  body {
+    margin: 0;
+    background: var(--bg);
+    color: var(--body);
+    font-family: "Segoe UI", system-ui, -apple-system, sans-serif;
+    font-size: var(--font-size);
+    line-height: 1.65;
+  }
+
+  /* Topbar */
+  .topbar {
+    position: sticky;
+    top: 0;
+    z-index: 30;
+    background: var(--ink);
+    color: #FFFFFF;
+    border-bottom: 3px solid var(--accent);
+    padding: 12px 24px;
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+  }
+  .topbar-left h1 {
+    margin: 0;
+    font-size: 17px;
+    font-weight: 700;
+    letter-spacing: 0.2px;
+  }
+  .topbar-meta {
+    font-size: 13px;
+    color: #CBD5E1;
+    margin-top: 2px;
+  }
+  .controls {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px;
+  }
+  .btn {
+    border: 1px solid #475569;
+    background: #1E293B;
+    color: #FFFFFF;
+    padding: 6px 12px;
+    border-radius: 6px;
+    font-size: 13px;
+    font-weight: 600;
+    cursor: pointer;
+    font-family: inherit;
+  }
+  .btn:hover { background: #334155; }
+  .btn.active {
+    background: var(--accent);
+    border-color: var(--accent);
+  }
+
+  /* Layout */
+  .layout {
+    max-width: 1320px;
+    margin: 0 auto;
+    display: grid;
+    grid-template-columns: 290px 1fr;
+    gap: 24px;
+    padding: 24px 20px 60px;
+    align-items: start;
+  }
+
+  /* Sidebar */
+  .sidebar {
+    position: sticky;
+    top: 76px;
+    max-height: calc(100vh - 96px);
+    overflow-y: auto;
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    padding: 16px 14px;
+  }
+  .nav-group-title {
+    font-size: 11px;
+    font-weight: 700;
+    text-transform: uppercase;
+    letter-spacing: 0.6px;
+    color: var(--accent);
+    margin: 14px 0 6px;
+    padding-left: 6px;
+  }
+  .nav-group-title:first-child { margin-top: 0; }
+  .nav-link {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 6px;
+    padding: 6px 8px;
+    border-radius: 6px;
+    color: var(--body);
+    text-decoration: none;
+    font-size: 13px;
+    line-height: 1.35;
+  }
+  .nav-link:hover { background: #F1F5F9; color: var(--ink); }
+  .nav-badge {
+    flex-shrink: 0;
+    font-size: 10px;
+    font-weight: 700;
+    padding: 2px 6px;
+    border-radius: 999px;
+    background: var(--accent-soft);
+    color: var(--accent);
+    border: 1px solid #BAE6FD;
+  }
+
+  /* Main content */
+  .main { display: flex; flex-direction: column; gap: 20px; }
+  .intro-tip {
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-left: 4px solid var(--ink);
+    border-radius: 8px;
+    padding: 14px 18px;
+    font-size: 14.5px;
+    color: var(--body);
+  }
+  .slide-card {
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: 12px;
+    overflow: hidden;
+    scroll-margin-top: 80px;
+  }
+  .slide-card.hidden-by-filter { display: none; }
+  .slide-hdr {
+    border-top: 4px solid var(--ink);
+    padding: 16px 22px 14px;
+    border-bottom: 1px solid var(--border);
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: space-between;
+    align-items: flex-start;
+    gap: 10px;
+  }
+  .slide-eyebrow {
+    font-size: 12px;
+    font-weight: 700;
+    color: var(--accent);
+    letter-spacing: 0.4px;
+    margin-bottom: 4px;
+  }
+  .slide-title {
+    margin: 0;
+    font-size: 20px;
+    font-weight: 700;
+    color: var(--ink);
+    line-height: 1.3;
+  }
+  .slide-pills {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-shrink: 0;
+  }
+  .pill {
+    font-size: 12px;
+    font-weight: 700;
+    padding: 4px 10px;
+    border-radius: 999px;
+    border: 1px solid var(--border-strong);
+    background: #F8FAFC;
+    color: var(--ink);
+  }
+  .pill-diagram {
+    background: var(--accent-soft);
+    border-color: #BAE6FD;
+    color: var(--accent);
+  }
+  .slide-body {
+    padding: 18px 22px 20px;
+  }
+  .slide-body p {
+    margin: 0 0 12px;
+    font-size: var(--font-size);
+  }
+  .slide-body p:last-child { margin-bottom: 0; }
+
+  /* Diagram walkthrough box */
+  .diagram-box {
+    margin: 16px 0;
+    background: var(--diagram-bg);
+    border: 1px solid var(--border-strong);
+    border-left: 4px solid var(--accent);
+    border-radius: 8px;
+    padding: 14px 18px;
+  }
+  .diagram-box-hdr {
+    font-size: 13px;
+    font-weight: 700;
+    text-transform: uppercase;
+    letter-spacing: 0.4px;
+    color: var(--accent);
+    margin-bottom: 10px;
+  }
+  .diagram-steps {
+    margin: 0;
+    padding-left: 20px;
+  }
+  .diagram-steps li {
+    margin-bottom: 9px;
+    font-size: calc(var(--font-size) - 0.5px);
+  }
+  .diagram-steps li:last-child { margin-bottom: 0; }
+  .step-tag {
+    display: inline-block;
+    font-size: 12px;
+    font-weight: 700;
+    color: var(--ink);
+    background: #E2E8F0;
+    padding: 1px 7px;
+    border-radius: 4px;
+    margin-right: 6px;
+  }
+
+  /* Transition cue */
+  .cue-next {
+    margin-top: 14px;
+    padding-top: 12px;
+    border-top: 1px dashed var(--border-strong);
+    font-size: 14px;
+    color: var(--muted);
+  }
+  .cue-label {
+    font-weight: 700;
+    color: var(--ink);
+    margin-right: 6px;
+  }
+
+  @media (max-width: 920px) {
+    .layout { grid-template-columns: 1fr; }
+    .sidebar { position: static; max-height: none; }
+  }
+  @media print {
+    body { background: #FFFFFF; font-size: 11.5pt; }
+    .topbar, .sidebar, .intro-tip { display: none !important; }
+    .layout { display: block; padding: 0; }
+    .slide-card { break-inside: avoid; margin-bottom: 14pt; border: 1px solid #CBD5E1; }
+    .slide-card.hidden-by-filter { display: block; }
+  }
+</style>
+</head>
+<body>
+
+<header class="topbar">
+  <div class="topbar-left">
+    <h1>Kịch bản Thuyết trình SmartStudentID (22 Slide)</h1>
+    <div class="topbar-meta">An toàn và Bảo mật Phần mềm Di động · Tổng thời lượng dự kiến: 16 đến 18 phút · Có hướng dẫn chỉ và nói chi tiết từng biểu đồ</div>
+  </div>
+  <div class="controls">
+    <button type="button" class="btn active" id="btnAll">Tất cả 22 slide</button>
+    <button type="button" class="btn" id="btnDiagrams">Chỉ 10 slide có biểu đồ</button>
+    <button type="button" class="btn" id="btnSmall">A-</button>
+    <button type="button" class="btn" id="btnLarge">A+</button>
+    <button type="button" class="btn" id="btnPrint">In / Lưu PDF</button>
+  </div>
+</header>
+
+<div class="layout">
+  <aside class="sidebar" aria-label="Mục lục 22 slide">
+    <div class="nav-group-title">Mở đầu &amp; Tổng quan</div>
+    <a class="nav-link" href="#slide-1"><span>01. Trang bìa</span></a>
+    <a class="nav-link" href="#slide-2"><span>02. Phạm vi 4 chủ đề</span></a>
+
+    <div class="nav-group-title">Chủ đề 1 · Hệ thống &amp; Mối đe dọa</div>
+    <a class="nav-link" href="#slide-3"><span>03. Tài sản &amp; Kẻ tấn công</span></a>
+    <a class="nav-link" href="#slide-4"><span>04. Kiến trúc 3 tầng</span><span class="nav-badge">Biểu đồ</span></a>
+    <a class="nav-link" href="#slide-5"><span>05. Mô hình STRIDE</span><span class="nav-badge">Biểu đồ</span></a>
+    <a class="nav-link" href="#slide-6"><span>06. Chuẩn OWASP MASVS v2</span></a>
+
+    <div class="nav-group-title">Chủ đề 2 · Nền tảng, Khóa &amp; 2FA</div>
+    <a class="nav-link" href="#slide-7"><span>07. Lưu trữ &amp; RAM Android</span><span class="nav-badge">Biểu đồ</span></a>
+    <a class="nav-link" href="#slide-8"><span>08. Phòng vệ nền tảng</span></a>
+    <a class="nav-link" href="#slide-9"><span>09. Phân cấp khóa chip</span><span class="nav-badge">Biểu đồ</span></a>
+    <a class="nav-link" href="#slide-10"><span>10. Đăng nhập 2 yếu tố</span><span class="nav-badge">Biểu đồ</span></a>
+    <a class="nav-link" href="#slide-11"><span>11. Vòng đời phiên &amp; Auto-Wipe</span><span class="nav-badge">Biểu đồ</span></a>
+
+    <div class="nav-group-title">Chủ đề 3 · Nghiệp vụ &amp; Truy vết</div>
+    <a class="nav-link" href="#slide-12"><span>12. Điểm danh 5 lớp</span><span class="nav-badge">Biểu đồ</span></a>
+    <a class="nav-link" href="#slide-13"><span>13. QR động &amp; Thư viện</span><span class="nav-badge">Biểu đồ</span></a>
+    <a class="nav-link" href="#slide-14"><span>14. Cô lập Ví điện tử</span><span class="nav-badge">Biểu đồ</span></a>
+    <a class="nav-link" href="#slide-15"><span>15. Kiểm toán &amp; Vòng đời thẻ</span></a>
+
+    <div class="nav-group-title">Chủ đề 4 · Kiểm chứng &amp; 4 lớp</div>
+    <a class="nav-link" href="#slide-16"><span>16. Kiểm thử tự động</span></a>
+    <a class="nav-link" href="#slide-17"><span>17. Thực nghiệm máy thật</span></a>
+    <a class="nav-link" href="#slide-18"><span>18. Tổng hợp 12 yêu cầu</span></a>
+    <a class="nav-link" href="#slide-19"><span>19. Phòng thủ 4 lớp</span><span class="nav-badge">Biểu đồ</span></a>
+
+    <div class="nav-group-title">Tổng kết &amp; Thực nghiệm</div>
+    <a class="nav-link" href="#slide-20"><span>20. Luồng hoạt động thực tế</span></a>
+    <a class="nav-link" href="#slide-21"><span>21. Tổng kết kiến trúc</span></a>
+    <a class="nav-link" href="#slide-22"><span>22. Cảm ơn</span></a>
+  </aside>
+
+  <main class="main">
+    <div class="intro-tip">
+      Gợi ý khi trình bày: Ở 10 slide có gắn nhãn màu xanh, phần khung hướng dẫn bên trong ghi đúng thứ tự các khối và nhánh mũi tên trên hình để bạn chỉ tay hoặc di chuột theo từng bước khi nói, tránh việc đọc lướt chữ mà bỏ qua biểu đồ.
+    </div>
+
+    <!-- SLIDE 1 -->
+    <article class="slide-card" id="slide-1" data-diagram="0">
+      <div class="slide-hdr">
+        <div>
+          <div class="slide-eyebrow">MỞ ĐẦU</div>
+          <h2 class="slide-title">Slide 01 · Phân tích và Thiết kế An toàn, Bảo mật Hệ thống Thẻ Sinh Viên Thông Minh (SmartStudentID)</h2>
+        </div>
+        <div class="slide-pills"><span class="pill">30 giây</span></div>
+      </div>
+      <div class="slide-body">
+        <p>Em chào thầy và các bạn. Hôm nay em đại diện cho nhóm gồm bốn thành viên là Vũ Ngọc Hải, Mai Việt Hoàng, Phạm Văn Hùng và Hoàng Thị Như Quỳnh trình bày báo cáo môn An toàn và Bảo mật Phần mềm Di động. Đề tài của nhóm em là Phân tích và Thiết kế An toàn, Bảo mật cho Hệ thống Thẻ Sinh Viên Thông Minh SmartStudentID.</p>
+        <p>Về tổng thể, hệ thống của nhóm em gồm ba thành phần chạy phối hợp với nhau: ứng dụng Android cho sinh viên sử dụng hằng ngày, máy chủ cầu nối đi kèm cơ sở dữ liệu SQLite, và thẻ thông minh kép Java Card tích hợp hai phân hệ tách biệt là Thẻ sinh viên và Ví điện tử.</p>
+        <div class="cue-next"><span class="cue-label">Chuyển slide:</span>Em xin phép đi vào phần tổng quan cấu trúc bài báo cáo ở Slide 2.</div>
+      </div>
+    </article>
+
+    <!-- SLIDE 2 -->
+    <article class="slide-card" id="slide-2" data-diagram="0">
+      <div class="slide-hdr">
+        <div>
+          <div class="slide-eyebrow">TỔNG QUAN ĐỀ TÀI</div>
+          <h2 class="slide-title">Slide 02 · Phạm vi Phân tích &amp; Thiết kế: 4 chủ đề cốt lõi</h2>
+        </div>
+        <div class="slide-pills"><span class="pill">30 giây</span></div>
+      </div>
+      <div class="slide-body">
+        <p>Bài báo cáo của nhóm em bám theo đúng bốn chủ đề của quy trình phân tích và thiết kế an toàn, bảo mật. Chủ đề một là phân tích phạm vi hệ thống, tài sản cần giữ, các biên giới tin cậy và mô hình mối đe dọa. Chủ đề hai đi sâu vào thiết kế bảo mật nền tảng Android, phân cấp khóa và xác thực hai yếu tố.</p>
+        <p>Chủ đề ba trình bày thiết kế bảo vệ các nghiệp vụ trọng yếu như điểm danh, mã QR định danh động, thư viện, ví điện tử và truy vết kiểm toán. Chủ đề bốn tổng hợp kết quả kiểm thử tự động, thực nghiệm trên thiết bị thật và gom toàn bộ cơ chế vào mô hình phòng thủ bốn lớp.</p>
+        <div class="cue-next"><span class="cue-label">Chuyển slide:</span>Bây giờ em xin bắt đầu với Chủ đề 1 từ Slide 3.</div>
+      </div>
+    </article>
+
+    <!-- SLIDE 3 -->
+    <article class="slide-card" id="slide-3" data-diagram="0">
+      <div class="slide-hdr">
+        <div>
+          <div class="slide-eyebrow">CHỦ ĐỀ 1 • PHÂN TÍCH HỆ THỐNG &amp; MỐI ĐE DỌA</div>
+          <h2 class="slide-title">Slide 03 · Phạm vi hệ thống, Tài sản và Mô hình kẻ tấn công</h2>
+        </div>
+        <div class="slide-pills"><span class="pill">45 giây</span></div>
+      </div>
+      <div class="slide-body">
+        <p>Ngay từ bước khoanh vùng phạm vi, nhóm em đặt ra một nguyên tắc rất rõ: ứng dụng Android chỉ đóng vai trò máy khách cho sinh viên với bốn mục là Thẻ sinh viên, Điểm danh, Thư viện và Ví điện tử. Toàn bộ các thao tác quản trị nhạy cảm như phát hành thẻ, sửa hồ sơ hay nạp tiền tại quầy đều tách sang Cổng Quản trị trên máy tính để thu hẹp tối đa bề mặt tấn công trên điện thoại. Riêng nạp online, điện thoại chỉ tạo lệnh nạp và yêu cầu nạp; việc ghi tiền lên chip vẫn do máy chủ thực hiện bằng khóa nhà phát hành.</p>
+        <p>Nhìn vào bảng bên dưới, cột trái là bốn nhóm tài sản nhóm em cần bảo vệ: đầu tiên là bí mật xác thực gồm PIN thẻ 6 số, PIN ví 6 số, PUK 8 số riêng từng thẻ và mật khẩu quản trị; thứ hai là các khóa mật mã như khóa dữ liệu DEK AES-128, khóa ảnh đại diện, hai cặp khóa RSA-1024 trên chip và khóa nhà phát hành; thứ ba là token phiên cùng hồ sơ cá nhân, số dư ví và biên lai ký số; thứ tư là dữ liệu tập trung trong SQLite.</p>
+        <p>Cột phải tương ứng là bốn kiểu kẻ tấn công nhóm em giả định: kẻ nhặt được điện thoại đang mở màn hình hoặc cắm cáp ADB khi mất máy; kẻ nghe lén hoặc giả mạo máy chủ trên đường truyền mạng; kẻ chạy ứng dụng trên thiết bị đã root, gắn trình gỡ lỗi hay trích xuất RAM; và cuối cùng là sinh viên cố tình điểm danh hộ, phát lại biên lai cũ hoặc gửi lệnh đặc quyền vượt thẩm quyền.</p>
+        <div class="cue-next"><span class="cue-label">Chuyển slide:</span>Để nhìn rõ các thành phần này nối với nhau qua những điểm chặn nào, mời thầy xem sơ đồ kiến trúc ở Slide 4.</div>
+      </div>
+    </article>
+
+    <!-- SLIDE 4 -->
+    <article class="slide-card" id="slide-4" data-diagram="1">
+      <div class="slide-hdr">
+        <div>
+          <div class="slide-eyebrow">CHỦ ĐỀ 1 • PHÂN TÍCH HỆ THỐNG &amp; MỐI ĐE DỌA</div>
+          <h2 class="slide-title">Slide 04 · Kiến trúc triển khai 3 tầng và 4 Biên giới tin cậy</h2>
+        </div>
+        <div class="slide-pills">
+          <span class="pill pill-diagram">Hình 1 · Kiến trúc</span>
+          <span class="pill">60 giây</span>
+        </div>
+      </div>
+      <div class="slide-body">
+        <p>Trên Slide 4 là mô hình kiến trúc triển khai ba tầng kết hợp với bốn vùng tin cậy. Em xin đi theo từng vùng từ trên xuống dưới trên hình bên trái, đối chiếu với ba khung diễn giải bên phải.</p>
+        <div class="diagram-box">
+          <div class="diagram-box-hdr">Chỉ vào biểu đồ và diễn giải từng vùng tin cậy</div>
+          <ol class="diagram-steps">
+            <li><span class="step-tag">Vùng 1 · Điện thoại</span>Ở khối trên cùng bên trái, thiết bị Android là môi trường không tin cậy vì luôn đối mặt nguy cơ root, chụp màn hình hay đọc bộ nhớ RAM. Ngay tại đây, ứng dụng đặt Cửa kiểm soát 1 để chặn thiết bị root hoặc gỡ lỗi ở bản phát hành và bật chống chụp màn hình mọi hộp thoại, trước khi cho dữ liệu đi vào kho lưu trữ mã hóa AES-256 chỉ giữ duy nhất một phiên sinh viên và biết tự dự phòng lên RAM nếu hỏng kho khóa phần cứng.</li>
+            <li><span class="step-tag">Vùng 2 · Kênh truyền</span>Mũi tên hai chiều đi xuống khối giữa mô tả đường truyền giữa máy khách và máy chủ, nơi dễ bị nghe lén. Tại đây hệ thống tắt CORS, tắt chuyển hướng tự động, không cho đi qua proxy trung gian và chuẩn hóa theo hướng HTTPS gắn chứng chỉ khi triển khai thật.</li>
+            <li><span class="step-tag">Vùng 3 · Máy chủ</span>Đi qua kênh truyền là vùng tin cậy trên máy chủ. Cửa kiểm soát 2 làm nhiệm vụ gác cổng: kiểm tra token phiên, xác minh chữ ký RSA, chống phát lại và chặn toàn bộ lệnh quản trị hay lệnh ghi hồ sơ gửi từ điện thoại. Phía dưới cửa kiểm soát là mũi tên hai chiều nối tới cơ sở dữ liệu SQLite 10 bảng tập trung có khóa ngoại chặt và chỉ mục chống trùng.</li>
+            <li><span class="step-tag">Vùng 4 · Chip thẻ</span>Từ cửa kiểm soát máy chủ rẽ thành hai luồng lệnh riêng xuống chip thẻ Java Card dưới cùng: luồng bên trái đi vào Phân hệ Thẻ sinh viên với bộ đếm PIN/PUK, khóa AES-128 và giao dịch nguyên tử; luồng bên phải đi vào Phân hệ Ví điện tử với PIN ví riêng từng giao dịch, khóa RSA riêng và chỉ cho nạp tiền khi có chữ ký nhà phát hành. Hai phân hệ này tách biệt hoàn toàn qua tường lửa của chip.</li>
+          </ol>
+        </div>
+        <div class="cue-next"><span class="cue-label">Chuyển slide:</span>Từ bốn vùng tin cậy vừa khoanh, nhóm em chuyển sang sơ đồ luồng dữ liệu gắn nhãn STRIDE ở Slide 5.</div>
+      </div>
+    </article>
+
+    <!-- SLIDE 5 -->
+    <article class="slide-card" id="slide-5" data-diagram="1">
+      <div class="slide-hdr">
+        <div>
+          <div class="slide-eyebrow">CHỦ ĐỀ 1 • PHÂN TÍCH HỆ THỐNG &amp; MỐI ĐE DỌA</div>
+          <h2 class="slide-title">Slide 05 · Phân tích mối đe dọa theo mô hình STRIDE</h2>
+        </div>
+        <div class="slide-pills">
+          <span class="pill pill-diagram">Hình 2 · DFD + STRIDE</span>
+          <span class="pill">75 giây</span>
+        </div>
+      </div>
+      <div class="slide-body">
+        <p>Ở Slide 5, nhóm em dùng sơ đồ luồng dữ liệu DFD cấp một ở bên trái để định vị chính xác từng nhóm mối đe dọa trong sáu chữ cái S T R I D E, thay vì liệt kê chung chung.</p>
+        <div class="diagram-box">
+          <div class="diagram-box-hdr">Chỉ vào từng mũi tên trên DFD từ trái sang phải</div>
+          <ol class="diagram-steps">
+            <li><span class="step-tag">Mũi tên trên cùng trái [S]</span>Từ tác nhân Kẻ tấn công trên đường truyền đi thẳng xuống khối Sinh viên là mũi tên nét đứt mang nhãn S (Spoofing): nguy cơ giả mạo máy chủ API hoặc đánh chặn kết nối.</li>
+            <li><span class="step-tag">Nhánh xuống Kho điện thoại [I]</span>Từ Sinh viên đi xuống kho lưu trữ cục bộ mang nhãn I (Information Disclosure): khi sinh viên lưu phiên hoặc gõ mã PIN có thể bị chụp lén màn hình hoặc đọc bộ nhớ RAM.</li>
+            <li><span class="step-tag">Sinh viên → Cổng xác thực [S][I]</span>Mũi tên ngang từ Sinh viên vào Cổng xác thực mang nhãn S và I: sinh viên gửi PIN, token nên có nguy cơ nghe lén trên mạng hoặc giả mạo thẻ vật lý.</li>
+            <li><span class="step-tag">Quản trị viên → Cổng xác thực [D][E]</span>Mũi tên từ trên xuống vào Cổng xác thực mang nhãn D và E: kẻ xấu có thể thử sai mật khẩu liên tiếp làm khóa tài khoản quản trị theo cặp tên và IP, hoặc làm tràn hàng đợi thử thách gây từ chối dịch vụ (D), hoặc cố chiếm quyền quản trị (E).</li>
+            <li><span class="step-tag">Cổng xác thực → Nghiệp vụ &amp; CSDL [T][R] và [T]</span>Nhánh rẽ lên trên đi vào khối Xử lý nghiệp vụ mang nhãn T và R: nguy cơ sửa gói tin (T) hoặc chối bỏ hành vi như điểm danh hộ, phát lại biên lai mượn sách, nạp ví và mã QR (R). Từ khối nghiệp vụ sang cơ sở dữ liệu mang nhãn T vì nguy cơ ghi sai lệch hoặc ghi trùng dữ liệu.</li>
+            <li><span class="step-tag">Cổng xác thực → Chip thẻ [I][E] và [T]</span>Nhánh rẽ xuống dưới đi qua khối Giao tiếp Chip mang nhãn I và E: đường truyền lệnh thẻ dễ làm lộ PIN hoặc bị kẻ xấu chèn các lệnh đặc quyền của nhà phát hành như nạp ví, đặt PUK, ghi hồ sơ. Cuối cùng, từ Giao tiếp Chip sang Bộ nhớ Chip mang nhãn T vì nếu ngắt thẻ đột ngột khi đang ghi sẽ làm hỏng trạng thái bộ nhớ EEPROM.</li>
+          </ol>
+        </div>
+        <p>Tóm gọn lại ở sáu vòng tròn bên phải, từng chữ cái S T R I D E đều ánh xạ thẳng về đúng luồng xử lý cần bảo vệ trong hệ thống.</p>
+        <div class="cue-next"><span class="cue-label">Chuyển slide:</span>Sau khi xác định đủ mối đe dọa, nhóm em đối chiếu các biện pháp thiết kế với chuẩn OWASP MASVS v2 ở Slide 6.</div>
+      </div>
+    </article>
+
+    <!-- SLIDE 6 -->
+    <article class="slide-card" id="slide-6" data-diagram="0">
+      <div class="slide-hdr">
+        <div>
+          <div class="slide-eyebrow">CHỦ ĐỀ 1 • PHÂN TÍCH HỆ THỐNG &amp; MỐI ĐE DỌA</div>
+          <h2 class="slide-title">Slide 06 · Ánh xạ chuẩn OWASP MASVS v2</h2>
+        </div>
+        <div class="slide-pills"><span class="pill">45 giây</span></div>
+      </div>
+      <div class="slide-body">
+        <p>Slide 6 cho thấy bộ thiết kế bảo mật của SmartStudentID phủ trọn vẹn cả sáu miền của chuẩn OWASP MASVS phiên bản hai. Ở miền Storage, dữ liệu lưu trên điện thoại dùng kho mã hóa AES-256 gắn Android Keystore, dự phòng trên RAM nếu lỗi phần cứng, không ghi log hệ thống và tắt sao lưu ADB hay đám mây. Ở miền Crypto, ứng dụng dùng PBKDF2-SHA256 kèm so sánh thời gian hằng để băm PIN, còn chip thẻ dùng mã hóa phong bì AES-128 với IV và nonce mới mỗi lần ghi.</p>
+        <p>Ở miền Auth, hệ thống yêu cầu thử thách RSA 16 byte đối chiếu khóa công khai trên cơ sở dữ liệu, ép đổi PIN mặc định, tự xóa phiên sau ba lần sai cục bộ và khóa quản trị năm phút sau năm lần nhập sai. Miền Network tắt CORS, chặn chuyển hướng, bỏ qua proxy và không tự gửi lại lệnh ghi khi đứt kết nối. Hai miền cuối là Platform và Resilience bật cờ chống chụp màn hình toàn ứng dụng, khóa thành phần nội bộ không cho ứng dụng ngoài gọi vào, bật làm rối mã R8 và buộc thoát trên máy root ở bản phát hành.</p>
+        <div class="cue-next"><span class="cue-label">Chuyển slide:</span>Từ khung chuẩn này, em xin chuyển sang Chủ đề 2 để trình bày chi tiết từng thiết kế ở tầng Android và chip thẻ, bắt đầu từ Slide 7.</div>
+      </div>
+    </article>
+
+    <!-- SLIDE 7 -->
+    <article class="slide-card" id="slide-7" data-diagram="1">
+      <div class="slide-hdr">
+        <div>
+          <div class="slide-eyebrow">CHỦ ĐỀ 2 • THIẾT KẾ NỀN TẢNG, KHÓA &amp; XÁC THỰC</div>
+          <h2 class="slide-title">Slide 07 · Bảo mật Lưu trữ và Vệ sinh bộ nhớ RAM trên Android</h2>
+        </div>
+        <div class="slide-pills">
+          <span class="pill pill-diagram">Quy trình 3 bước</span>
+          <span class="pill">60 giây</span>
+        </div>
+      </div>
+      <div class="slide-body">
+        <p>Ở Slide 7 là cách nhóm em giải quyết hai nguy cơ trên máy khách là đọc trộm tệp cấu hình cục bộ và trích xuất bộ nhớ RAM.</p>
+        <div class="diagram-box">
+          <div class="diagram-box-hdr">Chỉ vào dải quy trình 3 bước nằm ngang phía trên</div>
+          <ol class="diagram-steps">
+            <li><span class="step-tag">Bước 1</span>Khi ứng dụng khởi tạo phiên, bước đầu tiên là mở kho lưu trữ đã mã hóa AES-256 gắn với khóa phần cứng của máy.</li>
+            <li><span class="step-tag">Bước 2</span>Trong thực tế một số dòng máy Android có thể gặp lỗi kho khóa phần cứng; nếu mở lỗi lần đầu, ứng dụng không văng mà xóa tệp hỏng rồi thử khởi tạo lại đúng một lần.</li>
+            <li><span class="step-tag">Bước 3</span>Nếu thử lại vẫn lỗi, hệ thống chuyển sang giữ phiên tạm trên bộ nhớ RAM, tuyệt đối không hạ cấp xuống tệp XML bản rõ trên đĩa.</li>
+          </ol>
+        </div>
+        <p>Ở cột giữa bên trái, kho lưu trữ chỉ giữ dữ liệu của duy nhất sinh viên đang đăng nhập gồm hồ sơ phiên, ảnh đại diện và mã băm PIN cục bộ, được mã hóa hai lớp bằng AES-256-SIV cho tên khóa và AES-256-GCM cho giá trị, khóa chủ giữ trong Android Keystore. Ở cột giữa bên phải, mọi mảng tạm chứa mã PIN và khóa dẫn xuất PBKDF2 đều bị ghi đè xóa sạch ngay khi xong thao tác hoặc khi bấm đăng xuất, và ứng dụng Android không ghi log hệ thống chứa thông tin thẻ hay mã PIN.</p>
+        <p>Hai khung phía dưới đúc kết lại: về An toàn, lỗi phần cứng không làm sập app hay rò rỉ tệp rõ; về Bảo mật, dữ liệu trên đĩa luôn có thẻ toàn vẹn 128-bit bảo vệ.</p>
+        <div class="cue-next"><span class="cue-label">Chuyển slide:</span>Sau lớp lưu trữ, Slide 8 trình bày tiếp bốn lớp phòng vệ ở cấp hệ điều hành và đóng gói APK.</div>
+      </div>
+    </article>
+
+    <!-- SLIDE 8 -->
+    <article class="slide-card" id="slide-8" data-diagram="0">
+      <div class="slide-hdr">
+        <div>
+          <div class="slide-eyebrow">CHỦ ĐỀ 2 • THIẾT KẾ NỀN TẢNG, KHÓA &amp; XÁC THỰC</div>
+          <h2 class="slide-title">Slide 08 · Phòng vệ Nền tảng và Chống dịch ngược Android</h2>
+        </div>
+        <div class="slide-pills"><span class="pill">45 giây</span></div>
+      </div>
+      <div class="slide-body">
+        <p>Bảng ở Slide 8 tóm tắt bốn lớp phòng vệ ngay từ cấu hình nền tảng Android. Lớp đầu tiên là cấu hình ứng dụng: tắt sao lưu qua ADB và đám mây, khóa toàn bộ các màn hình nội bộ cùng kho chia sẻ tệp không cho ứng dụng bên ngoài gọi vào, và chỉ xin đúng ba quyền tối thiểu là mạng, trạng thái mạng và camera để quét QR.</p>
+        <p>Lớp thứ hai nằm ở tầng giao diện: cờ chống chụp màn hình FLAG_SECURE được bật mặc định cho mọi màn hình và hộp thoại nhạy cảm, giúp chặn chụp ảnh, quay màn hình và che nội dung xem trước trong danh sách ứng dụng gần đây. Lớp thứ ba là bảo vệ mã phát hành bằng R8 để làm rối mã, rút gọn tài nguyên và lược bỏ toàn bộ lệnh ghi log gỡ lỗi. Lớp thứ tư là cổng kiểm tra môi trường khi mở ứng dụng: ở bản phát hành, nếu phát hiện máy root, gắn trình gỡ lỗi hoặc chạy giả lập thì ứng dụng chặn và tự thoát ngay; còn ở bản kiểm thử, hệ thống chỉ cảnh báo để việc phát triển và chấm bài diễn ra bình thường.</p>
+        <div class="cue-next"><span class="cue-label">Chuyển slide:</span>Xuống tới tầng chip thẻ, mời thầy xem sơ đồ phân cấp khóa ở Slide 9.</div>
+      </div>
+    </article>
+
+    <!-- SLIDE 9 -->
+    <article class="slide-card" id="slide-9" data-diagram="1">
+      <div class="slide-hdr">
+        <div>
+          <div class="slide-eyebrow">CHỦ ĐỀ 2 • THIẾT KẾ NỀN TẢNG, KHÓA &amp; XÁC THỰC</div>
+          <h2 class="slide-title">Slide 09 · Phân cấp khóa và Envelope Encryption trên chip</h2>
+        </div>
+        <div class="slide-pills">
+          <span class="pill pill-diagram">Hình 3 · Phân cấp khóa</span>
+          <span class="pill">75 giây</span>
+        </div>
+      </div>
+      <div class="slide-body">
+        <p>Trên Slide 9 là sơ đồ phân cấp khóa cho cả ba nơi lưu khóa trong hệ thống, từ điện thoại đến chip thẻ sinh viên và ví điện tử.</p>
+        <div class="diagram-box">
+          <div class="diagram-box-hdr">Chỉ vào 3 cụm trên sơ đồ từ trên xuống dưới</div>
+          <ol class="diagram-steps">
+            <li><span class="step-tag">Cụm trên · Trên điện thoại</span>Bên trái có hai mũi tên cùng trỏ vào Kho mã hóa AES-256 ở giữa: mũi tên trên là chip bảo mật phần cứng của máy giữ khóa chủ không cho xuất ra ngoài để bảo vệ tệp phiên; mũi tên dưới là PIN 6 số sinh viên nhập vào được băm chậm 10.000 vòng kèm muối ngẫu nhiên để kiểm tra mở khóa rồi xóa sạch khỏi bộ nhớ tạm.</li>
+            <li><span class="step-tag">Cụm giữa · Trên Chip Thẻ SV</span>Đây là phần trọng tâm của mô hình Envelope Encryption. Nhìn từ trái sang: ở trên cùng có hộp Muối ngẫu nhiên riêng của từng thẻ rẽ nét đứt xuống cả hai hộp khóa bọc, đảm bảo hai thẻ đặt trùng PIN vẫn ra khóa bọc khác nhau. Nhánh trên đi từ PIN thẻ (khóa sau 3 lần sai) qua Khóa bọc theo PIN; nhánh dưới đi từ PUK riêng từng thẻ (khóa sau 5 lần sai) qua Khóa bọc theo PUK. Cả hai nhánh đều chỉ bọc lấy một Khóa dữ liệu ngẫu nhiên AES-128 nằm ở giữa, khóa này chỉ giải bọc lên RAM tạm khi dùng và tự xóa khi ngắt thẻ. Từ khóa dữ liệu tỏa ra hai mũi tên sang phải: nhánh trên mã hóa Hồ sơ cá nhân bằng AES-128-CBC kèm IV ngẫu nhiên mới mỗi lần ghi, nhánh dưới bọc khóa Ảnh chân dung mã hóa luồng AES-128-CTR kèm nonce mới.</li>
+            <li><span class="step-tag">Cụm dưới · Tách khóa Ví</span>Hai luồng độc lập ở dưới cùng tách riêng ví điện tử khỏi nhà phát hành: luồng trên là Khóa bí mật nhà phát hành giữ trên máy chủ ký duyệt từng lệnh nạp tiền và Chip Ví dùng khóa công khai phát hành để kiểm tra; luồng dưới là Khóa bí mật riêng của Chip Ví ký biên lai 13 byte gửi ngược lên máy chủ kiểm tra toàn vẹn.</li>
+          </ol>
+        </div>
+        <p>Như hai khung đáy slide nhấn mạnh: nhờ bọc gián tiếp qua khóa dữ liệu, khi đổi PIN chip chỉ cần bọc lại khóa này trong giao dịch nguyên tử, giữ nguyên toàn bộ bản mã hồ sơ và ảnh trên EEPROM nên không có nguy cơ làm hỏng dữ liệu cá nhân, đồng thời vẫn khôi phục được khi quên PIN thông qua nhánh PUK.</p>
+        <div class="cue-next"><span class="cue-label">Chuyển slide:</span>Có cặp khóa trên chip rồi, bây giờ em trình bày luồng dùng cặp khóa đó để đăng nhập hai yếu tố ở Slide 10.</div>
+      </div>
+    </article>
+
+    <!-- SLIDE 10 -->
+    <article class="slide-card" id="slide-10" data-diagram="1">
+      <div class="slide-hdr">
+        <div>
+          <div class="slide-eyebrow">CHỦ ĐỀ 2 • THIẾT KẾ NỀN TẢNG, KHÓA &amp; XÁC THỰC</div>
+          <h2 class="slide-title">Slide 10 · Luồng Đăng nhập 2 yếu tố và Ép đổi PIN mặc định</h2>
+        </div>
+        <div class="slide-pills">
+          <span class="pill pill-diagram">Hình 5 · Tuần tự 2FA</span>
+          <span class="pill">75 giây</span>
+        </div>
+      </div>
+      <div class="slide-body">
+        <p>Slide 10 mô tả quy trình đăng nhập kết hợp hai yếu tố: sở hữu thẻ thật và biết đúng PIN, gồm ba giai đoạn nối tiếp nhau trên biểu đồ tuần tự bên trái.</p>
+        <div class="diagram-box">
+          <div class="diagram-box-hdr">Chỉ vào biểu đồ tuần tự qua 3 giai đoạn từ trên xuống</div>
+          <ol class="diagram-steps">
+            <li><span class="step-tag">Giai đoạn 1 · Xác thực sở hữu thẻ thật</span>Khi sinh viên chạm thẻ và nhập 6 số PIN vào mảng ký tự tạm, ứng dụng Android xin máy chủ một chuỗi thử thách ngẫu nhiên 16 byte dùng một lần có hạn 60 giây, rồi gửi xuống chip để chip ký RSA. Chip sẽ từ chối ngay nếu thẻ đang bị khóa. Chữ ký sau đó được gửi lên máy chủ để đối chiếu với khóa công khai đã lưu sẵn trong cơ sở dữ liệu chứ tuyệt đối không tin khóa thẻ tự khai. Nhìn vào khung rẽ nhánh alt: nếu chữ ký sai hoặc thẻ bị khóa hay thu hồi, máy chủ từ chối ngay; ngược lại khi thẻ hợp lệ, máy chủ cấp token phiên có hiệu lực 2 giờ.</li>
+            <li><span class="step-tag">Giai đoạn 2 · Xác thực PIN &amp; Ép đổi PIN mặc định</span>Ứng dụng gửi mã PIN xuống chip và che toàn bộ giá trị PIN trên nhật ký cầu nối. Trong khung alt: nếu sai PIN đủ 3 lần thì chip khóa thẻ cho tới khi mở bằng PUK; nếu đúng PIN thì chip giải bọc khóa dữ liệu vào RAM tạm. Sau đó ứng dụng kiểm tra với máy chủ: nếu thẻ vẫn đang dùng PIN mặc định 123456, hộp thoại chống chụp màn hình lập tức bật lên ép sinh viên đổi PIN mới; quá trình đổi PIN này ký bằng chứng chống phát lại và chỉ hoàn tất khi cả chip lẫn máy chủ cùng xác nhận thành công, rồi mới lưu phiên mã hóa AES-256 và xóa mảng PIN tạm.</li>
+            <li><span class="step-tag">Giai đoạn 3 · Đăng xuất tự hủy</span>Khi sinh viên bấm Đăng xuất, ứng dụng ghi đè số 0 vào mảng PIN, xóa sạch kho đệm trên máy và gọi máy chủ hủy ngay token phiên hiện tại.</li>
+          </ol>
+        </div>
+        <div class="cue-next"><span class="cue-label">Chuyển slide:</span>Không chỉ lúc đăng nhập lần đầu, vòng đời phiên khi mở lại máy hay nhập sai mã cũng được kiểm soát chặt như Slide 11.</div>
+      </div>
+    </article>
+
+    <!-- SLIDE 11 -->
+    <article class="slide-card" id="slide-11" data-diagram="1">
+      <div class="slide-hdr">
+        <div>
+          <div class="slide-eyebrow">CHỦ ĐỀ 2 • THIẾT KẾ NỀN TẢNG, KHÓA &amp; XÁC THỰC</div>
+          <h2 class="slide-title">Slide 11 · Vòng đời phiên cục bộ và Cơ chế Auto-Wipe</h2>
+        </div>
+        <div class="slide-pills">
+          <span class="pill pill-diagram">Hình 4 · Máy trạng thái</span>
+          <span class="pill">65 giây</span>
+        </div>
+      </div>
+      <div class="slide-body">
+        <p>Trên Slide 11, nhóm em dùng máy trạng thái bên trái để kiểm soát mọi chuyển dịch của phiên làm việc từ khi mở ứng dụng tới lúc xóa trắng dữ liệu.</p>
+        <div class="diagram-box">
+          <div class="diagram-box-hdr">Chỉ theo các mũi tên chuyển trạng thái từ trên xuống</div>
+          <ol class="diagram-steps">
+            <li><span class="step-tag">Khởi chạy &amp; Kiểm tra môi trường</span>Ngay khi khởi chạy, ứng dụng vào trạng thái Kiểm tra môi trường. Nếu phát hiện máy đã root hoặc có trình gỡ lỗi ở bản phát hành, luồng đi thẳng sang Chặn khởi chạy; nếu sạch, luồng đi vào Chưa đăng nhập.</li>
+            <li><span class="step-tag">Chạm thẻ &amp; Nhập PIN trên chip</span>Khi chạm thẻ và qua được xác thực chữ ký RSA, phiên sang Đã xác thực thẻ rồi rẽ ba nhánh khi nhập PIN: sai PIN 3 lần trên chip sẽ khóa thẻ và quay về Chưa đăng nhập; đúng PIN nhưng là PIN mặc định thì rẽ vào Bắt buộc đổi PIN mặc định cho đến khi đổi đồng bộ hai phía xong mới vào Đang hoạt động; đúng PIN riêng thì vào thẳng Đang hoạt động.</li>
+            <li><span class="step-tag">Mở khóa cục bộ &amp; Auto-Wipe</span>Ở các lần mở app sau, phiên từ Đang hoạt động chuyển vào Mở khóa cục bộ để xác minh PIN bằng PBKDF2 10.000 vòng kèm so sánh thời gian hằng và đối chiếu tiếp trạng thái thẻ. Tại nút rẽ nhánh có bốn khả năng: đúng PIN và thẻ hợp lệ thì quay lại Đang hoạt động; mất kết nối tạm thời vẫn giữ phiên hợp lệ về Đang hoạt động để đảm bảo an toàn vận hành; ngược lại nếu sai PIN cục bộ 3 lần liên tiếp hoặc thẻ bị khóa hay thu hồi trên máy chủ, hệ thống kích hoạt ngay trạng thái Tự động xóa phiên.</li>
+            <li><span class="step-tag">Đăng xuất, đổi thẻ &amp; Dự phòng lỗi kho khóa</span>Tương tự, bấm Đăng xuất hoặc chạm một thẻ sinh viên khác đều kéo ngay sang Tự động xóa phiên để ghi đè số 0 mảng PIN, xóa sạch hồ sơ, ảnh đệm và hủy token. Khung con phía dưới thể hiện riêng cơ chế dự phòng lỗi kho khóa phần cứng: lỗi lần 1 xóa tệp hỏng thử lại, lỗi lần 2 chạy tạm trên RAM mà không ghi tệp rõ.</li>
+          </ol>
+        </div>
+        <div class="cue-next"><span class="cue-label">Chuyển slide:</span>Kết thúc phần nền tảng và xác thực, em xin sang Chủ đề 3 về bảo mật từng nghiệp vụ cụ thể, bắt đầu với Điểm danh ở Slide 12.</div>
+      </div>
+    </article>
+
+    <!-- SLIDE 12 -->
+    <article class="slide-card" id="slide-12" data-diagram="1">
+      <div class="slide-hdr">
+        <div>
+          <div class="slide-eyebrow">CHỦ ĐỀ 3 • THIẾT KẾ BẢO MẬT NGHIỆP VỤ &amp; TRUY VẾT</div>
+          <h2 class="slide-title">Slide 12 · Bảo mật Điểm danh lớp học 5 lớp</h2>
+        </div>
+        <div class="slide-pills">
+          <span class="pill pill-diagram">Hình 7 · Tuần tự 5 lớp</span>
+          <span class="pill">70 giây</span>
+        </div>
+      </div>
+      <div class="slide-body">
+        <p>Điểm danh là nghiệp vụ rất dễ bị gian lận điểm danh hộ hoặc dùng lại biên lai cũ, nên nhóm em thiết kế quy trình kiểm soát năm lớp nối tiếp nhau như biểu đồ tuần tự bên phải.</p>
+        <div class="diagram-box">
+          <div class="diagram-box-hdr">Chỉ vào biểu đồ tuần tự qua 3 khối ghi chú (5 lớp bảo vệ)</div>
+          <ol class="diagram-steps">
+            <li><span class="step-tag">Lớp 1 &amp; 2 · Quyền phiên và Bằng chứng có mặt</span>Trên cùng, sinh viên quét mã QR động xoay vòng hoặc nhập OTP 6 số trong giao diện đã chặn chụp màn hình, rồi gửi yêu cầu kiểm tra trước kèm token phiên lên máy chủ. Máy chủ kiểm tra token hợp lệ, ca học đang mở, sinh viên có đăng ký học phần đó và thẻ còn hoạt động. Trong khung alt đầu tiên: nếu dùng chế độ đầu đọc gửi từ điện thoại hoặc mã QR/OTP sai hay quá hạn, máy chủ từ chối ngay không cho ký biên lai; ngược lại, máy chủ trả mốc thời gian chuẩn cùng khung giờ xác nhận.</li>
+            <li><span class="step-tag">Lớp 3 · Ký số gắn mã nghiệp vụ trên chip</span>Khối giữa là giao tiếp với Phân hệ Thẻ sinh viên: ứng dụng gửi mã ca học, mốc thời gian và khung giờ xuống chip. Chip cập nhật bộ đếm nguyên tử và ký RSA gắn rõ mã loại nghiệp vụ là Điểm danh, giúp kẻ xấu không thể lấy chữ ký điểm danh dùng chéo sang nghiệp vụ mượn sách hay ví.</li>
+            <li><span class="step-tag">Lớp 4 &amp; 5 · Xác minh chữ ký, hạn giờ &amp; chống trùng</span>Ở khối dưới cùng, ứng dụng nộp biên lai điểm danh kèm token chính chủ. Máy chủ kiểm tra lại token, giới hạn độ lệch thời gian tối đa cộng trừ 300 giây và xác minh chữ ký RSA theo khóa công khai trên cơ sở dữ liệu. Trong khung alt cuối: nếu chữ ký sai hoặc sinh viên đã điểm danh buổi này, máy chủ từ chối và giữ nguyên trạng thái; nếu qua đủ năm lớp, bản ghi được lưu kèm ràng buộc duy nhất theo ca học và mã sinh viên để chống ghi trùng.</li>
+          </ol>
+        </div>
+        <div class="cue-next"><span class="cue-label">Chuyển slide:</span>Tiếp theo ở Slide 13 là bài toán chống chụp ảnh phát lại cho mã QR định danh và biên lai thư viện.</div>
+      </div>
+    </article>
+
+    <!-- SLIDE 13 -->
+    <article class="slide-card" id="slide-13" data-diagram="1">
+      <div class="slide-hdr">
+        <div>
+          <div class="slide-eyebrow">CHỦ ĐỀ 3 • THIẾT KẾ BẢO MẬT NGHIỆP VỤ &amp; TRUY VẾT</div>
+          <h2 class="slide-title">Slide 13 · QR Định danh động SSID2 và Thư viện chống phát lại</h2>
+        </div>
+        <div class="slide-pills">
+          <span class="pill pill-diagram">Hình 9 · Chống phát lại</span>
+          <span class="pill">65 giây</span>
+        </div>
+      </div>
+      <div class="slide-body">
+        <p>Slide 13 gồm hai luồng chống phát lại tách biệt trên biểu đồ tuần tự bên phải: nửa trên dành cho mã QR định danh cá nhân và nửa dưới dành cho nghiệp vụ mượn trả sách thư viện.</p>
+        <div class="diagram-box">
+          <div class="diagram-box-hdr">Chỉ vào 2 luồng trên biểu đồ tuần tự bên phải</div>
+          <ol class="diagram-steps">
+            <li><span class="step-tag">Luồng 1 · QR Định danh 30 giây</span>Trước khi tạo mã QR, ứng dụng bật cờ chống chụp màn hình trên hộp thoại và đối chiếu khớp đúng chủ thẻ đang đặt trên đầu đọc. Cứ mỗi 30 giây, ứng dụng yêu cầu chip sinh một số ngẫu nhiên 4 byte mới và ký RSA lên đó để nhúng vào mã QR động. Khi quản trị viên quét mã gửi lên máy chủ, máy chủ kiểm tra đủ bốn điều kiện: hạn hiệu lực 120 giây, trạng thái thẻ, chữ ký RSA và số ngẫu nhiên. Nếu quá hạn, thẻ bị khóa hoặc số ngẫu nhiên này từng được quét trước đó, khung alt rẽ hướng từ chối phát lại ngay; nếu hợp lệ lần đầu, máy chủ đánh dấu số ngẫu nhiên đã sử dụng rồi xác nhận thành công.</li>
+            <li><span class="step-tag">Luồng 2 · Biên lai Thư viện</span>Với thư viện, ứng dụng Android chỉ xem danh mục sách và ẩn danh tính người đang mượn khác, còn toàn bộ mượn và trả thực hiện tại quầy Kiosk PC trong giới hạn tối đa năm cuốn. Quản trị viên thao tác trên Kiosk PC xuống chip trong giao dịch nguyên tử; chip trả chữ ký RSA gắn riêng mã loại Mượn hoặc Trả. Khi nộp biên lai lên máy chủ, khung alt sẽ từ chối ngay mọi biên lai quá 5 phút, cũ hơn mốc giao dịch trước đó hoặc sai mã loại nghiệp vụ, đảm bảo số sách trên chip luôn khớp với cơ sở dữ liệu.</li>
+          </ol>
+        </div>
+        <div class="cue-next"><span class="cue-label">Chuyển slide:</span>Nghiệp vụ nhạy cảm nhất về tài chính là Ví điện tử sẽ được trình bày ở Slide 14.</div>
+      </div>
+    </article>
+
+    <!-- SLIDE 14 -->
+    <article class="slide-card" id="slide-14" data-diagram="1">
+      <div class="slide-hdr">
+        <div>
+          <div class="slide-eyebrow">CHỦ ĐỀ 3 • THIẾT KẾ BẢO MẬT NGHIỆP VỤ &amp; TRUY VẾT</div>
+          <h2 class="slide-title">Slide 14 · Cô lập Ví điện tử theo Java Card Applet Firewall</h2>
+        </div>
+        <div class="slide-pills">
+          <span class="pill pill-diagram">Hình 8 · Cô lập Ví</span>
+          <span class="pill">75 giây</span>
+        </div>
+      </div>
+      <div class="slide-body">
+        <p>Ở Slide 14, toàn bộ phân hệ Ví điện tử được cô lập thành một ứng dụng độc lập trên chip qua cơ chế Java Card Applet Firewall, không dùng chung bộ nhớ, PIN hay khóa RSA với thẻ sinh viên. Biểu đồ bên phải chia làm ba luồng rất rõ ràng.</p>
+        <div class="diagram-box">
+          <div class="diagram-box-hdr">Chỉ vào 3 luồng Thanh toán, Nạp tại quầy và Nạp online trên biểu đồ</div>
+          <ol class="diagram-steps">
+            <li><span class="step-tag">Luồng 1 · Thanh toán trên điện thoại</span>Ở nửa trên, sinh viên phải xác thực mã PIN ví riêng thì chip mới bật cờ cho phép dùng cho đúng một giao dịch; nếu nhập sai đủ 3 lần thì ví tự khóa. Khi ứng dụng gửi số tiền và thời gian xuống, chip xóa ngay cờ cho phép trước khi xử lý, kiểm tra số tiền dương, chống tràn số 32-bit và kiểm tra đủ số dư. Nếu không đủ, nhánh alt giữ nguyên hoàn toàn số dư. Khi hợp lệ, chip trừ tiền nguyên tử và ký biên lai 13 byte gửi lên máy chủ lưu sao kê. Nếu lúc này điện thoại bị mất mạng, ứng dụng hiển thị rõ trạng thái Chưa đồng bộ máy chủ chứ không trừ tiền lần hai hay im lặng bỏ qua.</li>
+            <li><span class="step-tag">Luồng 2 · Chặn lệnh nạp từ app &amp; Nạp có chữ ký tại quầy</span>Nhìn xuống phần giữa: nhánh alt đầu tiên thể hiện nếu điện thoại gửi thẳng lệnh nạp xuống chip thì cổng kiểm soát máy chủ chặn ngay, vì chỉ nhà phát hành mới được ghi tiền. Để nạp tiền hợp lệ tại quầy quản trị trên thẻ vật lý: quản trị viên xác thực PIN ví rồi xin chip một thử thách ngẫu nhiên 8 byte chỉ dùng một lần; sau đó máy chủ dùng khóa bí mật nhà phát hành ký duyệt lên thử thách cùng số tiền cần nạp rồi gửi chữ ký xuống chip. Tại đây chip đối chiếu chữ ký duyệt và kiểm tra trần số dư 50 triệu đồng: giả hoặc vượt trần thì từ chối và hủy thử thách, hợp lệ mới cộng tiền nguyên tử và ký biên lai lưu cơ sở dữ liệu.</li>
+            <li><span class="step-tag">Luồng 3 · Nạp online qua cổng thanh toán thử nghiệm</span>Ở phần cuối, sinh viên tạo lệnh nạp bằng phiên của mình và nhận mã lệnh ngẫu nhiên 12 ký tự, hạn 15 phút, rồi thanh toán trên trang cổng thử nghiệm. Cổng báo về máy chủ bằng thông báo ký HMAC-SHA256 kèm thời điểm; chữ ký sai, quá 300 giây, sai số tiền hay dùng lại mã giao dịch đều bị từ chối, còn thông báo lặp lại không làm gì thêm. Sau đó sinh viên đặt đúng thẻ của mình lên đầu đọc và nhập PIN ví, máy chủ mới ghi tiền bằng thử thách một lần và chữ ký nhà phát hành như ở quầy. Nếu mất phản hồi giữa chừng, lần sau máy chủ đọc nhật ký trên chip để đối soát nên không bao giờ nạp đôi.</li>
+          </ol>
+        </div>
+        <div class="cue-next"><span class="cue-label">Chuyển slide:</span>Để hoàn tất Chủ đề 3, Slide 15 trình bày cách quản lý vòng đời thẻ và lưu vết kiểm toán toàn hệ thống.</div>
+      </div>
+    </article>
+
+    <!-- SLIDE 15 -->
+    <article class="slide-card" id="slide-15" data-diagram="0">
+      <div class="slide-hdr">
+        <div>
+          <div class="slide-eyebrow">CHỦ ĐỀ 3 • THIẾT KẾ BẢO MẬT NGHIỆP VỤ &amp; TRUY VẾT</div>
+          <h2 class="slide-title">Slide 15 · Nhật ký kiểm toán và Vòng đời thẻ</h2>
+        </div>
+        <div class="slide-pills"><span class="pill">45 giây</span></div>
+      </div>
+      <div class="slide-body">
+        <p>Bảng trên Slide 15 tóm tắt năm trạng thái trong vòng đời một thẻ sinh viên. Thẻ mới phát hành ở trạng thái Đang hoạt động kèm mã PUK 8 số riêng và cờ ép đổi PIN mặc định ở lần đăng nhập đầu. Nhập sai PIN ba lần, thẻ chuyển sang Khóa PIN và chỉ quản trị viên dùng PUK mở lại tại quầy; nếu nhập sai PUK năm lần thì thẻ khóa vĩnh viễn.</p>
+        <p>Khi sinh viên báo mất thẻ, quản trị viên thu hồi mềm để giữ nguyên toàn bộ lịch sử giao dịch phục vụ đối soát, nhưng thẻ không thể kích hoạt lại và mọi thao tác đăng nhập, nạp tiền, thanh toán ví hay mượn sách trên thẻ đã thu hồi hoặc hết hạn đều bị từ chối. Cuối cùng, khi cấp lại thẻ, hệ thống sinh cặp khóa RSA mới và đặt lại quy trình ép đổi PIN. Song song với vòng đời đó, mọi thao tác của quản trị viên đều ghi rõ người thực hiện và thẻ đích vào nhật ký quản trị, còn các giao dịch điểm danh, ví, thư viện và đổi PIN đều ghi vào nhật ký giao dịch thẻ kèm chữ ký số RSA để chống chối bỏ.</p>
+        <div class="cue-next"><span class="cue-label">Chuyển slide:</span>Sau ba chủ đề phân tích và thiết kế, em xin chuyển sang Chủ đề 4 ở Slide 16 để trình bày các bằng chứng kiểm chứng thiết kế.</div>
+      </div>
+    </article>
+
+    <!-- SLIDE 16 -->
+    <article class="slide-card" id="slide-16" data-diagram="0">
+      <div class="slide-hdr">
+        <div>
+          <div class="slide-eyebrow">CHỦ ĐỀ 4 • KIỂM CHỨNG &amp; PHÒNG THỦ 4 LỚP</div>
+          <h2 class="slide-title">Slide 16 · Bằng chứng Kiểm thử Tự động (Unit và Regression Test)</h2>
+        </div>
+        <div class="slide-pills"><span class="pill">45 giây</span></div>
+      </div>
+      <div class="slide-body">
+        <p>Để chắc chắn các thiết kế an toàn và bảo mật ở trên chạy đúng như kỳ vọng chứ không chỉ nằm trên sơ đồ, nhóm em xây dựng bộ kiểm thử tự động gồm 38 ca kiểm thử bảo mật Android và 116 ca kiểm thử hồi quy cho máy chủ cầu nối cùng thẻ ảo.</p>
+        <p>Bảng trên slide cho thấy sáu nhóm thuộc tính cốt lõi đều đã kiểm chứng đạt, bao gồm: không hạ cấp kho mã hóa ra tệp bản rõ khi lỗi Keystore; bản phát hành tự thoát trên máy root hoặc có trình gỡ lỗi, khóa cứng FLAG_SECURE và che bí mật lệnh thẻ; ghi đè xóa sạch mã PIN và mảng tạm dẫn xuất khóa trên RAM; chuẩn hóa PIN 6 số và che toàn bộ byte PIN trên màn hình giám sát lệnh thẻ; từ chối sửa hồ sơ vượt quyền cùng khóa ngoài hệ thống; và cuối cùng là bảo toàn dữ liệu EEPROM cùng bộ đếm thử PIN/PUK qua chu kỳ khởi động lại.</p>
+        <div class="cue-next"><span class="cue-label">Chuyển slide:</span>Tiếp nối kiểm thử tự động, Slide 17 là kết quả kiểm chứng trực tiếp trên máy Android thật.</div>
+      </div>
+    </article>
+
+    <!-- SLIDE 17 -->
+    <article class="slide-card" id="slide-17" data-diagram="0">
+      <div class="slide-hdr">
+        <div>
+          <div class="slide-eyebrow">CHỦ ĐỀ 4 • KIỂM CHỨNG &amp; PHÒNG THỦ 4 LỚP</div>
+          <h2 class="slide-title">Slide 17 · Kiểm chứng Bảo mật OWASP MASTG trên Thiết bị thật</h2>
+        </div>
+        <div class="slide-pills"><span class="pill">40 giây</span></div>
+      </div>
+      <div class="slide-body">
+        <p>Trên Slide 17 là kết quả kiểm chứng gói cài đặt phát hành trên điện thoại thật Samsung SM-A366B chạy Android 17 theo ba hạng mục của chuẩn OWASP MASTG, và cả ba hạng mục đều chặn được rủi ro.</p>
+        <p>Cụ thể, ở hạng mục ATK-01 kiểm tra thư mục lưu trữ cục bộ, tệp phiên được mã hóa hoàn toàn bằng AES-256-GCM/SIV và không có tệp bản rõ nào xuất hiện. Ở hạng mục ATK-04 quét 302 dòng nhật ký tiến trình đang chạy trên thiết bị thật, kết quả thu được là 0 dòng lộ mã PIN hay khóa phiên. Ở hạng mục ATK-05 phân tích gói APK phát hành dung lượng 9,9 MB, cấu hình đã tắt sao lưu qua ADB và bật làm rối mã, rút gọn tài nguyên R8 đúng theo thiết kế.</p>
+        <div class="cue-next"><span class="cue-label">Chuyển slide:</span>Slide 18 đối chiếu lại kết quả này với 12 yêu cầu an toàn và bảo mật của đề tài.</div>
+      </div>
+    </article>
+
+    <!-- SLIDE 18 -->
+    <article class="slide-card" id="slide-18" data-diagram="0">
+      <div class="slide-hdr">
+        <div>
+          <div class="slide-eyebrow">CHỦ ĐỀ 4 • KIỂM CHỨNG &amp; PHÒNG THỦ 4 LỚP</div>
+          <h2 class="slide-title">Slide 18 · Tổng hợp Yêu cầu An toàn và Bảo mật đã Đáp ứng</h2>
+        </div>
+        <div class="slide-pills"><span class="pill">40 giây</span></div>
+      </div>
+      <div class="slide-body">
+        <p>Bảng trên Slide 18 gom 12 yêu cầu an toàn và bảo mật từ SR-01 đến SR-12 thành bốn nhóm ngắn gọn để dễ rà soát mức độ đáp ứng. Nhóm một (SR-01 và SR-02) lo bảo mật dữ liệu trên chip bằng mã hóa phong bì và trên Android bằng kho AES-256 cùng xóa RAM. Nhóm hai (SR-03 đến SR-06) bao phủ kiểm soát kênh truyền, xác thực hai yếu tố và phân quyền lệnh đặc quyền.</p>
+        <p>Nhóm ba (SR-07, SR-08 và SR-10) xử lý chống phát lại biên lai, cô lập ví điện tử và giới hạn thử sai PIN 3 lần, PUK 5 lần, quản trị 5 lần. Nhóm bốn (SR-09, SR-11 và SR-12) đảm bảo truy vết kiểm toán, phòng vệ nền tảng Android và chặn giao dịch trên thẻ đã thu hồi hoặc hết hạn.</p>
+        <div class="cue-next"><span class="cue-label">Chuyển slide:</span>Toàn bộ 12 yêu cầu và các lớp phòng vệ này hội tụ lại trong sơ đồ Kiến trúc Phòng thủ 4 lớp ở Slide 19.</div>
+      </div>
+    </article>
+
+    <!-- SLIDE 19 -->
+    <article class="slide-card" id="slide-19" data-diagram="1">
+      <div class="slide-hdr">
+        <div>
+          <div class="slide-eyebrow">CHỦ ĐỀ 4 • KIỂM CHỨNG &amp; PHÒNG THỦ 4 LỚP</div>
+          <h2 class="slide-title">Slide 19 · Kiến trúc Phòng thủ 4 lớp: An toàn và Bảo mật</h2>
+        </div>
+        <div class="slide-pills">
+          <span class="pill pill-diagram">Hình 10 · Phòng thủ 4 lớp</span>
+          <span class="pill">75 giây</span>
+        </div>
+      </div>
+      <div class="slide-body">
+        <p>Slide 19 là bức tranh tổng hợp toàn bộ kiến trúc bảo vệ hệ thống theo chiều sâu bốn lớp, đi từ các tác nhân đe dọa và sự cố bên trái hướng tới ba nhóm tài sản lõi ở khối đen bên phải.</p>
+        <div class="diagram-box">
+          <div class="diagram-box-hdr">Chỉ vào sơ đồ từ trái sang phải qua 2 trụ cột và 4 lớp</div>
+          <ol class="diagram-steps">
+            <li><span class="step-tag">Bên trái · Tác nhân đe dọa &amp; Sự cố</span>Khối ngoài cùng bên trái gom năm nguy cơ chính tác động vào hệ thống: nghe lén mạng nội bộ, thẻ giả và phát lại biên lai, thiết bị root hoặc trình gỡ lỗi, lỗi kho khóa phần cứng và tình huống rút thẻ đột ngột giữa giao dịch.</li>
+            <li><span class="step-tag">Trụ cột trên · Bảo mật chiều sâu</span>Nhánh mũi tên đen phía trên chống nghe lén, giả mạo và cô lập quyền qua bốn lớp: Lớp 1 trên Kênh truyền tắt CORS, chặn chuyển hướng, bỏ proxy, gắn token phiên và chữ ký RSA; Lớp 2 trên Android (38 ca test) chặn root và gỡ lỗi ở bản phát hành, bật R8, chống chụp màn hình toàn app và xóa PIN trên RAM; Lớp 3 ở Máy chủ Cầu nối xác thực RSA theo cơ sở dữ liệu, băm mật khẩu 120.000 vòng, che PIN trên nhật ký và chặn lệnh đặc quyền (403); Lớp 4 trên Chip Java Card dùng tường lửa tách phân hệ Thẻ SV khỏi Ví, mã hóa phong bì DEK, sinh IV/nonce mới và ép nạp tiền ký phát hành.</li>
+            <li><span class="step-tag">Trụ cột dưới · An toàn chịu lỗi</span>Nhánh mũi tên xanh phía dưới chống hỏng dữ liệu, dự phòng sự cố và giữ nhất quán qua bốn lớp song song: Lớp 1 Kết nối không tự gửi lại lệnh ghi khi đứt mạng để tránh trừ tiền hoặc ghi trùng; Lớp 2 Lưu trữ máy dùng kho AES-256, tắt sao lưu ADB và khi lỗi Keystore thì tự chuyển sang RAM không ghi tệp rõ; Lớp 3 SQLite (116 ca kiểm tra) siết khóa ngoại, ghi bền vững, truy vấn chỉ đọc và ràng buộc duy nhất chống ghi trùng; Lớp 4 EEPROM Chip bọc bằng giao dịch nguyên tử tự hoàn tác khi rút thẻ, giữ trần ví 50 triệu và xóa bộ nhớ tạm khi ngắt thẻ.</li>
+            <li><span class="step-tag">Bên phải · Tài sản lõi được bảo vệ</span>Cả hai trụ cột hội tụ về khối đen bên phải để bảo vệ an toàn và toàn vẹn cho ba tài sản quan trọng nhất: khóa bí mật RSA-1024 và DEK, hồ sơ cùng ảnh sinh viên, và số dư cùng sao kê Ví điện tử.</li>
+          </ol>
+        </div>
+        <div class="cue-next"><span class="cue-label">Chuyển slide:</span>Để minh họa ba thành phần phối hợp thực tế ra sao, mời thầy xem Slide 20.</div>
+      </div>
+    </article>
+
+    <!-- SLIDE 20 -->
+    <article class="slide-card" id="slide-20" data-diagram="0">
+      <div class="slide-hdr">
+        <div>
+          <div class="slide-eyebrow">TỔNG KẾT &amp; THỰC NGHIỆM</div>
+          <h2 class="slide-title">Slide 20 · Luồng hoạt động thực tế: 3 tình huống bảo mật</h2>
+        </div>
+        <div class="slide-pills"><span class="pill">45 giây</span></div>
+      </div>
+      <div class="slide-body">
+        <p>Slide 20 tóm tắt luồng phối hợp giữa Ứng dụng Android, Cổng Quản trị trên máy tính và bộ kiểm thử tự động qua ba tình huống hoạt động điển hình.</p>
+        <p>Tình huống thứ nhất là xác thực hai yếu tố và che bí mật: khi chạm thẻ trên đầu đọc, ứng dụng chạy thử thách RSA và xác thực PIN hai yếu tố, đồng thời màn hình giám sát lệnh thẻ trên Cổng Quản trị tự động che kín toàn bộ các byte PIN. Tình huống thứ hai là cô lập Ví điện tử: trên ứng dụng Android, sinh viên tạo lệnh nạp online, thanh toán trên cổng thử nghiệm rồi nhập PIN ví để máy chủ ghi tiền lên thẻ bằng chữ ký nhà phát hành, còn thao tác Thanh toán bắt buộc nhập mã PIN ví độc lập tách khỏi phiên thẻ sinh viên. Tình huống thứ ba là ngẫu nhiên hóa bản mã và kiểm chứng tự động: khi cập nhật lại cùng một hồ sơ qua Cổng Quản trị, dữ liệu trên chip đổi hoàn toàn bản mã nhờ sinh IV 16 byte ngẫu nhiên mới, đi cùng bộ kiểm thử xác minh 74 ca kiểm thử đơn vị Android và 126 ca hồi quy cầu nối, chip thẻ.</p>
+        <div class="cue-next"><span class="cue-label">Chuyển slide:</span>Em xin phép chốt lại toàn bộ bài báo cáo ở Slide 21.</div>
+      </div>
+    </article>
+
+    <!-- SLIDE 21 -->
+    <article class="slide-card" id="slide-21" data-diagram="0">
+      <div class="slide-hdr">
+        <div>
+          <div class="slide-eyebrow">TỔNG KẾT &amp; THỰC NGHIỆM</div>
+          <h2 class="slide-title">Slide 21 · Tổng kết Kiến trúc An toàn và Bảo mật</h2>
+        </div>
+        <div class="slide-pills"><span class="pill">40 giây</span></div>
+      </div>
+      <div class="slide-body">
+        <p>Nhìn lại toàn bộ quá trình phân tích và thiết kế hệ thống SmartStudentID, nhóm em đúc kết ba kết quả chính ở Slide 21. Về trụ cột An toàn, dữ liệu luôn giữ trạng thái nhất quán nhờ giao dịch nguyên tử trên chip tự hoàn tác khi rút thẻ giữa chừng, trần ví 50 triệu đồng, cơ chế dự phòng RAM khi lỗi kho khóa và ràng buộc duy nhất chống ghi trùng trên cơ sở dữ liệu.</p>
+        <p>Về trụ cột Bảo mật, hệ thống tách quản trị sang máy tính, kết hợp xác thực hai yếu tố RSA và PIN, mã hóa phong bì DEK, tường lửa tách ví, điểm danh năm lớp, chống phát lại QR 30 giây và phòng vệ toàn diện bản phát hành Android. Về kiểm chứng, toàn bộ thiết kế đã vượt qua 38 ca kiểm thử Android, 116 ca hồi quy cầu nối, thẻ ảo cùng thực nghiệm sạch trên máy thật SM-A366B, đáp ứng đầy đủ 12 yêu cầu an toàn và bảo mật xuyên suốt từ điện thoại tới chip thẻ.</p>
+        <div class="cue-next"><span class="cue-label">Chuyển slide:</span>Em xin chuyển sang slide kết thúc.</div>
+      </div>
+    </article>
+
+    <!-- SLIDE 22 -->
+    <article class="slide-card" id="slide-22" data-diagram="0">
+      <div class="slide-hdr">
+        <div>
+          <div class="slide-eyebrow">KẾT THÚC</div>
+          <h2 class="slide-title">Slide 22 · Cảm ơn thầy/cô đã lắng nghe!</h2>
+        </div>
+        <div class="slide-pills"><span class="pill">15 giây</span></div>
+      </div>
+      <div class="slide-body">
+        <p>Phần trình bày phân tích và thiết kế an toàn, bảo mật cho hệ thống SmartStudentID của nhóm em xin phép khép lại tại đây. Em cảm ơn thầy và các bạn đã dành thời gian lắng nghe. Nhóm em rất mong nhận được nhận xét của thầy và sẵn sàng trả lời các câu hỏi vấn đáp ạ.</p>
+      </div>
+    </article>
+  </main>
+</div>
+
+<script>
+(function () {
+  var btnAll = document.getElementById('btnAll');
+  var btnDiagrams = document.getElementById('btnDiagrams');
+  var btnSmall = document.getElementById('btnSmall');
+  var btnLarge = document.getElementById('btnLarge');
+  var btnPrint = document.getElementById('btnPrint');
+  var cards = document.querySelectorAll('.slide-card');
+  var fontSize = 16;
+
+  btnAll.addEventListener('click', function () {
+    btnAll.classList.add('active');
+    btnDiagrams.classList.remove('active');
+    cards.forEach(function (c) { c.classList.remove('hidden-by-filter'); });
+  });
+
+  btnDiagrams.addEventListener('click', function () {
+    btnDiagrams.classList.add('active');
+    btnAll.classList.remove('active');
+    cards.forEach(function (c) {
+      if (c.getAttribute('data-diagram') === '1') {
+        c.classList.remove('hidden-by-filter');
+      } else {
+        c.classList.add('hidden-by-filter');
+      }
+    });
+  });
+
+  btnSmall.addEventListener('click', function () {
+    if (fontSize > 13) {
+      fontSize -= 1;
+      document.documentElement.style.setProperty('--font-size', fontSize + 'px');
+    }
+  });
+
+  btnLarge.addEventListener('click', function () {
+    if (fontSize < 22) {
+      fontSize += 1;
+      document.documentElement.style.setProperty('--font-size', fontSize + 'px');
+    }
+  });
+
+  btnPrint.addEventListener('click', function () {
+    window.print();
+  });
+})();
+</script>
+</body>
+</html>

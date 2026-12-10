@@ -7,7 +7,7 @@
 1. Khóa dữ liệu (DEK) AES-128 ngẫu nhiên không nằm cạnh bản mã trên EEPROM. `PinCryptoManager` bọc DEK bằng hai khóa riêng biệt dẫn xuất từ `SHA-1(salt || PIN)` và `SHA-1(salt || "PUK" || PUK)`, sau đó nạp DEK vào khóa tạm `CLEAR_ON_DESELECT` trên RAM khi xác thực thành công. Đổi PIN (`INS 0x11`) chỉ bọc lại DEK trong giao dịch nguyên tử.
 2. Mỗi lần ghi hồ sơ (`INS 0x20`), cả applet thật và thẻ ảo đều sinh IV ngẫu nhiên 16 byte mới theo định dạng `IV || AES-128-CBC(hồ sơ || PKCS#7)`. Hai lần ghi cùng nội dung tạo ra hai bản mã khác nhau. Dung lượng hồ sơ tối đa là 239 byte để vừa vùng đệm 256 byte.
 3. Ảnh đại diện trên thẻ thật được mã hóa AES-128-CTR với khóa ảnh riêng bọc dưới DEK và nonce 8 byte sinh mới mỗi lần ghi từ offset `0` (`INS 0x22`).
-4. Mã PUK 8 chữ số được sinh riêng cho từng thẻ khi phát hành và nạp một lần qua `INS 0x16` (yêu cầu đã xác thực PIN). Thẻ chưa cá nhân hóa PUK trả lỗi `6985` cho mọi lệnh `INS 0x12`, không dùng PUK chung `88888888`.
+4. Mã PUK 8 chữ số được sinh riêng cho từng thẻ khi phát hành và nạp một lần qua `INS 0x16` (yêu cầu đã xác thực PIN). Thẻ chưa cá nhân hóa PUK trả lỗi `6985` cho mọi lệnh `INS 0x12`, không dùng PUK chung `88888888`. Trên Web Console, quản trị viên không nhập PUK: khi khóa, mở khóa hay sửa hồ sơ thẻ, họ nhập lại mật khẩu quản trị của mình, máy chủ tự lấy PUK riêng của thẻ gửi xuống chip; PUK không còn trả ra trong JSON danh sách và chi tiết thẻ, mật khẩu sai bị từ chối trước khi chạm chip (không tiêu lượt thử PUK) và ghi `ADMIN_REAUTH_FAILED`.
 5. `SmartCampusApplet` (`...06 01`) và `BankWalletApplet` (`...07 01`) tách biệt bằng tường lửa applet của Java Card với mã PIN, cặp khóa RSA-1024 và bộ đếm thử riêng. Lệnh thanh toán hoặc nạp tiền trên ví đều yêu cầu xác thực PIN mới cho từng giao dịch (`transactionAuthorized[0]`).
 6. Lệnh nạp tiền trên thẻ vật lý (`INS 0x40`) chỉ chấp nhận dữ liệu khi kèm chữ ký `SHA1withRSA` của khóa phát hành phủ lên thử thách ngẫu nhiên 8 byte dùng một lần lấy từ `INS 0x43`, ghép với số tiền và thời điểm.
 7. Biên lai `INS 0x31` và `INS 0x32` ký trên `INS || P1 || payload`, ngăn việc dùng chữ ký mượn sách làm giả chữ ký điểm danh hoặc trả sách.
@@ -25,7 +25,7 @@
 ### Trên máy chủ cầu nối (BridgeServer & DatabaseManager)
 
 1. Tài khoản quản trị băm mật khẩu bằng `PBKDF2WithHmacSHA256` (120.000 vòng, salt ngẫu nhiên 16 byte), đối chiếu bằng `MessageDigest.isEqual` và tự động nâng cấp từ SHA-256 cũ khi đăng nhập.
-2. Trang đăng nhập quản trị không hiển thị mật khẩu mặc định. Đăng nhập bằng `admin123` bắt buộc đổi mật khẩu trước khi gọi mọi API quản trị khác (`403 PASSWORD_CHANGE_REQUIRED`), đồng thời chặn đặt lại mật khẩu là `admin123` hoặc trùng mật khẩu cũ. Sai 5 lần liên tiếp cho cùng tên đăng nhập và IP bị khóa 5 phút (`429 TOO_MANY_ATTEMPTS`).
+2. Trang đăng nhập quản trị không hiển thị mật khẩu mặc định. Đăng nhập bằng `admin123` không còn bị ép đổi mật khẩu (đã bỏ theo yêu cầu để thuận tiện demo); quản trị viên tự đổi qua nút đổi mật khẩu, và khi đổi thì máy chủ chặn đặt lại là `admin123` hoặc trùng mật khẩu cũ. Sai 5 lần liên tiếp cho cùng tên đăng nhập và IP bị khóa 5 phút (`429 TOO_MANY_ATTEMPTS`).
 3. Phiên sinh viên xác thực bằng thử thách RSA 16 byte một lần (`POST /api/auth/challenge` và `POST /api/auth/verify-challenge`). Máy chủ chỉ kiểm chữ ký bằng khóa công khai đã lưu trong bảng `cards` (hoặc khóa thẻ ảo đang nạp khi không có đầu đọc PC/SC), không tin khóa công khai do thẻ vật lý tự khai. Thẻ bị khóa PIN hoặc bị quản trị khóa trả về `6983` ở lệnh `INS 0x14`.
 4. Các API đọc dữ liệu (`GET /api/attendance`, `GET /api/attendance/active-sessions`, `GET /api/books`, `GET /api/wallet`), `POST /api/attendance/precheck`, `POST /api/books` và các lệnh APDU sau đăng nhập trên `/api/apdu` yêu cầu `studentToken` (`requireViewer`) khớp đúng mã sinh viên.
 5. `POST /api/apdu` chặn các lệnh đặc quyền (`INS 0x12`, `0x16`, `0x40`, `0x43`) đối với mọi yêu cầu gửi qua cổng APDU. Những lệnh ngoài nhóm trước đăng nhập bị từ chối bằng `403 CARD_NOT_ISSUED` khi thẻ trên đầu đọc là thẻ trắng chưa phát hành.
@@ -33,7 +33,7 @@
 7. Xác minh QR định danh `SSID2` tại `POST /api/identity/verify-qr` chỉ cho phép quản trị viên gọi, kiểm tra trạng thái thẻ `ACTIVE`, giới hạn thời gian `120` giây và chặn phát lại qua `consumedIdentityQrNonces`.
 8. Biên lai mượn và trả sách trên `POST /api/books` kiểm tra lệch giờ tối đa 300 giây so với máy chủ (`409 STALE_RECEIPT`) và đối chiếu mốc thời gian gần nhất của cuốn sách (`409 REPLAYED_RECEIPT`). `GET /api/books` ẩn thông tin sinh viên mượn khác khi người gọi là sinh viên; `GET /api/status` ẩn ngày sinh và lớp với phiên chưa đăng nhập quản trị.
 9. APDU Monitor và trường `command` trong phản hồi JSON của `/api/apdu` che toàn bộ byte dữ liệu của các lệnh `0x10`, `0x11`, `0x12` và `0x16 P1=00` thành `**`.
-10. `/api/load-scr` kiểm tra đường dẫn chuẩn hóa để chỉ đọc tệp trong thư mục `javacard-applet/scripts` (`400 BAD_SCRIPT_PATH`). SQL Explorer ở `/api/db/query` áp đặt `PRAGMA query_only = ON`, chỉ nhận một câu lệnh bắt đầu bằng `SELECT`, `WITH`, `PRAGMA` hoặc `EXPLAIN`, giới hạn 5 giây và 200 dòng. `BridgeServer` không gửi header CORS.
+10. `/api/load-scr` kiểm tra đường dẫn chuẩn hóa để chỉ đọc tệp trong thư mục `javacard-applet/scripts` (`400 BAD_SCRIPT_PATH`). SQL Explorer ở `/api/db/query` áp đặt `PRAGMA query_only = ON`, chỉ nhận một câu lệnh bắt đầu bằng `SELECT`, `WITH`, `PRAGMA` hoặc `EXPLAIN`, giới hạn 5 giây và 200 dòng. Cột `cards.puk` chỉ chứa PUK đã niêm phong AES-256-GCM (tiền tố `enc1:`, dữ liệu kèm là MSSV) bằng khóa trong `bridge-server/data/card-secret.properties` (không đưa vào git), nên SQL Explorer, `/api/db/download` hay bản sao `smartcard.db` không lộ PUK; PUK dạng rõ của bản cũ được niêm phong khi máy chủ khởi động. `BridgeServer` không gửi header CORS.
 
 ### Trên ứng dụng Android
 
@@ -45,6 +45,19 @@
 6. PIN xác thực phiên cục bộ băm bằng `PBKDF2WithHmacSHA256` kèm salt ngẫu nhiên 16 byte và đối chiếu bằng `MessageDigest.isEqual`. Nhập sai 3 lần tự động xóa sạch phiên và bộ nhớ đệm (`Auto-Wipe`).
 7. `PinSessionManager` và `ApduClient` lưu bản sao PIN tạm bằng `char[]` và ghi đè bằng ký tự `\0` khi đăng xuất hoặc đổi thẻ; `CryptoManager` xóa `PBEKeySpec`, `pinChars` và `rawKey` trong khối `finally`. Khi đăng xuất, Android gọi `POST /api/auth/student-logout` để hủy token trên cầu nối.
 8. Mã nguồn Android không chứa lệnh gọi `android.util.Log` và bật làm rối mã R8 kèm luật loại bỏ `Log.d/v/i` ở bản release. Giao dịch ví chưa gửi được lên máy chủ hiển thị trạng thái "Chưa đồng bộ máy chủ".
+
+### Nạp tiền online qua cổng thanh toán (môi trường thử nghiệm)
+
+1. Điện thoại không bao giờ tự ghi tiền lên chip: `POST /api/apdu` vẫn chặn `INS 0x40`/`0x43`. Ứng dụng chỉ tạo lệnh nạp (`POST /api/wallet/topup-orders`) và yêu cầu máy chủ nạp các lệnh đã thanh toán (`POST /api/wallet/topup-orders/claim`). Cả hai đường dẫn đều cần `studentToken` của chính sinh viên; phiên quản trị bị từ chối (`403 STUDENT_ONLY`).
+2. Lệnh nạp do máy chủ tạo, có mã 12 ký tự sinh bằng `SecureRandom` (không đoán được), số tiền 10.000 – 5.000.000 đ theo bước 1.000 đ, hạn 15 phút. Mỗi sinh viên có tối đa 3 lệnh đang chờ thanh toán (`429 TOO_MANY_OPEN_ORDERS`). Thẻ bị thu hồi, hết hạn hoặc khóa không tạo được lệnh (`403 CARD_NOT_ACTIVE`).
+3. Chỉ máy chủ quyết định lệnh đã thanh toán, dựa trên thông báo của cổng thanh toán tại `POST /api/payment-gateway/webhook`. Thông báo phải có chữ ký `HMAC-SHA256(timestamp + "." + body)` đúng với khóa bí mật của cổng (so sánh bằng `MessageDigest.isEqual`), thời điểm lệch không quá 300 giây, thân JSON đúng định dạng chặt và đúng số tiền của lệnh. Lệnh hết hạn bị từ chối (`410 ORDER_EXPIRED`).
+4. Chống ghi nhận trùng: cổng gửi lại cùng giao dịch thì máy chủ trả "trùng" và không đổi gì; một mã giao dịch của cổng (`gateway_txn_id` `UNIQUE`) không dùng được cho lệnh khác (`409 TXN_ALREADY_USED`); lệnh đã thanh toán không nhận giao dịch thứ hai (`409 ALREADY_PAID`).
+5. Ghi lên chip vẫn theo đúng đường của nhà phát hành: máy chủ chỉ nạp vào thẻ của chính chủ lệnh đang nằm trên đầu đọc (`409 CARD_NOT_ON_READER`), xác thực PIN ví do sinh viên nhập, xin thử thách một lần `INS 0x43`, gửi `INS 0x40` kèm chữ ký phát hành và chỉ đánh dấu lệnh "Đã nạp" khi biên lai 13 byte của chip hợp lệ. Lệnh làm số dư vượt 50.000.000 đ giữ nguyên trạng thái "Đã thanh toán".
+6. Mất phản hồi giữa chừng không gây nạp đôi: lệnh chuyển sang "Đang đối soát"; lần nạp sau máy chủ đọc nhật ký giao dịch trên chip (`INS 0x33`) để xác định tiền đã vào thẻ hay chưa rồi mới nạp lại.
+7. Mỗi bước có nhật ký kiểm toán trong `admin_audit_logs`: `ONLINE_TOPUP_PAID`, `ONLINE_TOPUP_APPLIED`, `ONLINE_TOPUP_RECONCILED`. Sao kê ghi đối tác "Nạp online (cổng thử nghiệm)" kèm mã giao dịch `FT…`.
+8. Trang cổng thử nghiệm `/sandbox-bank/pay` hiện băng đỏ "MÔI TRƯỜNG THỬ NGHIỆM – không chuyển tiền thật", thoát ký tự HTML mọi dữ liệu hiển thị, gửi header `Content-Security-Policy`, `X-Frame-Options: DENY`, `nosniff`, `no-store`, `no-referrer`, và cũng chỉ thanh toán qua đúng đường thông báo có chữ ký ở mục 3.
+9. Trên Android, ứng dụng tự dựng đường dẫn tới cổng thanh toán từ địa chỉ máy chủ đang dùng và mã lệnh đã kiểm tra định dạng (`OnlineTopUp.paymentPageUrl`), không mở URL lấy từ phản hồi. Bàn phím PIN ví khi nạp vào thẻ dùng `char[]` xóa `\0` và bật `FLAG_SECURE`.
+10. Khóa bí mật HMAC nằm trong `bridge-server/data/payment-gateway.properties` (sinh ngẫu nhiên 32 byte lần đầu dùng) và đã được đưa vào `.gitignore` cùng `issuer-rsa.properties`.
 
 ## Giới hạn còn lại
 
@@ -72,9 +85,21 @@
 6. `BaseSecureActivity` chỉ kiểm tra root và debugger một lần duy nhất cho cả vòng đời tiến trình (`environmentChecked`), dễ bỏ qua debugger hoặc Frida gắn vào sau khi ứng dụng đã mở. Thư mục chia sẻ của `FileProvider` trong `file_paths.xml` còn mở toàn bộ `cache-path` cho chức năng chụp ảnh đã ẩn.
 7. Màn đổi PIN ví không chặn đặt lại PIN mặc định `123456`.
 
+### Mật khẩu quản trị mặc định
+
+1. Tài khoản `admin` / `admin123` dùng được ngay mà không bị ép đổi. Khi triển khai phải đổi mật khẩu này trước khi đưa máy chủ vào mạng, vì ai biết mật khẩu mặc định cũng vào được Web Console với toàn quyền.
+
+### Nạp tiền online
+
+1. Cổng thanh toán hiện là cổng thử nghiệm chạy ngay trên `BridgeServer`: khi `sandbox.enabled=true` (mặc định), ai biết mã lệnh cũng "thanh toán" được bằng tiền giả và tiền đó vào ví thật. Khi triển khai bắt buộc đặt `sandbox.enabled=false` và nối cổng thanh toán thật dùng khóa do cổng cấp.
+2. Khóa HMAC lưu dạng rõ trong `payment-gateway.properties`, chưa có KeyStore/HSM và chưa có quy trình xoay vòng; người đọc được tệp này giả được thông báo "đã thanh toán".
+3. Đường thông báo của cổng đi qua HTTP thuần cùng mạng LAN (xem `R01`), chưa giới hạn địa chỉ IP nguồn của cổng.
+4. Tiền đã thanh toán nhưng chưa nạp vào thẻ nằm ở máy chủ. Thẻ bị mất, thu hồi hoặc hết hạn thì sinh viên phải ra quầy để xử lý số tiền này; chưa có luồng hoàn tiền tự động.
+5. Đối soát dựa trên nhật ký chip 10 mục và thời điểm tăng dần. Nếu lệnh "Đang đối soát" đã trôi khỏi nhật ký, lệnh giữ nguyên trạng thái chờ quầy xử lý. Bản ghi đối soát trên đầu đọc PC/SC không có số dư và biên lai (`verified_by_server = 0`).
+
 ### Lưu trữ khóa trên máy chủ và khác biệt của thẻ ảo
 
-1. Mã PUK và `default_pin` lưu dạng rõ trong bảng `cards` của `smartcard.db`; `session_secret` lưu dạng rõ trong `attendance_sessions`; khóa phát hành lưu dạng tệp `bridge-server/data/issuer-rsa.properties` không qua HSM.
+1. `default_pin` lưu dạng rõ trong bảng `cards` của `smartcard.db`; khóa niêm phong PUK nằm cạnh CSDL trong `card-secret.properties`, nên ai đọc được cả thư mục `bridge-server/data` vẫn mở được PUK, và mất tệp này thì mọi PUK đã lưu không mở được nữa; `session_secret` lưu dạng rõ trong `attendance_sessions`; khóa phát hành lưu dạng tệp `bridge-server/data/issuer-rsa.properties` không qua HSM.
 2. Tệp `.eeprom.properties` của thẻ ảo lưu rõ `campus.aesKey`, `campus.rsaPriv` và `wallet.rsaPriv`; ảnh thẻ ảo không mã hóa AES-CTR; `/api/chip/dump` vẫn xuất bản băm SHA-256 có muối của PIN 6 số và PUK 8 số; lệnh nạp tiền `/api/cards/topup` ở chế độ thẻ ảo bỏ qua `INS 0x43`, `INS 0x40`, chữ ký nhà phát hành và PIN ví.
 3. Không gian PIN 6 chữ số trên chip vật lý cho phép thử ngoại tuyến toàn bộ 1.000.000 khả năng nếu kẻ tấn công đọc được trực tiếp bộ nhớ EEPROM vật lý mà không đi qua applet.
 4. Token phiên sinh viên (`2` giờ) và phiên quản trị (`8` giờ trượt) chỉ lưu trên RAM của `BridgeServer` nên mất khi khởi động lại máy chủ.
