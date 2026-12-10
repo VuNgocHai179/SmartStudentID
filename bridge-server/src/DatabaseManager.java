@@ -10,6 +10,11 @@ import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Statement;
 import java.util.ArrayList;
+import java.util.Base64;
+import java.util.Properties;
+import javax.crypto.Cipher;
+import javax.crypto.spec.GCMParameterSpec;
+import javax.crypto.spec.SecretKeySpec;
 import java.util.List;
 
 /**
@@ -208,7 +213,9 @@ public class DatabaseManager {
             ensureAvatarColumnExists(conn);
             ensureWalletColumnExists(conn);
             ensureCardPukColumnExists(conn);
+            sealPlainCardPuks(conn);
             ensureWalletTxColumnsExists(conn);
+            ensureTopUpOrdersTable(conn);
             ensureAttendanceSessionColumnsExists(conn);
             ensureCourseTotalSessionsColumnExists(conn);
             ensureWalletPublicKeyColumnsExists(conn);
@@ -273,27 +280,125 @@ public class DatabaseManager {
         return sb.toString();
     }
 
-    /** PUK stored for the card of this student, or "" when the student has no card or no PUK yet. */
+    /*
+     * cards.puk never holds a readable PUK: it is sealed with AES-256-GCM under a key kept beside the DB
+     * (bridge-server/data/card-secret.properties, git-ignored), so the SQL explorer, a DB download or a copied
+     * smartcard.db does not give out the PUKs. The student id is the associated data, so a sealed PUK copied
+     * onto another card does not open.
+     */
+    private static final File CARD_SECRET_FILE = new File("bridge-server/data/card-secret.properties");
+    private static final String PUK_SEAL_PREFIX = "enc1:";
+    private static byte[] pukKey;
+
+    private static synchronized byte[] pukKey() {
+        if (pukKey != null) return pukKey;
+        Properties props = new Properties();
+        try {
+            if (CARD_SECRET_FILE.isFile()) {
+                try (java.io.InputStream in = new java.io.FileInputStream(CARD_SECRET_FILE)) {
+                    props.load(in);
+                }
+            }
+            String b64 = props.getProperty("puk.key", "").trim();
+            byte[] key = b64.isEmpty() ? null : Base64.getDecoder().decode(b64);
+            if (key == null || key.length != 32) {
+                if (key != null) throw new IllegalStateException("puk.key in " + CARD_SECRET_FILE + " is not a 256-bit key");
+                key = new byte[32];
+                new SecureRandom().nextBytes(key);
+                props.setProperty("puk.key", Base64.getEncoder().encodeToString(key));
+                File dir = CARD_SECRET_FILE.getAbsoluteFile().getParentFile();
+                if (dir != null) dir.mkdirs();
+                try (java.io.OutputStream out = new java.io.FileOutputStream(CARD_SECRET_FILE)) {
+                    props.store(out, "Key that seals card PUKs in smartcard.db. Losing it makes every stored PUK unreadable.");
+                }
+            }
+            pukKey = key;
+            return key;
+        } catch (java.io.IOException e) {
+            throw new IllegalStateException("Cannot read or create " + CARD_SECRET_FILE + ": " + e.getMessage(), e);
+        }
+    }
+
+    static String sealPuk(String studentId, String puk) {
+        try {
+            byte[] iv = new byte[12];
+            new SecureRandom().nextBytes(iv);
+            Cipher c = Cipher.getInstance("AES/GCM/NoPadding");
+            c.init(Cipher.ENCRYPT_MODE, new SecretKeySpec(pukKey(), "AES"), new GCMParameterSpec(128, iv));
+            c.updateAAD(studentId.trim().toUpperCase(java.util.Locale.ROOT).getBytes(StandardCharsets.UTF_8));
+            byte[] ct = c.doFinal(puk.getBytes(StandardCharsets.UTF_8));
+            byte[] out = new byte[iv.length + ct.length];
+            System.arraycopy(iv, 0, out, 0, iv.length);
+            System.arraycopy(ct, 0, out, iv.length, ct.length);
+            return PUK_SEAL_PREFIX + Base64.getEncoder().encodeToString(out);
+        } catch (java.security.GeneralSecurityException e) {
+            throw new IllegalStateException("Cannot seal PUK: " + e.getMessage(), e);
+        }
+    }
+
+    /** The PUK in a sealed value, or "" when it is empty, tampered with or sealed for another card. */
+    static String openPuk(String studentId, String sealed) {
+        if (sealed == null || !sealed.startsWith(PUK_SEAL_PREFIX)) return "";
+        try {
+            byte[] in = Base64.getDecoder().decode(sealed.substring(PUK_SEAL_PREFIX.length()));
+            if (in.length <= 12 + 16) return "";
+            Cipher c = Cipher.getInstance("AES/GCM/NoPadding");
+            c.init(Cipher.DECRYPT_MODE, new SecretKeySpec(pukKey(), "AES"), new GCMParameterSpec(128, in, 0, 12));
+            c.updateAAD(studentId.trim().toUpperCase(java.util.Locale.ROOT).getBytes(StandardCharsets.UTF_8));
+            String puk = new String(c.doFinal(in, 12, in.length - 12), StandardCharsets.UTF_8);
+            return puk.matches("\\d{8}") ? puk : "";
+        } catch (IllegalArgumentException | java.security.GeneralSecurityException e) {
+            System.err.println("[SQLite DB] A stored card PUK does not open (tampered or other key).");
+            return "";
+        }
+    }
+
+    /** Seals the PUKs that an older version stored in plain text. */
+    private static void sealPlainCardPuks(Connection conn) throws SQLException {
+        List<String[]> plain = new ArrayList<>();
+        try (Statement st = conn.createStatement();
+             ResultSet rs = st.executeQuery("SELECT student_id, puk FROM cards WHERE puk GLOB '[0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9]'")) {
+            while (rs.next()) plain.add(new String[]{rs.getString(1), rs.getString(2)});
+        }
+        if (plain.isEmpty()) return;
+        try (PreparedStatement ps = conn.prepareStatement("UPDATE cards SET puk = ? WHERE student_id = ?")) {
+            for (String[] row : plain) {
+                ps.setString(1, sealPuk(row[0], row[1]));
+                ps.setString(2, row[0]);
+                ps.executeUpdate();
+            }
+        }
+        System.out.println("[SQLite DB] Sealed " + plain.size() + " plain-text card PUK(s).");
+    }
+
+    /** PUK stored for the card of this student, or "" when the student has no card or no readable PUK. */
     public static synchronized String getCardPuk(String studentId) {
         if (studentId == null || studentId.trim().isEmpty()) return "";
+        String stored;
         try (Connection conn = getConnection();
              PreparedStatement ps = conn.prepareStatement("SELECT puk FROM cards WHERE student_id = ?")) {
             ps.setString(1, studentId.trim());
             try (ResultSet rs = ps.executeQuery()) {
-                String puk = rs.next() ? rs.getString(1) : null;
-                return puk != null ? puk : "";
+                stored = rs.next() ? rs.getString(1) : null;
             }
         } catch (SQLException e) {
             System.err.println("[SQLite DB] Error reading card PUK: " + e.getMessage());
             return "";
         }
+        if (stored == null || stored.isEmpty()) return "";
+        if (stored.matches("\\d{8}")) {
+            // Written in plain text by an older version: seal it now
+            setCardPuk(studentId, stored);
+            return stored;
+        }
+        return openPuk(studentId, stored);
     }
 
     public static synchronized boolean setCardPuk(String studentId, String puk) {
         if (studentId == null || puk == null || !puk.matches("\\d{8}")) return false;
         try (Connection conn = getConnection();
              PreparedStatement ps = conn.prepareStatement("UPDATE cards SET puk = ? WHERE student_id = ?")) {
-            ps.setString(1, puk);
+            ps.setString(1, sealPuk(studentId, puk));
             ps.setString(2, studentId.trim());
             return ps.executeUpdate() > 0;
         } catch (SQLException e) {
@@ -383,6 +488,11 @@ public class DatabaseManager {
         return "KMA-" + year + "-" + sid + "-" + hex;
     }
 
+    /** Who a top-up came from when the row does not say: money only enters the wallet at the Finance desk. */
+    static final String DEFAULT_CREDIT_COUNTERPARTY = "Quầy Tài vụ";
+    /** Made-up bank label older versions wrote into rows without a counterparty. */
+    private static final String LEGACY_FAKE_BANK_COUNTERPARTY = "Vietcombank • *8829 (Napas 247)";
+
     private static void ensureWalletTxColumnsExists(Connection conn) throws SQLException {
         boolean hasTxRef = false;
         boolean hasBalanceBefore = false;
@@ -412,7 +522,7 @@ public class DatabaseManager {
             // Backfill legacy/seed rows that lack banking ledger metadata
             stmt.executeUpdate("UPDATE wallet_transactions SET "
                     + "tx_ref = 'FT2631800001', balance_before = 0, "
-                    + "counterparty = 'Vietcombank • *8829 (Napas 247)' "
+                    + "counterparty = '" + DEFAULT_CREDIT_COUNTERPARTY + "' "
                     + "WHERE id = 1 AND (tx_ref IS NULL OR tx_ref = '')");
             stmt.executeUpdate("UPDATE wallet_transactions SET "
                     + "tx_ref = 'FT2631850002', balance_before = 550000, "
@@ -421,8 +531,15 @@ public class DatabaseManager {
             stmt.executeUpdate("UPDATE wallet_transactions SET "
                     + "balance_before = CASE WHEN tx_type = 'CREDIT' THEN MAX(0, balance_after - amount) ELSE balance_after + amount END, "
                     + "tx_ref = 'FT' || printf('%010d', ABS((timestamp_seconds * 100 + (amount / 1000)) % 10000000000)), "
-                    + "counterparty = CASE WHEN tx_type = 'CREDIT' THEN 'Vietcombank • *8829 (Napas 247)' ELSE 'POS Dịch vụ Smart Campus' END "
+                    + "counterparty = CASE WHEN tx_type = 'CREDIT' THEN '" + DEFAULT_CREDIT_COUNTERPARTY + "' ELSE 'POS Dịch vụ Smart Campus' END "
                     + "WHERE tx_ref IS NULL OR tx_ref = ''");
+        }
+        // Rows written by older versions name a bank the wallet was never linked to
+        try (PreparedStatement ps = conn.prepareStatement(
+                "UPDATE wallet_transactions SET counterparty = ? WHERE counterparty = ?")) {
+            ps.setString(1, DEFAULT_CREDIT_COUNTERPARTY);
+            ps.setString(2, LEGACY_FAKE_BANK_COUNTERPARTY);
+            ps.executeUpdate();
         }
     }
 
@@ -569,10 +686,25 @@ public class DatabaseManager {
         }
     }
 
-    public static String generateBankTxRef(long ts, int amount) {
-        long safeTs = ts > 0 ? ts : (System.currentTimeMillis() / 1000L);
-        long val = Math.abs((safeTs * 100L + (amount / 1000L)) % 10_000_000_000L);
-        return "FT" + String.format(java.util.Locale.US, "%010d", val);
+    /**
+     * Receipt reference "FT" + 12 digits: a hash of the fields that identify one wallet transaction (the same
+     * fields duplicates are dropped by), so different students, directions or amounts in the same second get
+     * different references. Keep in step with WalletTxRef in the app.
+     */
+    public static String generateBankTxRef(String studentId, boolean credit, long ts, int amount) {
+        String sid = studentId != null ? studentId.trim().toUpperCase(java.util.Locale.ROOT) : "";
+        String material = sid + "|" + (credit ? "CREDIT" : "DEBIT") + "|" + amount + "|" + ts;
+        byte[] digest;
+        try {
+            digest = MessageDigest.getInstance("SHA-256").digest(material.getBytes(StandardCharsets.UTF_8));
+        } catch (java.security.NoSuchAlgorithmException e) {
+            throw new IllegalStateException("SHA-256 unavailable", e);
+        }
+        long value = 0L;
+        for (int i = 0; i < 8; i++) {
+            value = (value << 8) | (digest[i] & 0xFFL);
+        }
+        return "FT" + String.format(java.util.Locale.US, "%012d", (value & Long.MAX_VALUE) % 1_000_000_000_000L);
     }
 
     private static void seedDefaultDataIfEmpty(Connection conn) throws SQLException {
@@ -698,7 +830,7 @@ public class DatabaseManager {
                 ps.setInt(4, 0);
                 ps.setInt(5, 550000);
                 ps.setString(6, "FT2631800001");
-                ps.setString(7, "Vietcombank • *8829 (Napas 247)");
+                ps.setString(7, DEFAULT_CREDIT_COUNTERPARTY);
                 ps.setString(8, "Nạp tiền khởi tạo ví sinh viên");
                 ps.setLong(9, now - 172800);
                 ps.setString(10, "8B21F04C91A355E07C12D8B4...");
@@ -850,8 +982,7 @@ public class DatabaseManager {
                 + "\"issuedAt\":" + rs.getLong("issued_at") + ","
                 + "\"expiresAt\":" + expiresAt + ","
                 + "\"revokeReason\":\"" + esc(rs.getString("revoke_reason")) + "\","
-                + "\"mustChangePin\":" + (rs.getInt("must_change_pin") != 0) + ","
-                + "\"puk\":\"" + esc(rs.getString("puk")) + "\""
+                + "\"mustChangePin\":" + (rs.getInt("must_change_pin") != 0)
                 + "}";
     }
 
@@ -872,8 +1003,7 @@ public class DatabaseManager {
                 + "COALESCE(issued_at, 0) AS issued_at, "
                 + "COALESCE(expires_at, 0) AS expires_at, "
                 + "COALESCE(revoke_reason, '') AS revoke_reason, "
-                + "COALESCE(must_change_pin, 0) AS must_change_pin, "
-                + "COALESCE(puk, '') AS puk "
+                + "COALESCE(must_change_pin, 0) AS must_change_pin "
                 + "FROM cards ORDER BY created_at DESC, student_id ASC";
         try (Connection conn = getConnection();
              PreparedStatement ps = conn.prepareStatement(sql);
@@ -905,8 +1035,7 @@ public class DatabaseManager {
                 + "COALESCE(issued_at, 0) AS issued_at, "
                 + "COALESCE(expires_at, 0) AS expires_at, "
                 + "COALESCE(revoke_reason, '') AS revoke_reason, "
-                + "COALESCE(must_change_pin, 0) AS must_change_pin, "
-                + "COALESCE(puk, '') AS puk "
+                + "COALESCE(must_change_pin, 0) AS must_change_pin "
                 + "FROM cards WHERE LOWER(student_id) = LOWER(?)";
         try (Connection conn = getConnection();
              PreparedStatement ps = conn.prepareStatement(sql)) {
@@ -1050,7 +1179,7 @@ public class DatabaseManager {
                     + "card_locked, training_score, attendance_count, "
                     + "public_key_modulus_hex, public_key_exponent_hex, raw_aes_ciphertext_hex, "
                     + "wallet_balance, card_serial, card_status, issued_at, expires_at, revoke_reason, must_change_pin, updated_at) "
-                    + "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '', 0, CURRENT_TIMESTAMP) "
+                    + "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '', ?, CURRENT_TIMESTAMP) "
                     + "ON CONFLICT(student_id) DO UPDATE SET "
                     + "full_name = CASE WHEN excluded.full_name != '' THEN excluded.full_name ELSE cards.full_name END, "
                     + "dob = CASE WHEN excluded.dob != '' THEN excluded.dob ELSE cards.dob END, "
@@ -1085,11 +1214,13 @@ public class DatabaseManager {
                 ps.setString(15, initialStatus);
                 ps.setLong(16, nowSec);
                 ps.setLong(17, expiresAt);
+                // A new card still on the factory PIN must change it at first login; edits keep the flag.
+                ps.setInt(18, "123456".equals(effectivePin) ? 1 : 0);
                 ps.executeUpdate();
             }
 
             if (canonicalExistingId == null && safeInitBalance > 0) {
-                String txRef = generateBankTxRef(nowSec, safeInitBalance);
+                String txRef = generateBankTxRef(effectiveId, true, nowSec, safeInitBalance);
                 try (PreparedStatement wps = conn.prepareStatement(
                         "INSERT INTO wallet_transactions (student_id, tx_type, amount, balance_before, balance_after, "
                                 + "tx_ref, counterparty, description, timestamp_seconds, rsa_signature_hex, verified_by_server) "
@@ -1535,8 +1666,8 @@ public class DatabaseManager {
         if (studentId == null || studentId.trim().isEmpty()) {
             return new TopUpResult(false, 400, "MISSING_STUDENT_ID", "Thiếu mã sinh viên.", "", 0, 0, "");
         }
-        if (amount <= 0 || amount > 50_000_000) {
-            return new TopUpResult(false, 400, "INVALID_AMOUNT", "Số tiền nạp không hợp lệ (1 - 50.000.000 đ).",
+        if (!isValidCounterTopUpAmount(amount)) {
+            return new TopUpResult(false, 400, "INVALID_AMOUNT", COUNTER_TOPUP_AMOUNT_MESSAGE,
                     studentId.trim(), 0, 0, "");
         }
         long nowSec = System.currentTimeMillis() / 1000L;
@@ -1584,7 +1715,19 @@ public class DatabaseManager {
             int balanceAfter = (int) projected;
             String actor = (adminUsername != null && !adminUsername.isEmpty()) ? adminUsername : "admin";
             String role = (adminRole != null && !adminRole.isEmpty()) ? adminRole : ADMIN_ROLE;
-            String txRef = generateBankTxRef(nowSec, amount);
+            // The reference is derived from SID|CREDIT|amount|ts (the app derives the same one), so two equal
+            // top-ups of one card must not share a second: move this one past the latest equal credit.
+            long txTs = nowSec;
+            try (PreparedStatement last = conn.prepareStatement(
+                    "SELECT MAX(timestamp_seconds) FROM wallet_transactions "
+                            + "WHERE student_id = ? AND tx_type = 'CREDIT' AND amount = ?")) {
+                last.setString(1, canonicalId);
+                last.setInt(2, amount);
+                try (ResultSet rs = last.executeQuery()) {
+                    if (rs.next() && rs.getObject(1) != null) txTs = Math.max(txTs, rs.getLong(1) + 1);
+                }
+            }
+            String txRef = generateBankTxRef(canonicalId, true, txTs, amount);
             String cleanNote = (note != null && !note.trim().isEmpty())
                     ? note.trim()
                     : "Nạp tiền mặt tại quầy quản trị";
@@ -1607,7 +1750,7 @@ public class DatabaseManager {
                 insTx.setString(5, txRef);
                 insTx.setString(6, counterparty);
                 insTx.setString(7, cleanNote);
-                insTx.setLong(8, nowSec);
+                insTx.setLong(8, txTs);
                 insTx.executeUpdate();
             }
             insertAdminAuditLogInternal(conn, actor, role, "ADMIN_TOPUP", canonicalId,
@@ -1641,6 +1784,381 @@ public class DatabaseManager {
      * The card balance moves only for a new receipt that continues the stored balance or is newer than every stored
      * receipt, so a replayed or late receipt cannot bring an old balance back.
      */
+    // ---- Online top-up orders paid through the payment gateway (sandbox in this project) ----
+
+    static final int TOPUP_ORDER_MIN_AMOUNT = 10_000;
+    static final int TOPUP_ORDER_MAX_AMOUNT = 5_000_000;
+    static final int TOPUP_ORDER_STEP = 1_000;
+
+    static final String COUNTER_TOPUP_AMOUNT_MESSAGE = "Số tiền nạp phải là bội số của 1.000 đ, từ 1.000 đến 50.000.000 đ.";
+
+    /** Counter top-ups move cash, so like online orders they go in whole steps of 1.000 đ, up to the wallet limit. */
+    public static boolean isValidCounterTopUpAmount(int amount) {
+        return amount >= TOPUP_ORDER_STEP && amount <= 50_000_000 && amount % TOPUP_ORDER_STEP == 0;
+    }
+    static final int TOPUP_ORDER_MAX_OPEN = 3;
+    static final long TOPUP_ORDER_TTL_SECONDS = 15 * 60L;
+    static final String TOPUP_ORDER_ID_PATTERN = "[A-HJ-NP-Z2-9]{12}";
+    private static final String TOPUP_ORDER_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
+    private static final java.security.SecureRandom TOPUP_RANDOM = new java.security.SecureRandom();
+
+    /** One row of topup_orders. Status: AWAITING_PAYMENT, PAID, APPLYING, APPLIED, UNKNOWN or EXPIRED. */
+    public static final class TopUpOrder {
+        public final String orderId;
+        public final String studentId;
+        public final int amount;
+        public final String status;
+        public final long createdAt;
+        public final long expiresAt;
+        public final long paidAt;
+        public final long appliedAt;
+        public final String gatewayTxnId;
+        public final long chipTs;
+        public final String txRef;
+
+        TopUpOrder(String orderId, String studentId, int amount, String status, long createdAt, long expiresAt,
+                   long paidAt, long appliedAt, String gatewayTxnId, long chipTs, String txRef) {
+            this.orderId = orderId;
+            this.studentId = studentId;
+            this.amount = amount;
+            this.status = status;
+            this.createdAt = createdAt;
+            this.expiresAt = expiresAt;
+            this.paidAt = paidAt;
+            this.appliedAt = appliedAt;
+            this.gatewayTxnId = gatewayTxnId;
+            this.chipTs = chipTs;
+            this.txRef = txRef;
+        }
+    }
+
+    /** Outcome of creating or paying an order; order is null when ok is false. */
+    public static final class TopUpOrderResult {
+        public final boolean ok;
+        public final int httpStatus;
+        public final String errorCode;
+        public final String message;
+        public final TopUpOrder order;
+        /** The same payment was reported again: nothing changed. */
+        public final boolean duplicate;
+
+        TopUpOrderResult(boolean ok, int httpStatus, String errorCode, String message, TopUpOrder order, boolean duplicate) {
+            this.ok = ok;
+            this.httpStatus = httpStatus;
+            this.errorCode = errorCode;
+            this.message = message;
+            this.order = order;
+            this.duplicate = duplicate;
+        }
+
+        static TopUpOrderResult error(int httpStatus, String code, String message) {
+            return new TopUpOrderResult(false, httpStatus, code, message, null, false);
+        }
+    }
+
+    private static void ensureTopUpOrdersTable(Connection conn) throws SQLException {
+        try (Statement stmt = conn.createStatement()) {
+            stmt.execute("CREATE TABLE IF NOT EXISTS topup_orders ("
+                    + "order_id TEXT PRIMARY KEY, "
+                    + "student_id TEXT NOT NULL, "
+                    + "amount INTEGER NOT NULL CHECK (amount > 0), "
+                    + "status TEXT NOT NULL, "
+                    + "created_at INTEGER NOT NULL, "
+                    + "expires_at INTEGER NOT NULL, "
+                    + "paid_at INTEGER NOT NULL DEFAULT 0, "
+                    + "applied_at INTEGER NOT NULL DEFAULT 0, "
+                    + "gateway_txn_id TEXT UNIQUE, "
+                    + "chip_ts INTEGER NOT NULL DEFAULT 0, "
+                    + "tx_ref TEXT NOT NULL DEFAULT '')");
+            stmt.execute("CREATE INDEX IF NOT EXISTS idx_topup_orders_student ON topup_orders(student_id, status)");
+        }
+    }
+
+    private static TopUpOrder readTopUpOrder(ResultSet rs) throws SQLException {
+        String txn = rs.getString("gateway_txn_id");
+        return new TopUpOrder(rs.getString("order_id"), rs.getString("student_id"), rs.getInt("amount"),
+                rs.getString("status"), rs.getLong("created_at"), rs.getLong("expires_at"), rs.getLong("paid_at"),
+                rs.getLong("applied_at"), txn != null ? txn : "", rs.getLong("chip_ts"),
+                rs.getString("tx_ref") != null ? rs.getString("tx_ref") : "");
+    }
+
+    private static void expireStaleTopUpOrders(Connection conn, long nowSeconds) throws SQLException {
+        try (PreparedStatement ps = conn.prepareStatement(
+                "UPDATE topup_orders SET status = 'EXPIRED' WHERE status = 'AWAITING_PAYMENT' AND expires_at <= ?")) {
+            ps.setLong(1, nowSeconds);
+            ps.executeUpdate();
+        }
+    }
+
+    private static String newTopUpOrderId() {
+        StringBuilder sb = new StringBuilder(12);
+        for (int i = 0; i < 12; i++) {
+            sb.append(TOPUP_ORDER_ALPHABET.charAt(TOPUP_RANDOM.nextInt(TOPUP_ORDER_ALPHABET.length())));
+        }
+        return sb.toString();
+    }
+
+    /** Opens an order that waits for payment for 15 minutes. A student has at most 3 such orders at a time. */
+    static synchronized TopUpOrderResult createTopUpOrder(String studentId, int amount, long nowSeconds) {
+        String sid = studentId != null ? studentId.trim() : "";
+        if (amount < TOPUP_ORDER_MIN_AMOUNT || amount > TOPUP_ORDER_MAX_AMOUNT || amount % TOPUP_ORDER_STEP != 0) {
+            return TopUpOrderResult.error(400, "INVALID_AMOUNT",
+                    "Số tiền nạp phải từ 10.000 đ đến 5.000.000 đ, là bội số của 1.000 đ.");
+        }
+        try (Connection conn = getConnection()) {
+            conn.setAutoCommit(false);
+            String canonicalId = null;
+            try (PreparedStatement ps = conn.prepareStatement(
+                    "SELECT student_id FROM cards WHERE LOWER(student_id) = LOWER(?) LIMIT 1")) {
+                ps.setString(1, sid);
+                try (ResultSet rs = ps.executeQuery()) {
+                    if (rs.next()) canonicalId = rs.getString("student_id");
+                }
+            }
+            String status = canonicalId != null ? getCardStatus(canonicalId) : null;
+            boolean locked = canonicalId != null && isCardLocked(canonicalId);
+            if (canonicalId == null) {
+                conn.rollback();
+                return TopUpOrderResult.error(404, "CARD_NOT_FOUND", "Không tìm thấy thẻ sinh viên.");
+            }
+            if ("REVOKED".equals(status) || "EXPIRED".equals(status) || locked) {
+                conn.rollback();
+                return TopUpOrderResult.error(403, "CARD_NOT_ACTIVE",
+                        "Thẻ đang bị khóa, thu hồi hoặc hết hạn nên không tạo được lệnh nạp.");
+            }
+            expireStaleTopUpOrders(conn, nowSeconds);
+            try (PreparedStatement ps = conn.prepareStatement(
+                    "SELECT COUNT(*) FROM topup_orders WHERE student_id = ? AND status = 'AWAITING_PAYMENT'")) {
+                ps.setString(1, canonicalId);
+                try (ResultSet rs = ps.executeQuery()) {
+                    if (rs.next() && rs.getInt(1) >= TOPUP_ORDER_MAX_OPEN) {
+                        conn.commit();
+                        return TopUpOrderResult.error(429, "TOO_MANY_OPEN_ORDERS",
+                                "Bạn đang có 3 lệnh nạp chờ thanh toán. Hãy thanh toán hoặc đợi chúng hết hạn (15 phút).");
+                    }
+                }
+            }
+            TopUpOrder order = new TopUpOrder(newTopUpOrderId(), canonicalId, amount, "AWAITING_PAYMENT",
+                    nowSeconds, nowSeconds + TOPUP_ORDER_TTL_SECONDS, 0, 0, "", 0, "");
+            try (PreparedStatement ps = conn.prepareStatement("INSERT INTO topup_orders "
+                    + "(order_id, student_id, amount, status, created_at, expires_at) VALUES (?, ?, ?, ?, ?, ?)")) {
+                ps.setString(1, order.orderId);
+                ps.setString(2, order.studentId);
+                ps.setInt(3, order.amount);
+                ps.setString(4, order.status);
+                ps.setLong(5, order.createdAt);
+                ps.setLong(6, order.expiresAt);
+                ps.executeUpdate();
+            }
+            conn.commit();
+            return new TopUpOrderResult(true, 200, "", "Đã tạo lệnh nạp.", order, false);
+        } catch (Exception e) {
+            System.err.println("[SQLite DB] Error creating top-up order: " + e.getMessage());
+            return TopUpOrderResult.error(500, "DB_ERROR", "Máy chủ chưa tạo được lệnh nạp.");
+        }
+    }
+
+    /**
+     * Records the payment the gateway confirmed. The same gateway transaction reported again changes nothing;
+     * an amount other than the order's, an expired order or a second payment of a paid order is refused.
+     */
+    static synchronized TopUpOrderResult markTopUpOrderPaid(String orderId, int amount, String gatewayTxnId, long nowSeconds) {
+        if (orderId == null || !orderId.matches(TOPUP_ORDER_ID_PATTERN) || gatewayTxnId == null || gatewayTxnId.isEmpty()) {
+            return TopUpOrderResult.error(400, "INVALID_PAYMENT", "Thông báo thanh toán không hợp lệ.");
+        }
+        try (Connection conn = getConnection()) {
+            conn.setAutoCommit(false);
+            TopUpOrder order = null;
+            try (PreparedStatement ps = conn.prepareStatement("SELECT * FROM topup_orders WHERE order_id = ?")) {
+                ps.setString(1, orderId);
+                try (ResultSet rs = ps.executeQuery()) {
+                    if (rs.next()) order = readTopUpOrder(rs);
+                }
+            }
+            if (order == null) {
+                conn.rollback();
+                return TopUpOrderResult.error(404, "ORDER_NOT_FOUND", "Không có lệnh nạp này.");
+            }
+            if (!"AWAITING_PAYMENT".equals(order.status) && !"EXPIRED".equals(order.status)) {
+                conn.rollback();
+                if (gatewayTxnId.equals(order.gatewayTxnId)) {
+                    return new TopUpOrderResult(true, 200, "", "Lệnh nạp đã được ghi nhận trước đó.", order, true);
+                }
+                return TopUpOrderResult.error(409, "ALREADY_PAID", "Lệnh nạp này đã được thanh toán.");
+            }
+            if ("EXPIRED".equals(order.status) || order.expiresAt <= nowSeconds) {
+                expireStaleTopUpOrders(conn, nowSeconds);
+                conn.commit();
+                return TopUpOrderResult.error(410, "ORDER_EXPIRED", "Lệnh nạp đã hết hạn, hãy tạo lệnh mới.");
+            }
+            if (order.amount != amount) {
+                conn.rollback();
+                return TopUpOrderResult.error(400, "AMOUNT_MISMATCH", "Số tiền thanh toán khác số tiền của lệnh nạp.");
+            }
+            try (PreparedStatement ps = conn.prepareStatement(
+                    "SELECT order_id FROM topup_orders WHERE gateway_txn_id = ?")) {
+                ps.setString(1, gatewayTxnId);
+                try (ResultSet rs = ps.executeQuery()) {
+                    if (rs.next()) {
+                        conn.rollback();
+                        return TopUpOrderResult.error(409, "TXN_ALREADY_USED", "Giao dịch thanh toán này đã dùng cho lệnh khác.");
+                    }
+                }
+            }
+            int changed;
+            try (PreparedStatement ps = conn.prepareStatement("UPDATE topup_orders SET status = 'PAID', paid_at = ?, "
+                    + "gateway_txn_id = ? WHERE order_id = ? AND status = 'AWAITING_PAYMENT'")) {
+                ps.setLong(1, nowSeconds);
+                ps.setString(2, gatewayTxnId);
+                ps.setString(3, orderId);
+                changed = ps.executeUpdate();
+            }
+            if (changed != 1) {
+                conn.rollback();
+                return TopUpOrderResult.error(409, "ALREADY_PAID", "Lệnh nạp này đã được thanh toán.");
+            }
+            conn.commit();
+            TopUpOrder paid = new TopUpOrder(order.orderId, order.studentId, order.amount, "PAID", order.createdAt,
+                    order.expiresAt, nowSeconds, 0, gatewayTxnId, 0, "");
+            return new TopUpOrderResult(true, 200, "", "Đã ghi nhận thanh toán.", paid, false);
+        } catch (Exception e) {
+            System.err.println("[SQLite DB] Error marking top-up order paid: " + e.getMessage());
+            return TopUpOrderResult.error(500, "DB_ERROR", "Máy chủ chưa ghi nhận được thanh toán.");
+        }
+    }
+
+    static synchronized TopUpOrder getTopUpOrder(String orderId) {
+        if (orderId == null || !orderId.matches(TOPUP_ORDER_ID_PATTERN)) return null;
+        try (Connection conn = getConnection();
+             PreparedStatement ps = conn.prepareStatement("SELECT * FROM topup_orders WHERE order_id = ?")) {
+            ps.setString(1, orderId);
+            try (ResultSet rs = ps.executeQuery()) {
+                return rs.next() ? readTopUpOrder(rs) : null;
+            }
+        } catch (Exception e) {
+            return null;
+        }
+    }
+
+    /** Orders of a student, newest first, or only those with this status (oldest first) when status is given. */
+    static synchronized java.util.List<TopUpOrder> listTopUpOrders(String studentId, String status, int limit, long nowSeconds) {
+        java.util.List<TopUpOrder> out = new java.util.ArrayList<>();
+        String sql = status == null
+                ? "SELECT * FROM topup_orders WHERE LOWER(student_id) = LOWER(?) ORDER BY created_at DESC, order_id LIMIT ?"
+                : "SELECT * FROM topup_orders WHERE LOWER(student_id) = LOWER(?) AND status = ? ORDER BY paid_at, created_at, order_id LIMIT ?";
+        try (Connection conn = getConnection()) {
+            expireStaleTopUpOrders(conn, nowSeconds);
+            try (PreparedStatement ps = conn.prepareStatement(sql)) {
+                ps.setString(1, studentId != null ? studentId.trim() : "");
+                if (status == null) {
+                    ps.setInt(2, limit);
+                } else {
+                    ps.setString(2, status);
+                    ps.setInt(3, limit);
+                }
+                try (ResultSet rs = ps.executeQuery()) {
+                    while (rs.next()) out.add(readTopUpOrder(rs));
+                }
+            }
+        } catch (Exception e) {
+            System.err.println("[SQLite DB] Error listing top-up orders: " + e.getMessage());
+        }
+        return out;
+    }
+
+    /** Moves an order from one status to the next only when it still has the expected one. */
+    static synchronized boolean transitionTopUpOrder(String orderId, String fromStatus, String toStatus,
+                                                     long chipTs, String txRef, long nowSeconds) {
+        String sql = "UPDATE topup_orders SET status = ?, "
+                + "chip_ts = CASE WHEN ? > 0 THEN ? ELSE chip_ts END, "
+                + "tx_ref = CASE WHEN ? != '' THEN ? ELSE tx_ref END, "
+                + "applied_at = CASE WHEN ? = 'APPLIED' THEN ? ELSE applied_at END "
+                + "WHERE order_id = ? AND status = ?";
+        try (Connection conn = getConnection();
+             PreparedStatement ps = conn.prepareStatement(sql)) {
+            String ref = txRef != null ? txRef : "";
+            ps.setString(1, toStatus);
+            ps.setLong(2, chipTs);
+            ps.setLong(3, chipTs);
+            ps.setString(4, ref);
+            ps.setString(5, ref);
+            ps.setString(6, toStatus);
+            ps.setLong(7, nowSeconds);
+            ps.setString(8, orderId);
+            ps.setString(9, fromStatus);
+            return ps.executeUpdate() == 1;
+        } catch (Exception e) {
+            System.err.println("[SQLite DB] Error updating top-up order: " + e.getMessage());
+            return false;
+        }
+    }
+
+    /** Highest chip time used by an online top-up, so times stay unique after a restart. */
+    static synchronized long maxTopUpChipTs() {
+        try (Connection conn = getConnection();
+             Statement st = conn.createStatement();
+             ResultSet rs = st.executeQuery("SELECT COALESCE(MAX(chip_ts), 0) FROM topup_orders")) {
+            return rs.next() ? rs.getLong(1) : 0L;
+        } catch (Exception e) {
+            return 0L;
+        }
+    }
+
+    /**
+     * Stores a top-up found in the chip log after its receipt was lost. The row the virtual card wrote itself gets
+     * the reference; otherwise a row without a receipt is added (verified_by_server = 0, balances unknown = 0).
+     */
+    static synchronized boolean recordReconciledTopUp(String studentId, int amount, long ts, String txRef,
+                                                      String counterparty, String description) {
+        try (Connection conn = getConnection()) {
+            conn.setAutoCommit(false);
+            String canonicalId = null;
+            try (PreparedStatement chk = conn.prepareStatement(
+                    "SELECT student_id FROM cards WHERE LOWER(student_id) = LOWER(?) LIMIT 1")) {
+                chk.setString(1, studentId);
+                try (ResultSet rs = chk.executeQuery()) {
+                    if (rs.next()) canonicalId = rs.getString(1);
+                }
+            }
+            if (canonicalId == null) {
+                conn.rollback();
+                return false;
+            }
+            int updated;
+            try (PreparedStatement ps = conn.prepareStatement("UPDATE wallet_transactions SET "
+                    + "tx_ref = CASE WHEN COALESCE(tx_ref, '') = '' THEN ? ELSE tx_ref END, "
+                    + "counterparty = CASE WHEN COALESCE(counterparty, '') = '' THEN ? ELSE counterparty END, "
+                    + "description = CASE WHEN COALESCE(description, '') = '' THEN ? ELSE description END "
+                    + "WHERE student_id = ? AND tx_type = 'CREDIT' AND amount = ? AND timestamp_seconds = ?")) {
+                ps.setString(1, txRef);
+                ps.setString(2, counterparty);
+                ps.setString(3, description);
+                ps.setString(4, canonicalId);
+                ps.setInt(5, amount);
+                ps.setLong(6, ts);
+                updated = ps.executeUpdate();
+            }
+            if (updated == 0) {
+                try (PreparedStatement ps = conn.prepareStatement("INSERT INTO wallet_transactions (student_id, tx_type, "
+                        + "amount, balance_before, balance_after, tx_ref, counterparty, description, timestamp_seconds, "
+                        + "rsa_signature_hex, verified_by_server) VALUES (?, 'CREDIT', ?, 0, 0, ?, ?, ?, ?, '', 0)")) {
+                    ps.setString(1, canonicalId);
+                    ps.setInt(2, amount);
+                    ps.setString(3, txRef);
+                    ps.setString(4, counterparty);
+                    ps.setString(5, description);
+                    ps.setLong(6, ts);
+                    ps.executeUpdate();
+                }
+            }
+            conn.commit();
+            return true;
+        } catch (Exception e) {
+            System.err.println("[SQLite DB] Error storing reconciled top-up: " + e.getMessage());
+            return false;
+        }
+    }
+
     static synchronized boolean recordChipWalletMutation(String studentId, String txType, int amount,
                                                        int balanceAfter, long timestampSeconds,
                                                        String rsaSignatureHex, int balanceBefore) {
@@ -1675,10 +2193,10 @@ public class DatabaseManager {
                 : (isCredit ? "Nạp tiền ví điện tử" : "Thanh toán ví điện tử"));
         String sig = rsaSignatureHex != null ? rsaSignatureHex : "";
         String ref = isChipPlaceholder ? "" : ((txRef != null && !txRef.trim().isEmpty())
-                ? txRef.trim() : generateBankTxRef(ts, amount));
+                ? txRef.trim() : generateBankTxRef(sid, isCredit, ts, amount));
         String party = isChipPlaceholder ? "" : ((counterparty != null && !counterparty.trim().isEmpty())
                 ? counterparty.trim()
-                : (isCredit ? "Vietcombank • *8829 (Napas 247)" : "POS Dịch vụ Smart Campus"));
+                : (isCredit ? DEFAULT_CREDIT_COUNTERPARTY : "POS Dịch vụ Smart Campus"));
 
         int resolvedBalanceBefore = balanceBefore;
         if (resolvedBalanceBefore <= 0) {
@@ -1815,11 +2333,11 @@ public class DatabaseManager {
                     long rowTs = rs.getLong("timestamp_seconds");
                     String rowRef = rs.getString("tx_ref");
                     if (rowRef == null || rowRef.trim().isEmpty()) {
-                        rowRef = generateBankTxRef(rowTs, rowAmount);
+                        rowRef = generateBankTxRef(rs.getString("student_id"), isCredit, rowTs, rowAmount);
                     }
                     String rowParty = rs.getString("counterparty");
                     if (rowParty == null || rowParty.trim().isEmpty()) {
-                        rowParty = isCredit ? "Vietcombank • *8829 (Napas 247)" : "POS Dịch vụ Smart Campus";
+                        rowParty = isCredit ? DEFAULT_CREDIT_COUNTERPARTY : "POS Dịch vụ Smart Campus";
                     }
                     String rowDesc = rs.getString("description");
                     if (rowDesc == null || rowDesc.trim().isEmpty()) {
@@ -2217,6 +2735,22 @@ public class DatabaseManager {
     /** Password of the seeded admin account. A login with it must change it before anything else. */
     static final String DEFAULT_ADMIN_PASSWORD = "admin123";
 
+    /** True when this is the password of this admin account. Unlike a login it changes nothing in the DB. */
+    public static synchronized boolean verifyAdminPassword(String username, String password) {
+        if (username == null || password == null || password.isEmpty()) return false;
+        String sql = "SELECT password_hash, salt FROM admin_accounts WHERE LOWER(username) = LOWER(?) AND role = '" + ADMIN_ROLE + "'";
+        try (Connection conn = getConnection();
+             PreparedStatement ps = conn.prepareStatement(sql)) {
+            ps.setString(1, username.trim());
+            try (ResultSet rs = ps.executeQuery()) {
+                return rs.next() && passwordMatches(rs.getString("password_hash"), password, rs.getString("salt"));
+            }
+        } catch (SQLException e) {
+            System.err.println("[SQLite DB] Error verifying admin password: " + e.getMessage());
+            return false;
+        }
+    }
+
     public static synchronized AdminUser authenticateAdmin(String username, String password) {
         if (username == null || password == null) return null;
         String sql = "SELECT id, username, password_hash, salt, full_name, role, last_login FROM admin_accounts WHERE LOWER(username) = LOWER(?) AND role = '" + ADMIN_ROLE + "'";
@@ -2235,7 +2769,6 @@ public class DatabaseManager {
                                 rs.getString("role"),
                                 rs.getString("last_login")
                         );
-                        user.mustChangePassword = DEFAULT_ADMIN_PASSWORD.equals(password);
 
                         // Update last_login timestamp in database
                         try (PreparedStatement updatePs = conn.prepareStatement("UPDATE admin_accounts SET last_login = CURRENT_TIMESTAMP WHERE id = ?")) {

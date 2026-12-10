@@ -4,6 +4,8 @@
 
 # Preserve model classes for Gson JSON serialization/deserialization
 -keep class com.example.smartstudentid.model.** { *; }
+# Online top-up responses are read into these nested classes by Gson
+-keep class com.example.smartstudentid.wallet.OnlineTopUp$* { *; }
 
 # Keep source file and line numbers for stack trace debugging
 -keepattributes SourceFile,LineNumberTable

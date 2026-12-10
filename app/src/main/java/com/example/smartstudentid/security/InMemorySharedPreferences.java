@@ -14,7 +14,7 @@ import java.util.concurrent.CopyOnWriteArrayList;
  * Preferences kept only in memory, used when the encrypted store cannot be opened.
  * Nothing reaches the disk, so the session ends when the app process ends.
  */
-final class InMemorySharedPreferences implements SharedPreferences {
+public final class InMemorySharedPreferences implements SharedPreferences {
 
     private final Map<String, Object> values = new HashMap<>();
     private final CopyOnWriteArrayList<OnSharedPreferenceChangeListener> listeners = new CopyOnWriteArrayList<>();

@@ -5,6 +5,11 @@ package com.example.smartstudentid.model;
  * synchronized with `wallet_transactions` in SQLite.
  */
 public class WalletTransactionRecord {
+    /** Signed by the card, not yet stored by the server; the phone sends it again. */
+    public static final String SYNC_PENDING_UPLOAD = "PENDING_UPLOAD";
+    /** Found in the chip log after a lost answer, so there is no signed receipt; waits for the server or the counter. */
+    public static final String SYNC_PENDING_RECONCILE = "PENDING_RECONCILE";
+
     private long id;
     private String studentId;
     private String txType;
@@ -17,6 +22,8 @@ public class WalletTransactionRecord {
     private long timestampSeconds;
     private String rsaSignatureHex;
     private boolean verifiedByServer;
+    /** Null once the server holds the transaction; else one of the SYNC_ values. Kept only on the phone. */
+    private String syncState;
 
     public WalletTransactionRecord() {
     }
@@ -144,5 +151,13 @@ public class WalletTransactionRecord {
 
     public void setVerifiedByServer(boolean verifiedByServer) {
         this.verifiedByServer = verifiedByServer;
+    }
+
+    public String getSyncState() {
+        return syncState;
+    }
+
+    public void setSyncState(String syncState) {
+        this.syncState = syncState;
     }
 }

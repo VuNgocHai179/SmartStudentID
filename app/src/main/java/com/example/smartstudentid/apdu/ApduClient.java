@@ -927,6 +927,22 @@ public class ApduClient {
         return executeHttpWithResult("DELETE", path, null);
     }
 
+    /** Online top-up orders of the logged-in student, with the amount paid but not on the card yet. */
+    public HttpJsonResult fetchTopUpOrders() {
+        return getJsonWithResult("/api/wallet/topup-orders");
+    }
+
+    /** Creates an order to pay through the payment gateway; the card is not touched. */
+    public HttpJsonResult createTopUpOrder(long amount) {
+        return postJsonWithResult("/api/wallet/topup-orders", "{\"amount\":" + amount + "}");
+    }
+
+    /** Asks the bridge to put the paid orders on the student's own card on the reader, after the Wallet PIN. */
+    public HttpJsonResult claimTopUpOrders(String walletPin) {
+        return postJsonWithResult("/api/wallet/topup-orders/claim",
+                "{\"walletPin\":\"" + escapeJsonString(walletPin) + "\"}");
+    }
+
     private static final String NO_SERVER_JSON = "{\"message\":\"Không kết nối được máy chủ. "
             + "Hãy kiểm tra máy chủ trên PC rồi thử lại.\"}";
     private static final String NO_REPLY_JSON = "{\"message\":\"Máy chủ không trả lời nên chưa biết kết quả. "
