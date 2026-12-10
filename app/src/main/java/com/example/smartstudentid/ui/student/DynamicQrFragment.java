@@ -1,7 +1,6 @@
 package com.example.smartstudentid.ui.student;
 
 import android.app.Activity;
-import android.app.AlertDialog;
 import android.app.Dialog;
 import android.content.Intent;
 import android.content.res.ColorStateList;
@@ -34,6 +33,7 @@ import androidx.core.content.ContextCompat;
 import androidx.fragment.app.Fragment;
 
 import com.example.smartstudentid.R;
+import com.example.smartstudentid.ui.SmartDialog;
 import com.example.smartstudentid.apdu.ApduClient;
 import com.example.smartstudentid.apdu.ApduCommands;
 import com.example.smartstudentid.apdu.CardResponse;
@@ -425,50 +425,38 @@ public class DynamicQrFragment extends Fragment {
 
     private void showOtpInputDialog(AttendanceSessionRecord session) {
         float density = getResources().getDisplayMetrics().density;
-        LinearLayout container = new LinearLayout(requireContext());
-        container.setOrientation(LinearLayout.VERTICAL);
-        int pad = Math.round(20f * density);
-        container.setPadding(pad, Math.round(10f * density), pad, 0);
-
-        TextView tvSub = new TextView(requireContext());
-        tvSub.setText(session.getCourseCode() + " - " + session.getCourseName()
-                + "\nNhập mã dự phòng 6 chữ số đang hiển thị trên màn chiếu giảng viên.");
-        tvSub.setTextColor(ContextCompat.getColor(requireContext(), R.color.slate_600));
-        tvSub.setTextSize(12.5f);
-        container.addView(tvSub);
-
         EditText etOtp = new EditText(requireContext());
-        etOtp.setHint("Ví dụ: 482915");
+        etOtp.setHint("••••••");
         etOtp.setInputType(InputType.TYPE_CLASS_NUMBER);
         etOtp.setFilters(new InputFilter[]{new InputFilter.LengthFilter(6)});
         etOtp.setBackgroundResource(R.drawable.bg_input);
-        int inputPad = Math.round(12f * density);
+        int inputPad = Math.round(14f * density);
         etOtp.setPadding(inputPad, inputPad, inputPad, inputPad);
-        etOtp.setTextSize(16f);
+        etOtp.setTextSize(24f);
+        etOtp.setLetterSpacing(0.35f);
+        etOtp.setTypeface(android.graphics.Typeface.DEFAULT_BOLD);
+        etOtp.setTextColor(ContextCompat.getColor(requireContext(), R.color.slate_900));
         etOtp.setGravity(Gravity.CENTER);
-        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        lp.topMargin = Math.round(12f * density);
-        etOtp.setLayoutParams(lp);
-        container.addView(etOtp);
+        etOtp.setLayoutParams(new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
-        AlertDialog otpDialog = new AlertDialog.Builder(requireContext())
-                .setTitle("Điểm danh bằng mã 6 số")
-                .setView(container)
-                .setPositiveButton("Xác nhận", (dialog, which) -> {
+        SmartDialog.create(requireContext())
+                .icon(R.drawable.ic_key, SmartDialog.Tone.BLUE)
+                .title("Điểm danh bằng mã 6 số")
+                .subtitle(session.getCourseCode() + " • " + session.getCourseName())
+                .message("Nhập mã dự phòng 6 chữ số đang hiển thị trên màn chiếu của giảng viên.")
+                .content(etOtp)
+                .secondary("Hủy", null)
+                .primary("Xác nhận", d -> {
                     String otp = etOtp.getText().toString().trim();
                     if (!otp.matches("\\d{6}")) {
-                        Toast.makeText(requireContext(),
-                                "Vui lòng nhập đủ 6 chữ số hiển thị trên màn chiếu.",
-                                Toast.LENGTH_SHORT).show();
-                        return;
+                        d.showError("Vui lòng nhập đủ 6 chữ số hiển thị trên màn chiếu.");
+                        return false;
                     }
                     executeVerifiedAttendanceCheckIn("OTP_CODE", session.getSessionId(), "", otp);
+                    return true;
                 })
-                .setNegativeButton("Hủy", null)
-                .create();
-        com.example.smartstudentid.security.BaseSecureActivity.applyWindowFlagSecure(otpDialog.getWindow(), true);
-        otpDialog.show();
+                .show();
     }
 
     private void executeVerifiedAttendanceCheckIn(String method, int sessionId,

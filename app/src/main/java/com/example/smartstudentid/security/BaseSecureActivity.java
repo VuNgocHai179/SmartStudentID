@@ -57,18 +57,21 @@ public abstract class BaseSecureActivity extends AppCompatActivity {
         if (verdict == SecurityEnvironmentChecker.Verdict.ALLOW) return;
         String findings = SecurityEnvironmentChecker.describe(rooted, debugger, emulator);
         boolean block = verdict == SecurityEnvironmentChecker.Verdict.BLOCK;
-        androidx.appcompat.app.AlertDialog.Builder dialog = new androidx.appcompat.app.AlertDialog.Builder(this)
-                .setTitle(block ? "Không thể chạy trên thiết bị này" : "Cảnh báo môi trường không an toàn")
-                .setMessage(findings + (block
-                        ? "\n\nỨng dụng sẽ đóng để bảo vệ mã PIN và phiên thẻ."
-                        : "\n\nMã PIN và dữ liệu thẻ có thể bị đọc trên thiết bị này."))
-                .setCancelable(!block);
-        if (block) {
-            dialog.setPositiveButton("Đóng", (d, w) -> finishAffinity());
-        } else {
-            dialog.setPositiveButton("Đã hiểu", null);
-        }
-        dialog.show();
+        com.example.smartstudentid.ui.SmartDialog.create(this)
+                .icon(com.example.smartstudentid.R.drawable.ic_shield, block
+                        ? com.example.smartstudentid.ui.SmartDialog.Tone.RED
+                        : com.example.smartstudentid.ui.SmartDialog.Tone.AMBER)
+                .title(block ? "Không thể chạy trên thiết bị này" : "Môi trường không an toàn")
+                .message(findings)
+                .note(block
+                        ? "Ứng dụng sẽ đóng để bảo vệ mã PIN và phiên thẻ."
+                        : "Mã PIN và dữ liệu thẻ có thể bị đọc trên thiết bị này.")
+                .cancelable(!block)
+                .primary(block ? "Đóng ứng dụng" : "Đã hiểu", d -> {
+                    if (block) finishAffinity();
+                    return true;
+                })
+                .show();
     }
 
     @SuppressWarnings("deprecation")

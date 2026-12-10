@@ -1,6 +1,5 @@
 package com.example.smartstudentid.ui.auth;
 
-import android.app.AlertDialog;
 import android.app.Dialog;
 import android.content.Intent;
 import android.graphics.Color;
@@ -11,10 +10,12 @@ import android.view.View;
 import android.view.ViewGroup;
 import android.view.Window;
 import android.widget.Button;
-import android.widget.EditText;
+import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.TextView;
 import android.widget.Toast;
+
+import androidx.core.content.ContextCompat;
 
 import com.example.smartstudentid.R;
 import com.example.smartstudentid.apdu.ApduClient;
@@ -29,6 +30,9 @@ import com.example.smartstudentid.security.EncryptedCacheManager;
 import com.example.smartstudentid.security.PinSessionManager;
 import com.example.smartstudentid.security.RsaCardVerifier;
 import com.example.smartstudentid.ui.student.StudentMainActivity;
+import com.google.android.material.button.MaterialButton;
+import com.google.android.material.textfield.TextInputEditText;
+import com.google.android.material.textfield.TextInputLayout;
 
 import java.nio.charset.StandardCharsets;
 import java.util.List;
@@ -615,52 +619,60 @@ public class LoginPinActivity extends BaseSecureActivity {
     private void showForceChangePinDialog(StudentCardRecord record, String currentPin) {
         if (isFinishing() || isDestroyed()) return;
         isForceChangePinDialogVisible = true;
-        LinearLayout container = new LinearLayout(this);
-        container.setOrientation(LinearLayout.VERTICAL);
-        int pad = Math.round(20 * getResources().getDisplayMetrics().density);
-        container.setPadding(pad, pad / 2, pad, 0);
-
-        TextView tvHint = new TextView(this);
-        tvHint.setText("Thẻ mới cấp lại hoặc vừa được mở khóa bằng PUK. Vui lòng đặt mã PIN mới (khác 123456) trước khi sử dụng.");
-        tvHint.setTextSize(12.5f);
-        tvHint.setTextColor(0xFF475569);
-        tvHint.setPadding(0, 0, 0, Math.round(10 * getResources().getDisplayMetrics().density));
-
-        EditText etNewPin = new EditText(this);
-        etNewPin.setHint("Mã PIN mới (6 chữ số)");
-        CardPin.configure(etNewPin);
-
-        EditText etConfirmPin = new EditText(this);
-        etConfirmPin.setHint("Xác nhận mã PIN mới");
-        CardPin.configure(etConfirmPin);
-
-        container.addView(tvHint);
-        container.addView(etNewPin);
-        container.addView(etConfirmPin);
-
-        AlertDialog forceDlg = new AlertDialog.Builder(this)
-                .setTitle("Bắt buộc đổi mã PIN mặc định")
-                .setView(container)
-                .setCancelable(false)
-                .setPositiveButton("Đổi PIN & Tiếp tục", null)
-                .create();
+        View popupView = LayoutInflater.from(this).inflate(R.layout.dialog_change_pin, null, false);
+        Dialog forceDlg = new Dialog(this);
+        forceDlg.requestWindowFeature(Window.FEATURE_NO_TITLE);
+        forceDlg.setContentView(popupView);
+        forceDlg.setCancelable(false);
+        forceDlg.setCanceledOnTouchOutside(false);
+        if (forceDlg.getWindow() != null) {
+            forceDlg.getWindow().setBackgroundDrawable(new ColorDrawable(Color.TRANSPARENT));
+            int width = Math.round(getResources().getDisplayMetrics().widthPixels * 0.92f);
+            forceDlg.getWindow().setLayout(width, ViewGroup.LayoutParams.WRAP_CONTENT);
+        }
         applyDialogFlagSecure(forceDlg);
 
-        forceDlg.setOnShowListener(d -> forceDlg.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v -> {
-            String newPin = etNewPin.getText().toString().trim();
-            String confirmPin = etConfirmPin.getText().toString().trim();
+        // Same card as "Đổi mã PIN" on the profile screen, without the current PIN (just verified) and without
+        // a way to close it: the card cannot be used until the default PIN is replaced.
+        popupView.findViewById(R.id.llChangePinIconTile).setBackgroundResource(R.drawable.bg_icon_tile_amber);
+        ImageView ivIcon = popupView.findViewById(R.id.ivChangePinIcon);
+        ivIcon.setImageResource(R.drawable.ic_shield);
+        ivIcon.setColorFilter(ContextCompat.getColor(this, R.color.amber_600));
+        ((TextView) popupView.findViewById(R.id.tvChangePinTitle)).setText("Đặt mã PIN mới cho thẻ");
+        ((TextView) popupView.findViewById(R.id.tvChangePinSubtitle)).setText(
+                "Thẻ đang dùng PIN mặc định. Đặt PIN riêng 6 số (khác 123456) để tiếp tục.");
+        popupView.findViewById(R.id.tilOldPin).setVisibility(View.GONE);
+        popupView.findViewById(R.id.btnChangePinCloseIcon).setVisibility(View.GONE);
+        popupView.findViewById(R.id.btnChangePinCancel).setVisibility(View.GONE);
+        TextView tvError = popupView.findViewById(R.id.tvChangePinError);
+        TextInputLayout tilNewPin = popupView.findViewById(R.id.tilNewPin);
+        TextInputLayout tilConfirmPin = popupView.findViewById(R.id.tilConfirmNewPin);
+        TextInputEditText etNewPin = popupView.findViewById(R.id.etNewPin);
+        TextInputEditText etConfirmPin = popupView.findViewById(R.id.etConfirmNewPin);
+        MaterialButton btnSubmit = popupView.findViewById(R.id.btnChangePinSubmit);
+        tilNewPin.setHint("Mã PIN mới (6 số)");
+        tilConfirmPin.setHint("Nhập lại mã PIN mới");
+        btnSubmit.setText("Đổi PIN & tiếp tục");
+        CardPin.configure(etNewPin);
+        CardPin.configure(etConfirmPin);
+
+        btnSubmit.setOnClickListener(v -> {
+            String newPin = etNewPin.getText() != null ? etNewPin.getText().toString().trim() : "";
+            String confirmPin = etConfirmPin.getText() != null ? etConfirmPin.getText().toString().trim() : "";
+            String error = null;
             if (!CardPin.isValid(newPin)) {
-                etNewPin.setError(CardPin.FORMAT_ERROR);
+                error = CardPin.FORMAT_ERROR;
+            } else if ("123456".equals(newPin) || newPin.equals(currentPin)) {
+                error = "Hãy chọn mã PIN khác 123456 và khác PIN hiện tại.";
+            } else if (!newPin.equals(confirmPin)) {
+                error = "Hai lần nhập mã PIN mới không khớp.";
+            }
+            if (error != null) {
+                tvError.setText(error);
+                tvError.setVisibility(View.VISIBLE);
                 return;
             }
-            if ("123456".equals(newPin) || newPin.equals(currentPin)) {
-                etNewPin.setError("Vui lòng chọn mã PIN khác với 123456 và PIN hiện tại!");
-                return;
-            }
-            if (!newPin.equals(confirmPin)) {
-                etConfirmPin.setError("Xác nhận mã PIN không khớp!");
-                return;
-            }
+            tvError.setVisibility(View.GONE);
             if (etNewPin.getText() != null) etNewPin.getText().clear();
             if (etConfirmPin.getText() != null) etConfirmPin.getText().clear();
             forceDlg.dismiss();
@@ -698,7 +710,7 @@ public class LoginPinActivity extends BaseSecureActivity {
                     showForceChangePinDialog(record, currentPin);
                 }
             });
-        }));
+        });
         forceDlg.show();
     }
 
