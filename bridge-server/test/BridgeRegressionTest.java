@@ -48,6 +48,14 @@ public class BridgeRegressionTest {
         DatabaseManager.initDatabase();
         field("dbInitialized").set(null, true);
         card = (BridgeServer.VirtualSmartCardEmulator) field("virtualCard").get(null);
+        // Read before check() puts the virtual card on the reader for the checks below.
+        boolean cardOnReaderAtStart = (Boolean) call("isCardOnReader");
+        String studentOnReaderAtStart = (String) call("readerStudentInfo");
+
+        check("a freshly started bridge has no card on the reader until one is put there", () -> {
+            assertEquals("false", String.valueOf(cardOnReaderAtStart));
+            assertEquals("", studentOnReaderAtStart);
+        });
 
         check("the card mounted at first start accepts the default PINs and holds its profile", () -> {
             assertSw("9000", apdu(SELECT_CAMPUS));

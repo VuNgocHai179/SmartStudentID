@@ -71,7 +71,7 @@ public class BridgeServer {
      * True while the virtual card takes the place of a card on the reader. A PC/SC card replaces it, and it
      * comes back only when staff mount a card, so it never answers for a card that was just taken out.
      */
-    private static volatile boolean virtualCardInserted = true;
+    private static volatile boolean virtualCardInserted = false;
 
     // Increments whenever a card file (.scr) is loaded or tapped from PC / JCIDE
     private static volatile long tapEventId = 0L;
