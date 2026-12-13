@@ -633,7 +633,7 @@
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
                     android:layout_marginTop="8dp"
-                    android:text="Số dư tối đa trong ví là 50.000.000 đ. Quên PIN Ví hoặc ví bị khóa: mang thẻ đến quầy để mở khóa bằng mã PUK."
+                    android:text="Số dư tối đa trong ví là 50.000.000 đ. Quên PIN Ví hoặc ví bị khóa: mang thẻ đến quầy để cán bộ mở khóa."
                     android:textColor="@color/slate_500"
                     android:textSize="11sp" />
             </LinearLayout>

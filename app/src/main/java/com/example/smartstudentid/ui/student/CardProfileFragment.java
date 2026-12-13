@@ -527,7 +527,7 @@ public class CardProfileFragment extends Fragment {
                 pinSessionManager.clearSession();
                 tvProfileSyncStatus.setText("❌ Thẻ đã bị khóa PIN!");
                 Toast.makeText(requireContext(),
-                        "Thẻ đã bị khóa do nhập sai PIN 3 lần. Vui lòng mở bằng PUK ở mục Quản trị.",
+                        "Thẻ đã bị khóa do nhập sai PIN 3 lần. Vui lòng mang thẻ đến quầy quản trị để cán bộ mở khóa.",
                         Toast.LENGTH_LONG).show();
             } else {
                 int rem = resp.getRemainingPinTries();

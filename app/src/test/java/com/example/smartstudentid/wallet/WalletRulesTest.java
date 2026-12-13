@@ -47,8 +47,9 @@ public class WalletRulesTest {
     }
 
     @Test
-    public void theLockMessageSendsTheStudentToTheCounterForThePuk() {
-        assertTrue(WalletRules.LOCKED_MESSAGE.contains("PUK"));
+    public void theLockMessageSendsTheStudentToTheCounterWithoutMentioningThePuk() {
+        assertFalse("students never handle the PUK", WalletRules.LOCKED_MESSAGE.contains("PUK"));
+        assertTrue(WalletRules.LOCKED_MESSAGE.contains("cán bộ mở khóa"));
         assertTrue(WalletRules.LOCKED_MESSAGE.contains("quầy Tài vụ"));
     }
 }

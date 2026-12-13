@@ -439,7 +439,7 @@ public class LoginPinActivity extends BaseSecureActivity {
                         refreshSessionUiState();
                         CardResponse resp = outcome.pinResponse;
                         if (resp != null && resp.isCardLocked()) {
-                            showMainFeedback("Thẻ đã bị khóa do nhập sai PIN 3 lần. Vui lòng mở khóa bằng PUK ở mục Quản trị.");
+                            showMainFeedback("Thẻ đã bị khóa do nhập sai PIN 3 lần. Vui lòng mang thẻ đến quầy quản trị để cán bộ mở khóa.");
                         } else {
                             showMainFeedback("Xác thực thẻ thất bại hoặc thẻ trên đầu đọc không khớp. Vui lòng đăng nhập lại.");
                         }
@@ -580,7 +580,7 @@ public class LoginPinActivity extends BaseSecureActivity {
                     rsaChallengePassed = false;
                     dialog.dismiss();
                     refreshSessionUiState();
-                    showMainFeedback("Thẻ đã bị khóa do nhập sai PIN 3 lần. Vui lòng mở khóa bằng PUK ở mục Quản trị.");
+                    showMainFeedback("Thẻ đã bị khóa do nhập sai PIN 3 lần. Vui lòng mang thẻ đến quầy quản trị để cán bộ mở khóa.");
                 } else {
                     int tries = resp != null ? resp.getRemainingPinTries() : -1;
                     tvError.setText(tries >= 0 ? "Mã PIN không đúng • Còn " + tries + " lần thử"
@@ -597,7 +597,7 @@ public class LoginPinActivity extends BaseSecureActivity {
         if ("EXPIRED".equalsIgnoreCase(status)) {
             return "Thẻ sinh viên này đã hết hạn sử dụng. Vui lòng liên hệ Phòng Đào tạo để gia hạn.";
         }
-        return "Thẻ đang bị khóa PIN. Vui lòng mở khóa bằng PUK ở mục Quản trị.";
+        return "Thẻ đang bị khóa PIN. Vui lòng mang thẻ đến quầy quản trị để cán bộ mở khóa.";
     }
 
     private void showMainFeedback(String message) {

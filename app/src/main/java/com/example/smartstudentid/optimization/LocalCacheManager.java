@@ -71,7 +71,7 @@ public class LocalCacheManager {
         apduCount++;
         if (!pinResp.isSuccess()) {
             return keepCachedProfile(pinResp.failureMessage(pinResp.isCardLocked()
-                    ? "Thẻ đang bị khóa PIN. Vui lòng mở khóa bằng PUK ở mục Quản trị."
+                    ? "Thẻ đang bị khóa PIN. Vui lòng mang thẻ đến quầy quản trị để cán bộ mở khóa."
                     : "Mã PIN của thẻ đã thay đổi. Hãy đăng nhập lại."), apduCount, startNs);
         }
 
