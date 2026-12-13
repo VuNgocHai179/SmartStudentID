@@ -1028,7 +1028,7 @@ public class DatabaseManager {
     /** Cards of the virtual card wallet: what is printed on a card and its status, no keys or balances. */
     public static synchronized String getWalletCardsJson() {
         StringBuilder sb = new StringBuilder("[");
-        String sql = "SELECT student_id, full_name, class_name, card_locked, COALESCE(card_status, 'ACTIVE') AS card_status "
+        String sql = "SELECT student_id, full_name, class_name, department, card_locked, COALESCE(card_status, 'ACTIVE') AS card_status "
                 + "FROM cards ORDER BY created_at DESC, student_id ASC";
         try (Connection conn = getConnection();
              PreparedStatement ps = conn.prepareStatement(sql);
@@ -1038,6 +1038,7 @@ public class DatabaseManager {
                 sb.append("{\"studentId\":\"").append(esc(rs.getString("student_id")))
                         .append("\",\"fullName\":\"").append(esc(rs.getString("full_name")))
                         .append("\",\"className\":\"").append(esc(rs.getString("class_name")))
+                        .append("\",\"department\":\"").append(esc(rs.getString("department")))
                         .append("\",\"cardLocked\":").append(rs.getInt("card_locked") == 1)
                         .append(",\"cardStatus\":\"").append(esc(rs.getString("card_status"))).append("\"}");
             }

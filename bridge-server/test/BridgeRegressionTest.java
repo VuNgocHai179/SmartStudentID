@@ -708,7 +708,7 @@ public class BridgeRegressionTest {
             mount(SID, INFO);
             String list = http("GET", "/api/simulator/cards", null, null);
             assertHas(list, "200|", "\"studentId\":\"" + SID + "\"", "\"studentId\":\"CT070318\"",
-                    "\"physicalReader\":false", "\"currentStudentId\":\"" + SID + "\"");
+                    "\"physicalReader\":false", "\"currentStudentId\":\"" + SID + "\"", "\"department\":\"CNTT\"");
             assertTrue("the wallet list carries no keys or balances", !list.contains("publicKey") && !list.contains("walletBalance"));
             assertHas(http("POST", "/api/simulator/tap", "{\"studentId\":\"CT070318\"}", null),
                     "200|", "\"currentStudentId\":\"CT070318\"");
@@ -722,7 +722,8 @@ public class BridgeRegressionTest {
             assertHas(http("POST", "/api/simulator/tap", "{\"studentId\":\"" + SID + "\"}", null),
                     "200|", "\"currentStudentId\":\"" + SID + "\"");
             assertSw("9000", phone(SELECT_CAMPUS));
-            assertHas(http("GET", "/simulator", null, null), "200|", "Ví thẻ ảo", "/api/simulator/tap", "Chạm vào điện thoại", "Rút thẻ");
+            assertHas(http("GET", "/simulator", null, null), "200|", "Ví thẻ ảo", "/api/simulator/tap", "Chạm thẻ", "Rút thẻ",
+                    "class='idcard", "<use href='#i-chip'/>", "c.department", "quầy thư viện");
         });
         check("the virtual card wallet answers only this PC and refuses unknown cards, form posts and a PC/SC card", () -> {
             Method local = BridgeServer.class.getDeclaredMethod("isSimulatorClient", java.net.InetAddress.class);

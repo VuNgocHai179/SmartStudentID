@@ -5945,53 +5945,74 @@ public class BridgeServer {
             <!doctype html><html lang='vi'><head><meta charset='utf-8'><meta name='viewport' content='width=device-width,initial-scale=1'>
             <title>Ví thẻ ảo - giả lập chạm thẻ NFC</title>
             <style>
-            body{margin:0;font-family:'Segoe UI',system-ui,sans-serif;background:#f1f5f9;color:#0f172a;}
-            main{max-width:900px;margin:0 auto;padding:28px 20px 40px;}
-            h1{font-size:22px;margin:0 0 4px;}.sub{color:#475569;font-size:14px;margin:0 0 18px;line-height:1.5;}
-            .now{display:flex;justify-content:space-between;align-items:center;gap:12px;background:#0f172a;color:#fff;border-radius:14px;padding:16px 18px;margin-bottom:14px;}
-            .now span{display:block;color:#cbd5e1;font-size:13px;margin-bottom:2px;}.now b{font-size:17px;}
-            .warn{display:none;background:#fef3c7;color:#92400e;border-radius:10px;padding:10px 14px;margin-bottom:14px;font-size:14px;}
-            .msg{min-height:20px;font-size:14px;margin-bottom:10px;}.msg.err{color:#b91c1c;}.msg.ok{color:#047857;}
-            .grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(250px,1fr));gap:14px;}
-            .card{background:#fff;border:2px solid #e2e8f0;border-radius:14px;padding:14px 16px;display:flex;flex-direction:column;gap:5px;}
-            .card.on{border-color:#2563eb;box-shadow:0 0 0 3px #bfdbfe;}
-            .name{font-weight:600;}.sid{font-family:Consolas,monospace;color:#334155;}.cls{color:#64748b;font-size:13px;}
-            .pill{align-self:flex-start;font-size:12px;border-radius:999px;padding:2px 9px;background:#dcfce7;color:#166534;}
+            body{margin:0;font-family:'Segoe UI',system-ui,sans-serif;background:radial-gradient(1100px 480px at 50% -140px,#dbeafe 0,transparent 70%) no-repeat,#f1f5f9;color:#0f172a;}
+            main{max-width:1180px;margin:0 auto;padding:36px 24px 48px;}
+            .eyebrow{font-size:12.5px;font-weight:700;letter-spacing:.14em;text-transform:uppercase;color:#2563eb;margin-bottom:6px;}
+            h1{font-size:30px;margin:0 0 8px;letter-spacing:-.01em;}.sub{color:#475569;font-size:15px;margin:0 0 22px;line-height:1.6;max-width:820px;}
+            .now{display:flex;justify-content:space-between;align-items:center;gap:16px;background:#0f172a;color:#fff;border-radius:18px;padding:18px 22px;margin-bottom:16px;box-shadow:0 18px 40px rgba(15,23,42,.18);}
+            .now .lbl{display:block;color:#94a3b8;font-size:12.5px;font-weight:600;letter-spacing:.08em;text-transform:uppercase;margin-bottom:4px;}.now b{font-size:19px;}
+            .now .dot{display:inline-block;width:9px;height:9px;border-radius:50%;background:#64748b;margin-right:9px;vertical-align:middle;}.now.live .dot{background:#34d399;box-shadow:0 0 0 4px rgba(52,211,153,.25);}
+            .warn{display:none;background:#fef3c7;color:#92400e;border-radius:12px;padding:12px 16px;margin-bottom:16px;font-size:14px;}
+            .msg{min-height:22px;font-size:14px;margin-bottom:12px;}.msg.err{color:#b91c1c;}.msg.ok{color:#047857;}
+            .grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(320px,1fr));gap:22px;}
+            .idcard{position:relative;overflow:hidden;display:flex;flex-direction:column;aspect-ratio:1.586;padding:20px 22px;border-radius:18px;color:#fff;background:linear-gradient(135deg,#1e3a8a 0%,#2563eb 60%,#60a5fa 140%);box-shadow:0 10px 26px rgba(30,58,138,.22);transition:transform .15s,box-shadow .15s;}
+            .idcard::after{content:'';position:absolute;right:-70px;top:-80px;width:220px;height:220px;border-radius:50%;background:rgba(255,255,255,.08);pointer-events:none;}
+            .idcard:hover{transform:translateY(-3px);box-shadow:0 18px 36px rgba(30,58,138,.3);}
+            .idcard>*{position:relative;z-index:1;}
+            .idcard.on{background:linear-gradient(135deg,#064e3b 0%,#059669 60%,#34d399 140%);box-shadow:0 0 0 3px #a7f3d0,0 14px 30px rgba(5,150,105,.3);}
+            .idcard.off{background:linear-gradient(135deg,#334155 0%,#64748b 70%,#94a3b8 140%);}
+            .top{display:flex;align-items:center;justify-content:space-between;gap:8px;}
+            .org{font-size:11px;font-weight:700;letter-spacing:.14em;text-transform:uppercase;color:rgba(255,255,255,.85);}
+            .chip{width:40px;height:30px;color:#92400e;margin-top:14px;}
+            .name{font-size:20px;font-weight:700;margin-top:auto;line-height:1.3;}
+            .sid{font-family:Consolas,monospace;font-size:15px;letter-spacing:.14em;color:rgba(255,255,255,.82);margin-top:2px;}
+            .foot{display:flex;align-items:flex-end;justify-content:space-between;gap:10px;margin-top:12px;}
+            .cls{font-size:12.5px;color:rgba(255,255,255,.78);line-height:1.5;}
+            .pill{font-size:11.5px;font-weight:700;border-radius:999px;padding:3px 10px;background:rgba(255,255,255,.2);color:#fff;}
             .pill.bad{background:#fee2e2;color:#991b1b;}.pill.wait{background:#fef9c3;color:#854d0e;}
-            button{font:inherit;border:0;border-radius:9px;padding:8px 12px;cursor:pointer;background:#2563eb;color:#fff;margin-top:6px;}
-            button.soft{background:#e2e8f0;color:#0f172a;}button:disabled{opacity:.5;cursor:default;}
+            button{font:inherit;font-weight:600;border:0;border-radius:10px;padding:9px 14px;cursor:pointer;background:#2563eb;color:#fff;white-space:nowrap;}
+            .idcard button{background:#fff;color:#1e3a8a;box-shadow:0 4px 12px rgba(15,23,42,.18);}
+            .idcard.on button{background:rgba(255,255,255,.18);color:#fff;border:1px solid rgba(255,255,255,.45);box-shadow:none;}
+            .now button{background:rgba(255,255,255,.12);color:#fff;border:1px solid rgba(255,255,255,.3);}
+            button:disabled{opacity:.5;cursor:default;}
             .empty{color:#64748b;}
             </style></head><body><main>
+            <svg width='0' height='0' style='position:absolute'><symbol id='i-chip' viewBox='0 0 34 26'><rect x='.5' y='.5' width='33' height='25' rx='5' fill='#fcd34d' stroke='currentColor' stroke-opacity='.45'/><path d='M0 9h11v8H0M34 9H23v8h11M11 0v26M23 0v26' fill='none' stroke='currentColor' stroke-opacity='.45'/></symbol></svg>
+            <div class='eyebrow'>Smart Student ID</div>
             <h1>Ví thẻ ảo</h1>
-            <p class='sub'>Giả lập việc chạm thẻ sinh viên vào NFC của điện thoại. Mỗi lần chỉ có một thẻ được chạm, thẻ trước sẽ được rút ra. Trang này chỉ chọn thẻ: đổi PIN, mở khóa hay nạp tiền làm trên ứng dụng hoặc trang quản trị.</p>
-            <div id='warn' class='warn'>Đầu đọc PC/SC đang có thẻ thật nên điện thoại đang dùng thẻ đó. Rút thẻ thật ra để dùng thẻ ảo.</div>
-            <div class='now'><div><span>Đang chạm vào điện thoại</span><b id='now'>Chưa có thẻ</b></div><button id='btnRemove' class='soft' onclick='removeCard()' disabled>Rút thẻ</button></div>
+            <p class='sub'>Giả lập một tấm thẻ sinh viên đang được chạm. Thẻ đang chạm dùng được cho cả ứng dụng điện thoại (đăng nhập, điểm danh) lẫn quầy thư viện trên trang quản trị. Mỗi lần chỉ chạm một thẻ, thẻ trước sẽ được rút ra. Đổi PIN, mở khóa hay nạp tiền làm trên ứng dụng hoặc trang quản trị.</p>
+            <div id='warn' class='warn'>Đầu đọc PC/SC đang có thẻ thật nên hệ thống đang dùng thẻ đó. Rút thẻ thật ra để dùng thẻ ảo.</div>
+            <div id='nowBar' class='now'><div><span class='lbl'>Thẻ đang chạm</span><b><i class='dot'></i><span id='now'>Chưa có thẻ</span></b></div><button id='btnRemove' onclick='removeCard()' disabled>Rút thẻ</button></div>
             <div id='msg' class='msg' role='status'></div>
             <div id='cards' class='grid'></div>
             </main><script>
             let state=null;let busy=false;
             const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
-            function pill(c){const st=String(c.cardStatus||'ACTIVE').toUpperCase();
-              if(st==='REVOKED')return "<span class='pill bad'>Đã thu hồi</span>";
-              if(st==='EXPIRED')return "<span class='pill wait'>Hết hạn</span>";
-              if(c.cardLocked)return "<span class='pill bad'>Khóa PIN</span>";
-              return "<span class='pill'>Hoạt động</span>";}
+            function status(c){const st=String(c.cardStatus||'ACTIVE').toUpperCase();
+              if(st==='REVOKED')return {off:true,html:"<span class='pill bad'>Đã thu hồi</span>"};
+              if(st==='EXPIRED')return {off:true,html:"<span class='pill wait'>Hết hạn</span>"};
+              if(c.cardLocked)return {off:false,html:"<span class='pill bad'>Khóa PIN</span>"};
+              return {off:false,html:"<span class='pill'>Hoạt động</span>"};}
             function show(text,ok){const m=document.getElementById('msg');m.className='msg '+(ok?'ok':'err');m.textContent=text||'';}
             function render(){
               const cur=state.currentStudentId||'';const curCard=state.cards.find(c=>c.studentId===cur);
               document.getElementById('now').textContent=cur?(cur+(curCard?' · '+curCard.fullName:'')):'Chưa có thẻ';
+              document.getElementById('nowBar').classList.toggle('live',!!cur);
               document.getElementById('btnRemove').disabled=busy||!cur;
               document.getElementById('warn').style.display=state.physicalReader?'block':'none';
               const box=document.getElementById('cards');
               if(!state.cards.length){box.innerHTML="<div class='empty'>Chưa có thẻ nào. Hãy phát hành thẻ trên trang quản trị.</div>";return;}
-              box.innerHTML=state.cards.map(c=>{const on=c.studentId===cur;
-                const btn=on?"<button class='soft' onclick='removeCard()'"+(busy?' disabled':'')+">Rút thẻ</button>"
-                  :"<button data-sid='"+esc(c.studentId)+"' onclick='tap(this.dataset.sid)'"+(busy||state.physicalReader?' disabled':'')+">Chạm vào điện thoại</button>";
-                return "<div class='card"+(on?' on':'')+"'>"+pill(c)+"<div class='name'>"+esc(c.fullName)+"</div><div class='sid'>"+esc(c.studentId)+"</div><div class='cls'>Lớp "+esc(c.className)+"</div>"+btn+"</div>";}).join('');
+              box.innerHTML=state.cards.map(c=>{const on=c.studentId===cur;const s=status(c);
+                const btn=on?"<button onclick='removeCard()'"+(busy?' disabled':'')+">Rút thẻ</button>"
+                  :"<button data-sid='"+esc(c.studentId)+"' onclick='tap(this.dataset.sid)'"+(busy||state.physicalReader?' disabled':'')+">Chạm thẻ</button>";
+                return "<div class='idcard"+(on?' on':s.off?' off':'')+"'><div class='top'><span class='org'>Thẻ sinh viên</span>"+(on?"<span class='pill'>Đang chạm</span>":s.html)+"</div>"
+                  +"<svg class='chip' aria-hidden='true'><use href='#i-chip'/></svg>"
+                  +"<div class='name'>"+esc(c.fullName)+"</div><div class='sid'>"+esc(c.studentId)+"</div>"
+                  +"<div class='foot'><div class='cls'>Lớp "+esc(c.className)+(c.department?'<br>'+esc(c.department):'')+"</div>"+btn+"</div></div>";}).join('');
             }
             async function load(){
               try{const r=await fetch('/api/simulator/cards');const d=await r.json();
-                if(!r.ok){show(d.message||'Không tải được ví thẻ.',false);return;}state=d;render();}
+                if(!r.ok){show(d.message||'Không tải được ví thẻ.',false);return;}state=d;if(document.getElementById('msg').classList.contains('err'))show('',true);render();}
               catch(e){show('Không kết nối được BridgeServer.',false);}
             }
             async function post(path,body,okText){
@@ -6001,8 +6022,8 @@ public class BridgeServer {
               catch(e){show('Không kết nối được BridgeServer.',false);}
               finally{busy=false;if(state)render();}
             }
-            function tap(sid){post('/api/simulator/tap',{studentId:sid},'Đã chạm thẻ '+sid+' vào điện thoại.');}
-            function removeCard(){post('/api/simulator/remove',{},'Đã rút thẻ khỏi điện thoại.');}
+            function tap(sid){post('/api/simulator/tap',{studentId:sid},'Đã chạm thẻ '+sid+'.');}
+            function removeCard(){post('/api/simulator/remove',{},'Đã rút thẻ.');}
             load();setInterval(()=>{if(!busy)load();},2000);
             </script></body></html>
             """;
