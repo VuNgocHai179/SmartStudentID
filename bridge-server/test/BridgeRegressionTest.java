@@ -693,7 +693,7 @@ public class BridgeRegressionTest {
             assertHas(html, "id='tab-manage'", "id='tab-issue'", "id='tab-audit'",
                     "id='tab-btn-manage'", "id='btnWebChangePw'",
                     "/api/admin/cards/issue", "/api/admin/cards/update", "/api/admin/cards/puk",
-                    "/api/admin/cards/reissue", "/api/admin/cards/mount", "/api/cards/topup", "/api/cards/revoke",
+                    "/api/admin/cards/reissue", "/api/cards/topup", "/api/cards/revoke",
                     "/api/cards/detail", "/api/audit-logs",
                     "/api/admin/change-password", "UNLOCK_WALLET");
             assertHas(html, "if(role==='ADMIN') return ['cards','manage','issue','audit','chip'");
@@ -701,6 +701,68 @@ public class BridgeRegressionTest {
                     "tab-staff", "tab-btn-staff", "admLoadStaff", "admCreateStaff", "/api/admin/accounts", "'staff'"}) {
                 assertTrue("web console still knows " + gone, !html.contains(gone));
             }
+        });
+        check("the virtual card wallet taps one card at a time on the phone and takes it off again", () -> {
+            newCard("123456", false);
+            mount("CT070318", "CT070318|A|15/08/2003|CT7C|CNTT");
+            mount(SID, INFO);
+            String list = http("GET", "/api/simulator/cards", null, null);
+            assertHas(list, "200|", "\"studentId\":\"" + SID + "\"", "\"studentId\":\"CT070318\"",
+                    "\"physicalReader\":false", "\"currentStudentId\":\"" + SID + "\"");
+            assertTrue("the wallet list carries no keys or balances", !list.contains("publicKey") && !list.contains("walletBalance"));
+            assertHas(http("POST", "/api/simulator/tap", "{\"studentId\":\"CT070318\"}", null),
+                    "200|", "\"currentStudentId\":\"CT070318\"");
+            assertEquals("CT070318", (String) call("readerStudentId"));
+            assertSw("9000", phone(SELECT_CAMPUS));
+            assertHas(http("POST", "/api/simulator/remove", "{}", null), "200|", "\"currentStudentId\":\"\"");
+            assertEquals("NO_CARD", phone(SELECT_CAMPUS));
+            assertEquals("", (String) call("readerStudentId"));
+            // Edge: taking off an empty phone changes nothing, and the next tap works again
+            assertHas(http("POST", "/api/simulator/remove", "{}", null), "200|", "\"currentStudentId\":\"\"");
+            assertHas(http("POST", "/api/simulator/tap", "{\"studentId\":\"" + SID + "\"}", null),
+                    "200|", "\"currentStudentId\":\"" + SID + "\"");
+            assertSw("9000", phone(SELECT_CAMPUS));
+            assertHas(http("GET", "/simulator", null, null), "200|", "Ví thẻ ảo", "/api/simulator/tap", "Chạm vào điện thoại", "Rút thẻ");
+        });
+        check("the virtual card wallet answers only this PC and refuses unknown cards, form posts and a PC/SC card", () -> {
+            Method local = BridgeServer.class.getDeclaredMethod("isSimulatorClient", java.net.InetAddress.class);
+            local.setAccessible(true);
+            assertTrue("127.0.0.1", (Boolean) local.invoke(null, java.net.InetAddress.getByName("127.0.0.1")));
+            assertTrue("::1", (Boolean) local.invoke(null, java.net.InetAddress.getByName("::1")));
+            assertTrue("a phone on the LAN", !(Boolean) local.invoke(null, java.net.InetAddress.getByName("192.168.1.20")));
+            assertTrue("no address", !(Boolean) local.invoke(null, (Object) null));
+            newCard("123456", false);
+            mount(SID, INFO);
+            assertHas(http("POST", "/api/simulator/tap", "{\"studentId\":\"NOPE999\"}", null), "404|", "CARD_NOT_FOUND");
+            assertHas(http("POST", "/api/simulator/tap", "{}", null), "400|", "STUDENT_ID_REQUIRED");
+            assertHas(http("GET", "/api/simulator/tap", null, null), "405|");
+            assertHas(http("GET", "/api/simulator/other", null, null), "404|");
+            http("GET", "/api/simulator/cards", null, null); // starts the local server for the raw request below
+            java.net.HttpURLConnection c = (java.net.HttpURLConnection) new java.net.URL(
+                    "http://127.0.0.1:" + httpServer.getAddress().getPort() + "/api/simulator/tap").openConnection();
+            c.setRequestMethod("POST");
+            c.setDoOutput(true);
+            c.setRequestProperty("Content-Type", "text/plain");
+            try (java.io.OutputStream os = c.getOutputStream()) {
+                os.write(("{\"studentId\":\"" + SID + "\"}").getBytes(StandardCharsets.UTF_8));
+            }
+            assertEquals("415", String.valueOf(c.getResponseCode()));
+            insertChip(0);
+            assertHas(http("POST", "/api/simulator/tap", "{\"studentId\":\"" + SID + "\"}", null), "409|", "PHYSICAL_CARD");
+            assertHas(http("GET", "/api/simulator/cards", null, null), "\"physicalReader\":true", "\"currentStudentId\":\"\"");
+        });
+        check("the admin console no longer puts virtual cards on the reader", () -> {
+            Method m = BridgeServer.class.getDeclaredMethod("buildPcLoaderHtml");
+            m.setAccessible(true);
+            String html = (String) m.invoke(null);
+            for (String gone : new String[]{"/api/admin/cards/mount", "/api/activate-card", "admMountCard", "onQuickCardSwitch",
+                    "onEepromCardSwitch", "kioskCardQuickSelect", "eepromCardSelect", "Đặt thẻ lên đầu đọc ảo", "Nạp thẻ lên đầu đọc"}) {
+                assertTrue("web console still mounts with " + gone, !html.contains(gone));
+            }
+            assertHas(html, "writeBlankCardByIndex", "href='/simulator'");
+            String token = pukAdminToken();
+            assertHas(http("POST", "/api/admin/cards/mount", "{\"studentId\":\"" + SID + "\"}", token), "404|");
+            assertHas(http("POST", "/api/activate-card", "{\"studentId\":\"" + SID + "\"}", token), "404|");
         });
         check("the identity QR is gone: no verify endpoint and no button in the admin console", () -> {
             // Identity is proved by the card itself (challenge signed on the reader), not by a QR shown on the phone

@@ -464,23 +464,6 @@ public class ApduClient {
         return out.toByteArray();
     }
 
-    /**
-     * Mounts a student's virtual card on the PC Bridge Server's reader.
-     */
-    public void activateVirtualCard(String studentId, String pipeDelimitedInfo, String pin) {
-        activateVirtualCardWithResult(studentId, pipeDelimitedInfo, pin);
-    }
-
-    public HttpJsonResult activateVirtualCardWithResult(String studentId, String pipeDelimitedInfo, String pin) {
-        activeSelectedAidHex = "";
-        clearTransientWalletPin();
-        studentToken = null;
-        autoWalletPinSyncBlocked = false;
-        String json = String.format("{\"studentId\":\"%s\",\"studentInfo\":\"%s\",\"pin\":\"%s\"}",
-                escapeJsonString(studentId), escapeJsonString(pipeDelimitedInfo), escapeJsonString(pin));
-        return postJsonWithResult("/api/activate-card", json);
-    }
-
     // =========================================================================
     // RELATIONAL SQLITE SERVER SYNC API (`smartcard.db` on BridgeServer)
     // =========================================================================

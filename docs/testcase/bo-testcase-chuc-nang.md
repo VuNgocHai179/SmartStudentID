@@ -23,7 +23,7 @@ Ngày chạy: 10/12/2026. Người chạy: Claude Code (tự chạy, không có 
 
 | Tổng | PASS | FAIL | NOT RUN |
 |---|---|---|---|
-| 103 | 83 | 0 | 20 (4 NOT RUN + 16 chưa chạy / chưa chạy lại thủ công sau thay đổi 13/12/2026) |
+| 106 | 85 | 0 | 21 (5 NOT RUN + 16 chưa chạy / chưa chạy lại thủ công sau thay đổi 13/12/2026) |
 
 ## A. Web Console – quản trị viên
 
@@ -40,7 +40,7 @@ Ngày chạy: 10/12/2026. Người chạy: Claude Code (tự chạy, không có 
 | WC-10 | Ví – quầy tài vụ | Nạp 50.000 đ tại quầy | HTTP 200, số dư 150.000 | 200 {"ok":true,"studentId":"CT990001","balanceBefore":100000,"balanceAfter":150000,"txRef":"FT457028118442","message":"Nạp tiền tại quầy thành công!"} | **PASS** |
 | WC-11 | Ví – quầy tài vụ | Nạp số tiền không hợp lệ (1.500 đ) | HTTP 400, số dư không đổi | Sau sửa: 400 INVALID_AMOUNT "Số tiền nạp phải là bội số của 1.000 đ…", số dư không đổi; 999 đ bị từ chối, 1.000 đ được nhận; nhánh đầu đọc thật cũng từ chối 1.500 đ (BridgeRegressionTest "WC-11"; chạy lại qua HTTP: 1.500 đ và 999 đ → 400, 1.000 đ → 200, số dư 152.000 → 153.000). Lần chạy đầu: 200, nhận 1.500 đ | **PASS** |
 | WC-05 | Phát hành thẻ | Phát hành thẻ mới (họ tên tiếng Việt có dấu), số dư đầu 100.000 đ | HTTP 200, có PIN mặc định; **không hiện mã PUK** (PUK riêng do máy chủ giữ); họ tên lưu đúng dấu | Chưa chạy lại thủ công sau thay đổi 13/12/2026; regression test tự động "issuing and reissuing never hand the card PUK to the web console": PASS | **CHƯA CHẠY LẠI** |
-| WC-12 | Quản lý thẻ | Đặt thẻ lên đầu đọc ảo | HTTP 200; /api/status báo activeStudentId = thẻ đó | 200 {"activated":true,"studentId":"CT990002","tapEventId":1796917769786} | **PASS** |
+| WC-12 | Quản lý thẻ | Trang quản trị không còn gắn thẻ ảo (đã chuyển sang Ví thẻ ảo) | Không còn nút "Đặt thẻ lên đầu đọc ảo", ô chọn thẻ ở Thư viện/EEPROM, nút "Nạp thẻ lên đầu đọc"; POST `/api/admin/cards/mount` và `/api/activate-card` → 404; nút "Ghi lên thẻ trắng" vẫn còn khi có thẻ trắng trên đầu đọc PC/SC | Regression test "the admin console no longer puts virtual cards on the reader": PASS (13/12/2026); với mã cũ test FAIL | **PASS** |
 | WC-13 | Quản lý thẻ | Sửa hồ sơ với mật khẩu xác nhận sai | HTTP 403, hồ sơ không đổi | 403 {"ok":false,"message":"Mật khẩu quản trị không đúng."} | **PASS** |
 | WC-14 | Quản lý thẻ | Sửa hồ sơ (tên, lớp, điểm RL) với mật khẩu đúng | HTTP 200; chi tiết có tên mới, lớp CT9B, điểm 90; mustChangePin vẫn true | 200 {"ok":true,"message":"Đã cập nhật hồ sơ thẻ CT990002."} | **PASS** |
 | WC-15 | Khóa/mở khóa | Khóa thẻ (xác nhận mật khẩu admin) | HTTP 200; trạng thái PIN_LOCKED | 200 {"ok":true,"message":"Đã khóa thẻ CT990002 bằng PUK quản trị."} | **PASS** |
@@ -69,6 +69,9 @@ Ngày chạy: 10/12/2026. Người chạy: Claude Code (tự chạy, không có 
 | ST-06 | Trạm đầu đọc PC | Nhập sai PIN 3 lần | Lần 1 còn 2, lần 2 còn 1, lần 3 thẻ khóa PIN; trạng thái PIN_LOCKED | Sai mã PIN, còn 2 lần thử. / Sai mã PIN, còn 1 lần thử. / Thẻ đang bị khóa PIN. Hãy mở khóa bằng PUK. \| status PIN_LOCKED | **PASS** |
 | ST-07 | Trạm đầu đọc PC | Mở khóa thẻ khi nhập sai mật khẩu quản trị (hoặc gửi PUK gõ tay) | Bị từ chối 403 trước khi chạm chip; thẻ không mất lượt thử PUK | Chưa chạy lại thủ công sau thay đổi 13/12/2026; regression test tự động "the PC station unblocks a PIN-locked card with the admin password, never with a typed PUK": PASS | **CHƯA CHẠY LẠI** |
 | ST-08 | Trạm đầu đọc PC | Mở khóa thẻ bằng mật khẩu quản trị đúng (máy chủ dùng PUK riêng của thẻ) | ok=true, còn 3 lần thử, PIN sinh viên giữ nguyên | Chưa chạy lại thủ công sau thay đổi 13/12/2026; regression test tự động (phần biên của test mở khóa giữ PIN): PASS | **CHƯA CHẠY LẠI** |
+| SIM-01 | Ví thẻ ảo (`/simulator`) | Xem ví, chạm thẻ A, chạm thẻ B, rút thẻ | Danh sách chỉ có MSSV, tên, lớp, trạng thái (không có khóa, số dư); mỗi lần chỉ một thẻ "đang chạm"; chạm B thì A bị rút; rút xong điện thoại nhận NO_CARD; rút khi không có thẻ không lỗi | Regression test "the virtual card wallet taps one card at a time on the phone and takes it off again": PASS (13/12/2026); với mã cũ FAIL (404) | **PASS** |
+| SIM-02 | Ví thẻ ảo (bảo mật) | Gọi từ máy khác trong LAN / mã SV không có / gửi form text/plain / đang có thẻ thật PC/SC | Chỉ localhost được mở (máy khác → 403 SIMULATOR_LOCAL_ONLY); 404 CARD_NOT_FOUND; 415 JSON_REQUIRED; 409 PHYSICAL_CARD và thẻ ảo không được gắn | Regression test "the virtual card wallet answers only this PC...": PASS (13/12/2026); kiểm tra địa chỉ LAN bằng hàm `isSimulatorClient` (192.168.1.20 → từ chối), chưa thử bằng điện thoại thật | **PASS** |
+| SIM-03 | Ví thẻ ảo (thủ công) | Mở http://localhost:8080/simulator, bấm "Chạm vào điện thoại" rồi đăng nhập trên app; bấm "Rút thẻ" | App thấy đúng thẻ vừa chạm; sau khi rút, app báo chưa có thẻ | Chưa chạy: cần khởi động lại start-bridge-server.bat và thử trên trình duyệt + điện thoại | **NOT RUN** |
 
 ## C. Thư viện, điểm danh, thanh toán (phía máy chủ)
 
@@ -164,7 +167,7 @@ Ngày chạy: 10/12/2026. Người chạy: Claude Code (tự chạy, không có 
 
 | ID | Nhóm | Chức năng / bước | Kết quả mong đợi | Kết quả thực tế | KQ |
 |---|---|---|---|---|---|
-| AUTO-01 | Kiểm thử tự động | Bộ hồi quy bridge (BridgeRegressionTest) | 0 failed | bridge-server\run-tests.bat → total=146 passed=146 failed=0 (13/12/2026, thêm test Quên PIN / mở khóa giữ PIN / sinh viên tự đổi email / gỡ QR định danh; bỏ tạm khóa ví) | **PASS** |
+| AUTO-01 | Kiểm thử tự động | Bộ hồi quy bridge (BridgeRegressionTest) | 0 failed | bridge-server\run-tests.bat → total=149 passed=149 failed=0 (13/12/2026, thêm test Quên PIN / mở khóa giữ PIN / sinh viên tự đổi email / gỡ QR định danh / Ví thẻ ảo; bỏ tạm khóa ví) | **PASS** |
 | AUTO-02 | Kiểm thử tự động | Unit test app Android | 0 failures | gradlew :app:testDebugUnitTest → BUILD SUCCESSFUL; 82 test, 0 failure, 0 error (13/12/2026) | **PASS** |
 | AUTO-03 | Kiểm thử tự động | Script kiểm thử applet trên JCIDE | Các APDU trả 9000 | NOT RUN: cần mở JCIDE (giao diện), không chạy được từ dòng lệnh | **NOT RUN** |
 
@@ -192,6 +195,9 @@ Ba lỗi dưới đây FAIL ở lần chạy đầu. Mỗi lỗi có một test 
 - **WC-27 – kiểm tra PIN Ví khi nạp tại quầy trên đầu đọc thật.**
   - Không có đầu đọc PC/SC.
   - Với thẻ mô phỏng, máy chủ bỏ qua PIN Ví khi quản trị viên nạp tại quầy.
+- **SIM-03 – Ví thẻ ảo chạy thủ công.**
+  - Máy chủ 8080 đang chạy bản cũ; cần khởi động lại start-bridge-server.bat rồi thử trên trình duyệt và điện thoại.
+  - Luồng API đã kiểm tự động ở SIM-01, SIM-02.
 - **AUTO-03 – script applet trên JCIDE.**
   - Cần giao diện JCIDE.
 

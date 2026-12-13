@@ -1022,6 +1022,28 @@ public class DatabaseManager {
         return sb.toString();
     }
 
+    /** Cards of the virtual card wallet: what is printed on a card and its status, no keys or balances. */
+    public static synchronized String getWalletCardsJson() {
+        StringBuilder sb = new StringBuilder("[");
+        String sql = "SELECT student_id, full_name, class_name, card_locked, COALESCE(card_status, 'ACTIVE') AS card_status "
+                + "FROM cards ORDER BY created_at DESC, student_id ASC";
+        try (Connection conn = getConnection();
+             PreparedStatement ps = conn.prepareStatement(sql);
+             ResultSet rs = ps.executeQuery()) {
+            while (rs.next()) {
+                if (sb.length() > 1) sb.append(",");
+                sb.append("{\"studentId\":\"").append(esc(rs.getString("student_id")))
+                        .append("\",\"fullName\":\"").append(esc(rs.getString("full_name")))
+                        .append("\",\"className\":\"").append(esc(rs.getString("class_name")))
+                        .append("\",\"cardLocked\":").append(rs.getInt("card_locked") == 1)
+                        .append(",\"cardStatus\":\"").append(esc(rs.getString("card_status"))).append("\"}");
+            }
+        } catch (Exception e) {
+            System.err.println("[SQLite DB] Error querying wallet cards: " + e.getMessage());
+        }
+        return sb.append("]").toString();
+    }
+
     public static synchronized String getCardByIdJson(String studentId) {
         if (studentId == null || studentId.trim().isEmpty()) return null;
         long nowSec = System.currentTimeMillis() / 1000L;

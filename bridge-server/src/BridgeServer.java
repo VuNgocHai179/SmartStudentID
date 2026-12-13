@@ -9,6 +9,7 @@ import java.io.OutputStream;
 import java.io.StringReader;
 import java.io.StringWriter;
 import java.math.BigInteger;
+import java.net.InetAddress;
 import java.net.InetSocketAddress;
 import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
@@ -211,6 +212,50 @@ public class BridgeServer {
             try (OutputStream os = exchange.getResponseBody()) {
                 os.write(html);
             }
+        });
+
+        // 0b. Virtual card wallet: stands in for tapping a student card on the phone's NFC. Only from this PC.
+        server.createContext("/simulator", exchange -> {
+            if (!simulatorClientAllowed(exchange)) return;
+            if (!"/simulator".equals(exchange.getRequestURI().getPath())) {
+                sendJson(exchange, 404, "{\"error\":\"Not Found\"}");
+                return;
+            }
+            byte[] html = buildSimulatorHtml().getBytes(StandardCharsets.UTF_8);
+            exchange.getResponseHeaders().set("Content-Type", "text/html; charset=utf-8");
+            exchange.sendResponseHeaders(200, html.length);
+            try (OutputStream os = exchange.getResponseBody()) {
+                os.write(html);
+            }
+        });
+        server.createContext("/api/simulator/", exchange -> {
+            if (!simulatorClientAllowed(exchange)) return;
+            String path = exchange.getRequestURI().getPath();
+            boolean get = "GET".equalsIgnoreCase(exchange.getRequestMethod());
+            if ("/api/simulator/cards".equals(path)) {
+                if (get) sendJson(exchange, 200, simulatorStateJson());
+                else sendJson(exchange, 405, "{\"error\":\"Method Not Allowed\"}");
+                return;
+            }
+            if (!"/api/simulator/tap".equals(path) && !"/api/simulator/remove".equals(path)) {
+                sendJson(exchange, 404, "{\"error\":\"Endpoint not found\"}");
+                return;
+            }
+            if (!"POST".equalsIgnoreCase(exchange.getRequestMethod())) {
+                sendJson(exchange, 405, "{\"error\":\"Method Not Allowed\"}");
+                return;
+            }
+            // A JSON body cannot come from a plain form on another site, so no page can tap a card behind your back.
+            String type = exchange.getRequestHeaders().getFirst("Content-Type");
+            if (type == null || !type.toLowerCase(Locale.ROOT).startsWith("application/json")) {
+                sendJson(exchange, 415, "{\"errorCode\":\"JSON_REQUIRED\",\"message\":\"Yêu cầu phải gửi dạng JSON.\"}");
+                return;
+            }
+            String body = readBody(exchange);
+            Map.Entry<Integer, String> result = "/api/simulator/tap".equals(path)
+                    ? simulatorTap(extractJsonString(body, "studentId"))
+                    : Map.entry(200, simulatorRemove());
+            sendJson(exchange, result.getKey(), result.getValue());
         });
 
         // 1. Endpoint for checking Bridge & Card Reader connection status + tapEventId for phone auto-popup
@@ -600,12 +645,6 @@ public class BridgeServer {
                 case "/api/admin/cards/reissue":
                     result = reissueCardOnReader(sid, staff.username, staff.role);
                     break;
-                case "/api/admin/cards/mount": {
-                    String info = DatabaseManager.findCardInfoByStudentId(sid);
-                    result = info.isEmpty() ? adminCardResult(404, "Không tìm thấy hồ sơ sinh viên " + sid + ".")
-                            : mountCard(info.split("\\|", -1)[0], info, "", false, false);
-                    break;
-                }
                 default:
                     result = Map.entry(404, "{\"error\":\"Endpoint not found\"}");
             }
@@ -1789,25 +1828,6 @@ public class BridgeServer {
         });
 
         // 9. Endpoint for switching the active virtual card in the reader (SC-07)
-        server.createContext("/api/activate-card", exchange -> {
-            if (handleCorsAndPreflight(exchange)) return;
-            AdminSession staff = requireAdmin(exchange);
-            if (staff == null) return;
-            if (!"POST".equalsIgnoreCase(exchange.getRequestMethod())) {
-                sendJson(exchange, 405, "{\"error\":\"Method Not Allowed\"}");
-                return;
-            }
-            String body = readBody(exchange);
-            String studentId = extractJsonString(body, "studentId");
-            String infoPlain = extractJsonString(body, "studentInfo");
-            String pin = extractJsonString(body, "pin");
-            boolean prepareNewCard = extractJsonBoolean(body, "prepareNewCard", false);
-            boolean freshBlankCard = extractJsonBoolean(body, "freshBlankCard", false);
-
-            Map.Entry<Integer, String> result = mountCard(studentId, infoPlain, pin, prepareNewCard, freshBlankCard);
-            sendJson(exchange, result.getKey(), result.getValue());
-        });
-
         // 10. Endpoint: Admin Login Authentication against SQLite DB
         server.createContext("/api/auth/admin-login", exchange -> {
             if (handleCorsAndPreflight(exchange)) return;
@@ -2202,6 +2222,48 @@ public class BridgeServer {
     private static Map.Entry<Integer, String> mountError(int httpStatus, String code, String message) {
         return Map.entry(httpStatus, "{\"activated\":false,\"errorCode\":\"" + code
                 + "\",\"message\":\"" + escapeJson(message) + "\"}");
+    }
+
+    /** The virtual card wallet is a test tool on the PC that runs the bridge, so it answers only to that PC. */
+    static boolean isSimulatorClient(InetAddress address) {
+        return address != null && address.isLoopbackAddress();
+    }
+
+    private static boolean simulatorClientAllowed(HttpExchange exchange) throws IOException {
+        InetSocketAddress remote = exchange.getRemoteAddress();
+        if (isSimulatorClient(remote == null ? null : remote.getAddress())) return true;
+        sendJson(exchange, 403, "{\"errorCode\":\"SIMULATOR_LOCAL_ONLY\",\"message\":\"Ví thẻ ảo chỉ mở được trên máy chạy BridgeServer (http://localhost:"
+                + PORT + "/simulator).\"}");
+        return false;
+    }
+
+    /** Cards in the wallet, the one now tapped on the phone, and whether a PC/SC card takes its place. */
+    private static synchronized String simulatorStateJson() {
+        String current = isVirtualCardOnReader() && virtualCard.activeCardId != null ? virtualCard.activeCardId.trim() : "";
+        return "{\"physicalReader\":" + cardReader.isAttached() + ",\"currentStudentId\":\"" + escapeJson(current)
+                + "\",\"cards\":" + DatabaseManager.getWalletCardsJson() + "}";
+    }
+
+    /** Taps one card of the wallet on the phone; the card tapped before it is taken away. */
+    private static synchronized Map.Entry<Integer, String> simulatorTap(String studentId) {
+        String sid = studentId == null ? "" : studentId.trim();
+        if (sid.isEmpty()) return mountError(400, "STUDENT_ID_REQUIRED", "Hãy chọn một thẻ trong ví.");
+        if (cardReader.isAttached()) {
+            return mountError(409, "PHYSICAL_CARD", "Đầu đọc PC/SC đang có thẻ thật. Rút thẻ thật ra rồi mới chạm thẻ ảo.");
+        }
+        String info = DatabaseManager.findCardInfoByStudentId(sid);
+        if (info.isEmpty()) return mountError(404, "CARD_NOT_FOUND", "Không tìm thấy thẻ của sinh viên " + sid + ".");
+        Map.Entry<Integer, String> mounted = mountCard(info.split("\\|", -1)[0], info, "", false, false);
+        return mounted.getKey() == 200 ? Map.entry(200, simulatorStateJson()) : mounted;
+    }
+
+    /** Takes the virtual card off the phone. A PIN verified on it does not stay verified for the next tap. */
+    private static synchronized String simulatorRemove() {
+        if (isVirtualCardOnReader()) {
+            virtualCard.processApdu(hexToBytes(SELECT_CAMPUS_HEX));
+            virtualCardInserted = false;
+        }
+        return simulatorStateJson();
     }
 
     /** Runs a .scr file on the card on the reader. Without a PC/SC card, that is the virtual card. */
@@ -4543,7 +4605,6 @@ public class BridgeServer {
                 + "    </div>"
                 + "    <div id='eepromBanner' class='kiosk-banner' role='status'></div>"
                 + "    <div class='toolbar' style='margin-bottom:0;'>"
-                + "      <label class='field grow'>Thẻ cần soi trên đầu đọc<select id='eepromCardSelect' class='ctl' onchange='onEepromCardSwitch()'></select></label>"
                 + "      <label class='field' style='min-width:175px;'>PIN Thẻ SV (6 số)<input id='eepromCampusPin' class='ctl' type='password' inputmode='numeric' maxlength='6' placeholder='Mặc định 123456' autocomplete='off' onkeydown=\"if(event.key==='Enter')loadChipDump(true)\"/></label>"
                 + "      <label class='field' style='min-width:195px;'>PIN Ví (6 số)<input id='eepromWalletPin' class='ctl' type='password' inputmode='numeric' maxlength='6' placeholder='Để trống = dùng PIN Thẻ SV' autocomplete='off' onkeydown=\"if(event.key==='Enter')loadChipDump(true)\"/></label>"
                 + "    </div>"
@@ -4559,7 +4620,6 @@ public class BridgeServer {
                 + "        <button class='btn-soft' onclick='refreshLibraryKiosk()'>Làm mới</button>"
                 + "      </div>"
                 + "      <div class='toolbar'>"
-                + "        <label class='field grow'>Thẻ trên đầu đọc<select id='kioskCardQuickSelect' class='ctl' onchange='onQuickCardSwitch()'></select></label>"
                 + "        <label class='field grow'>PIN thẻ (6 số)<input id='kioskPinInput' class='ctl' type='password' inputmode='numeric' maxlength='6' placeholder='Để trống = PIN mặc định'/></label>"
                 + "      </div>"
                 + "      <div class='table-wrap'><table><thead><tr><th>Mã</th><th>Sách</th><th>Trạng thái</th><th>Chữ ký RSA</th><th>Đầu đọc</th></tr></thead>"
@@ -5003,18 +5063,9 @@ public class BridgeServer {
                 + "  pill.className='top-pill'+(locked?' locked':'');"
                 + "  pill.textContent='Trên đầu đọc: '+studentId+(fullName?(' • '+fullName):'')+(locked?' (đã khóa)':'');"
                 + "}"
-                + "async function onQuickCardSwitch(){"
-                + "  const sel=document.getElementById('kioskCardQuickSelect');"
-                + "  const id=sel.value;"
-                + "  const card=cachedCards.find(c=>c.studentId===id);"
-                + "  if(!card)return;"
-                + "  const info=`${card.studentId}|${card.fullName}|${card.dob}|${card.className}|${card.department}`;"
-                + "  await activateCard(card.studentId,info,'');"
-                + "}"
-                + "function activateCardByIndex(idx){"
-                + "  const c=cachedCards[idx]; if(!c)return;"
-                + "  if(blankChip){writeBlankCard(c);return;}"
-                + "  activateCard(c.studentId,`${c.studentId}|${c.fullName}|${c.dob}|${c.className}|${c.department}`,'');"
+                + "function writeBlankCardByIndex(idx){"
+                + "  const c=cachedCards[idx]; if(!c||!blankChip)return;"
+                + "  writeBlankCard(c);"
                 + "}"
                 + "function deleteCardByIndex(idx){"
                 + "  const c=cachedCards[idx]; if(!c)return;"
@@ -5042,18 +5093,6 @@ public class BridgeServer {
                 + "  refreshDbExplorer(false);"
                 + "  const activeCard=cachedCards.find(c=>c.studentId===d.activeStudentId);"
                 + "  updateTopPill(d.activeStudentId, activeCard?activeCard.fullName:'', activeCard?!!activeCard.cardLocked:false, d.cardPresent);"
-                + "  ['kioskCardQuickSelect','eepromCardSelect'].forEach(selId=>{"
-                + "    const sel=document.getElementById(selId);"
-                + "    if(sel&&document.activeElement!==sel){"
-                + "      sel.innerHTML='';"
-                + "      cachedCards.forEach(c=>{"
-                + "        const o=document.createElement('option'); o.value=c.studentId;"
-                + "        o.textContent=`${c.studentId} — ${c.fullName}${c.cardLocked?' (Khóa)':''}`;"
-                + "        if(c.studentId===d.activeStudentId) o.selected=true;"
-                + "        sel.appendChild(o);"
-                + "      });"
-                + "    }"
-                + "  });"
                 + "  renderCardsShowcase(d.activeStudentId); renderHome(d);"
                 + "  const tb=document.getElementById('cardsTableBody'); tb.innerHTML='';"
                 + "  const canMutate=!!staffProfile&&staffProfile.role==='ADMIN';"
@@ -5061,21 +5100,12 @@ public class BridgeServer {
                 + "    const tr=document.createElement('tr');"
                 + "    const isRevoked=(c.cardStatus==='REVOKED');"
                 + "    const revBtn=(canMutate&&!isRevoked)?`<button class='btn-danger btn-sm' onclick='deleteCardByIndex(${idx})'>Thu hồi</button>`:'';"
-                + "    tr.innerHTML=`<td class='nw'><b>${escHtml(c.studentId)}</b><div class='cell-sub'>${escHtml(c.cardSerial||'-')}</div></td><td class='nw'>${escHtml(c.fullName)}</td><td class='nw'>${escHtml(c.dob)}</td><td class='nw'>${escHtml(c.className)}</td><td class='dept'>${escHtml(c.department)}</td><td class='num'>${(c.walletBalance??0).toLocaleString('vi-VN')} đ</td><td class='num'>${c.trainingScore}</td><td class='num'>${c.attendanceCount}</td><td>${statusPillHtml(c)}</td><td class='nw'><button class='btn-soft btn-sm' onclick='activateCardByIndex(${idx})'>${blankChip?'Ghi thẻ':'Nạp'}</button> ${revBtn}</td>`;"
+                + "    tr.innerHTML=`<td class='nw'><b>${escHtml(c.studentId)}</b><div class='cell-sub'>${escHtml(c.cardSerial||'-')}</div></td><td class='nw'>${escHtml(c.fullName)}</td><td class='nw'>${escHtml(c.dob)}</td><td class='nw'>${escHtml(c.className)}</td><td class='dept'>${escHtml(c.department)}</td><td class='num'>${(c.walletBalance??0).toLocaleString('vi-VN')} đ</td><td class='num'>${c.trainingScore}</td><td class='num'>${c.attendanceCount}</td><td>${statusPillHtml(c)}</td><td class='nw'>${blankChip?`<button class='btn-soft btn-sm' onclick='writeBlankCardByIndex(${idx})'>Ghi thẻ</button> `:''}${revBtn}</td>`;"
                 + "    tb.appendChild(tr);"
                 + "  });"
                 + "}"
                 + "async function writeBlankCard(c){"
                 + "  switchTab('manage'); await admOpenCard(c.studentId); if(admDetail&&admDetail.card&&admDetail.card.studentId===c.studentId)admShowReissue();"
-                + "}"
-                + "async function activateCard(id,info,pin){"
-                + "  document.getElementById('logBox').textContent='Đang kích hoạt nạp thẻ '+id+' vào đầu đọc...';"
-                + "  const r=await authFetch('/api/activate-card',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({studentId:id,studentInfo:info,pin:pin})});"
-                + "  if(!r.ok){const d=await r.json();document.getElementById('logBox').textContent='✗ '+(d.message||'Không có quyền nạp thẻ');return;}"
-                + "  const d=await r.json();"
-                + "  document.getElementById('logBox').textContent='✓ Đã nạp thẻ vào đầu đọc: '+id+'\\nĐiện thoại có thể quét thẻ và đăng nhập vào sinh viên này ngay.';"
-                + "  refreshDb();"
-                + "  refreshLibraryKiosk();"
                 + "}"
                 + "async function refreshLibraryKiosk(){"
                 + "  if(!staffToken||!staffProfile)return;"
@@ -5450,16 +5480,6 @@ public class BridgeServer {
                 + "  }catch(e){alert('Lỗi tải file SQLite: '+e);}"
                 + "}"
                 + "let lastChipDump=null;"
-                + "async function onEepromCardSwitch(){"
-                + "  const sel=document.getElementById('eepromCardSelect');"
-                + "  if(!sel||sel.disabled)return;"
-                + "  const id=sel.value;"
-                + "  const card=cachedCards.find(c=>c.studentId===id);"
-                + "  if(!card)return;"
-                + "  const info=`${card.studentId}|${card.fullName}|${card.dob}|${card.className}|${card.department}`;"
-                + "  await activateCard(card.studentId,info,'');"
-                + "  await loadChipDump(false);"
-                + "}"
                 + "async function loadChipDump(withPin){"
                 + "  if(!staffToken)return;"
                 + "  const banner=document.getElementById('eepromBanner');"
@@ -5475,8 +5495,6 @@ public class BridgeServer {
                 + "  try{"
                 + "    const r=await authFetch('/api/chip/dump',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({campusPin,walletPin})});"
                 + "    const d=await r.json();"
-                + "    const sel=document.getElementById('eepromCardSelect');"
-                + "    if(sel&&typeof d.physicalReader==='boolean') sel.disabled=d.physicalReader;"
                 + "    const meta=document.getElementById('eepromMeta');"
                 + "    if(meta) meta.textContent=`Đầu đọc: ${d.reader||'-'} • Thẻ: ${d.activeStudentId||'Chưa định danh'}${d.physicalReader?' (Đầu đọc vật lý PC/SC)':''}`;"
                 + "    if(!r.ok||!d.ok){lastChipDump=null;show(false,d.message||'Không đọc được chip.');document.getElementById('eepromContent').innerHTML='';return;}"
@@ -5873,6 +5891,76 @@ public class BridgeServer {
             """;
     }
 
+
+    /** Page of the virtual card wallet: picks the one card that is tapped on the phone, nothing else. */
+    static String buildSimulatorHtml() {
+        return """
+            <!doctype html><html lang='vi'><head><meta charset='utf-8'><meta name='viewport' content='width=device-width,initial-scale=1'>
+            <title>Ví thẻ ảo - giả lập chạm thẻ NFC</title>
+            <style>
+            body{margin:0;font-family:'Segoe UI',system-ui,sans-serif;background:#f1f5f9;color:#0f172a;}
+            main{max-width:900px;margin:0 auto;padding:28px 20px 40px;}
+            h1{font-size:22px;margin:0 0 4px;}.sub{color:#475569;font-size:14px;margin:0 0 18px;line-height:1.5;}
+            .now{display:flex;justify-content:space-between;align-items:center;gap:12px;background:#0f172a;color:#fff;border-radius:14px;padding:16px 18px;margin-bottom:14px;}
+            .now span{display:block;color:#cbd5e1;font-size:13px;margin-bottom:2px;}.now b{font-size:17px;}
+            .warn{display:none;background:#fef3c7;color:#92400e;border-radius:10px;padding:10px 14px;margin-bottom:14px;font-size:14px;}
+            .msg{min-height:20px;font-size:14px;margin-bottom:10px;}.msg.err{color:#b91c1c;}.msg.ok{color:#047857;}
+            .grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(250px,1fr));gap:14px;}
+            .card{background:#fff;border:2px solid #e2e8f0;border-radius:14px;padding:14px 16px;display:flex;flex-direction:column;gap:5px;}
+            .card.on{border-color:#2563eb;box-shadow:0 0 0 3px #bfdbfe;}
+            .name{font-weight:600;}.sid{font-family:Consolas,monospace;color:#334155;}.cls{color:#64748b;font-size:13px;}
+            .pill{align-self:flex-start;font-size:12px;border-radius:999px;padding:2px 9px;background:#dcfce7;color:#166534;}
+            .pill.bad{background:#fee2e2;color:#991b1b;}.pill.wait{background:#fef9c3;color:#854d0e;}
+            button{font:inherit;border:0;border-radius:9px;padding:8px 12px;cursor:pointer;background:#2563eb;color:#fff;margin-top:6px;}
+            button.soft{background:#e2e8f0;color:#0f172a;}button:disabled{opacity:.5;cursor:default;}
+            .empty{color:#64748b;}
+            </style></head><body><main>
+            <h1>Ví thẻ ảo</h1>
+            <p class='sub'>Giả lập việc chạm thẻ sinh viên vào NFC của điện thoại. Mỗi lần chỉ có một thẻ được chạm, thẻ trước sẽ được rút ra. Trang này chỉ chọn thẻ: đổi PIN, mở khóa hay nạp tiền làm trên ứng dụng hoặc trang quản trị.</p>
+            <div id='warn' class='warn'>Đầu đọc PC/SC đang có thẻ thật nên điện thoại đang dùng thẻ đó. Rút thẻ thật ra để dùng thẻ ảo.</div>
+            <div class='now'><div><span>Đang chạm vào điện thoại</span><b id='now'>Chưa có thẻ</b></div><button id='btnRemove' class='soft' onclick='removeCard()' disabled>Rút thẻ</button></div>
+            <div id='msg' class='msg' role='status'></div>
+            <div id='cards' class='grid'></div>
+            </main><script>
+            let state=null;let busy=false;
+            const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+            function pill(c){const st=String(c.cardStatus||'ACTIVE').toUpperCase();
+              if(st==='REVOKED')return "<span class='pill bad'>Đã thu hồi</span>";
+              if(st==='EXPIRED')return "<span class='pill wait'>Hết hạn</span>";
+              if(c.cardLocked)return "<span class='pill bad'>Khóa PIN</span>";
+              return "<span class='pill'>Hoạt động</span>";}
+            function show(text,ok){const m=document.getElementById('msg');m.className='msg '+(ok?'ok':'err');m.textContent=text||'';}
+            function render(){
+              const cur=state.currentStudentId||'';const curCard=state.cards.find(c=>c.studentId===cur);
+              document.getElementById('now').textContent=cur?(cur+(curCard?' · '+curCard.fullName:'')):'Chưa có thẻ';
+              document.getElementById('btnRemove').disabled=busy||!cur;
+              document.getElementById('warn').style.display=state.physicalReader?'block':'none';
+              const box=document.getElementById('cards');
+              if(!state.cards.length){box.innerHTML="<div class='empty'>Chưa có thẻ nào. Hãy phát hành thẻ trên trang quản trị.</div>";return;}
+              box.innerHTML=state.cards.map(c=>{const on=c.studentId===cur;
+                const btn=on?"<button class='soft' onclick='removeCard()'"+(busy?' disabled':'')+">Rút thẻ</button>"
+                  :"<button data-sid='"+esc(c.studentId)+"' onclick='tap(this.dataset.sid)'"+(busy||state.physicalReader?' disabled':'')+">Chạm vào điện thoại</button>";
+                return "<div class='card"+(on?' on':'')+"'>"+pill(c)+"<div class='name'>"+esc(c.fullName)+"</div><div class='sid'>"+esc(c.studentId)+"</div><div class='cls'>Lớp "+esc(c.className)+"</div>"+btn+"</div>";}).join('');
+            }
+            async function load(){
+              try{const r=await fetch('/api/simulator/cards');const d=await r.json();
+                if(!r.ok){show(d.message||'Không tải được ví thẻ.',false);return;}state=d;render();}
+              catch(e){show('Không kết nối được BridgeServer.',false);}
+            }
+            async function post(path,body,okText){
+              busy=true;if(state)render();
+              try{const r=await fetch(path,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});const d=await r.json();
+                if(r.ok&&d.cards){state=d;show(okText,true);}else show(d.message||'Không thực hiện được.',false);}
+              catch(e){show('Không kết nối được BridgeServer.',false);}
+              finally{busy=false;if(state)render();}
+            }
+            function tap(sid){post('/api/simulator/tap',{studentId:sid},'Đã chạm thẻ '+sid+' vào điện thoại.');}
+            function removeCard(){post('/api/simulator/remove',{},'Đã rút thẻ khỏi điện thoại.');}
+            load();setInterval(()=>{if(!busy)load();},2000);
+            </script></body></html>
+            """;
+    }
+
     /** Showcase and home rendering for the reader tab and the overview tab; reads cachedCards and blankChip from the main script. */
     private static String adminLayoutScript() {
         return """
@@ -5893,7 +5981,7 @@ public class BridgeServer {
               rail.scrollLeft=sl;
               const c=cachedCards[i];const isCur=c.studentId===showcaseActiveSid;
               const kv=(k,v)=>`<div><dt>${k}</dt><dd>${v}</dd></div>`;
-              const main=isCur?"<button class='btn-primary btn-lg' disabled>Đang trên đầu đọc</button>":`<button class='btn-primary btn-lg' onclick='activateCardByIndex(${i})'>${blankChip?'Ghi lên thẻ trắng':'Nạp thẻ lên đầu đọc'}</button>`;
+              const main=isCur?"<button class='btn-primary btn-lg' disabled>Đang trên đầu đọc</button>":blankChip?`<button class='btn-primary btn-lg' onclick='writeBlankCardByIndex(${i})'>Ghi lên thẻ trắng</button>`:'';
               stage.innerHTML=`<div class='showcase-info'><div class='eyebrow'>Thẻ sinh viên · ${i+1} / ${cachedCards.length}</div><h2 class='showcase-name'>${escHtml(c.fullName)}</h2><div class='row'><span class='code-pill'>${escHtml(c.studentId)}</span>${statusPillHtml(c)}</div><p class='showcase-lead'>Lớp ${escHtml(c.className)} · ${escHtml(c.department)}</p><dl class='showcase-kv'>${kv('Ngày sinh',escHtml(c.dob))}${kv('Số dư ví',(c.walletBalance??0).toLocaleString('vi-VN')+' đ')}${kv('Điểm rèn luyện',escHtml(c.trainingScore??'-'))}${kv('Buổi điểm danh',escHtml(c.attendanceCount??'-'))}${kv('Serial thẻ',escHtml(c.cardSerial||'-'))}</dl><div class='row'>${main}<button class='btn-soft btn-lg' data-sid='${escHtml(c.studentId)}' onclick='showcaseDetail(this.dataset.sid)'>Xem chi tiết</button></div></div><div class='showcase-visual'>${bigCardHtml(c,isCur)}</div>`;
             }
             function showcaseSelect(k){
@@ -5907,7 +5995,7 @@ public class BridgeServer {
               set('homeStCards',d.totalCards??0);set('homeStAtt',d.totalAttendance??0);set('homeStBooks',d.borrowedBooks??0);set('homeStAudit',d.totalAuditLogs??0);
               const box=document.getElementById('homeReaderCard');if(!box)return;
               const c=cachedCards.find(x=>x.studentId===d.activeStudentId);
-              box.innerHTML=c?bigCardHtml(c,true):`<div class='reader-empty'><svg class='ico' aria-hidden='true'><use href='#i-card'/></svg><b>Chưa có thẻ trên đầu đọc</b><span>${d.physicalReader?'Đặt thẻ lên đầu đọc PC/SC hoặc chọn thẻ để ghi.':'Chọn một thẻ sinh viên để gắn lên đầu đọc.'}</span><button class='btn-soft' onclick="switchTab('cards')">Chọn thẻ</button></div>`;
+              box.innerHTML=c?bigCardHtml(c,true):`<div class='reader-empty'><svg class='ico' aria-hidden='true'><use href='#i-card'/></svg><b>Chưa có thẻ trên đầu đọc</b><span>${d.physicalReader?'Đặt thẻ lên đầu đọc PC/SC hoặc chọn thẻ để ghi.':'Đặt thẻ lên đầu đọc PC/SC. Thẻ ảo được chạm trong Ví thẻ ảo.'}</span><a class='btn-soft' href='/simulator' target='_blank' rel='noopener'>Mở Ví thẻ ảo</a></div>`;
             }
             """;
     }
@@ -6260,7 +6348,6 @@ public class BridgeServer {
               if(!revoked&&!expired)acts.push(`<button class='btn-primary btn-sm' onclick='admShowTopup()'>Nạp tiền</button>`);
               if(!revoked)acts.push(`<button class='btn-soft btn-sm' onclick='admShowEdit()'>Sửa thông tin</button>`);
               if(!revoked)acts.push(`<button class='btn-soft btn-sm' onclick='admShowPuk()'>Khóa / mở khóa bằng PUK</button>`);
-              acts.push(`<button class='btn-soft btn-sm' onclick='admMountCard(this)'>Đặt thẻ lên đầu đọc ảo</button>`);
               acts.push(`<button class='btn-soft btn-sm' onclick='admShowReissue()'>Cấp lại thẻ</button>`);
               if(!revoked)acts.push(`<button class='btn-danger btn-sm' onclick='admShowRevoke()'>Thu hồi thẻ</button>`);
               const tx=admList(admDetail.walletTransactions).slice(0,10);
@@ -6340,11 +6427,6 @@ public class BridgeServer {
               if(action==='LOCK'&&!confirm('Khóa thẻ '+c.studentId+'? Sinh viên sẽ không dùng được thẻ cho đến khi mở khóa.'))return;
               const res=await admBusy(btn,()=>admPost('/api/admin/cards/puk',{studentId:c.studentId,adminPassword:pass,action:action}));
               await admAfter(res,'Đã thực hiện.');
-            }
-            async function admMountCard(btn){
-              const c=admDetail.card;
-              const res=await admBusy(btn,()=>admPost('/api/admin/cards/mount',{studentId:c.studentId}));
-              if(admSucceeded(res))admToast(admMsg(res,'Đã đặt thẻ '+c.studentId+' lên đầu đọc.'),true);else admToast(admMsg(res),false);
             }
             function admShowReissue(){
               const c=admDetail.card;
