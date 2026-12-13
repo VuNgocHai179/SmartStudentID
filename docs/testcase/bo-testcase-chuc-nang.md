@@ -23,7 +23,7 @@ Ngày chạy: 10/12/2026. Người chạy: Claude Code (tự chạy, không có 
 
 | Tổng | PASS | FAIL | NOT RUN |
 |---|---|---|---|
-| 108 | 87 | 0 | 21 (5 NOT RUN + 16 chưa chạy / chưa chạy lại thủ công sau thay đổi 13/12/2026) |
+| 115 | 90 | 0 | 25 (5 NOT RUN + 20 chưa chạy / chưa chạy lại thủ công sau thay đổi 13/12/2026) |
 
 ## A. Web Console – quản trị viên
 
@@ -73,6 +73,8 @@ Ngày chạy: 10/12/2026. Người chạy: Claude Code (tự chạy, không có 
 | SIM-01 | Ví thẻ ảo (`/simulator`) | Xem ví, chạm thẻ A, chạm thẻ B, rút thẻ | Danh sách chỉ có MSSV, tên, lớp, trạng thái (không có khóa, số dư); mỗi lần chỉ một thẻ "đang chạm"; chạm B thì A bị rút; rút xong điện thoại nhận NO_CARD; rút khi không có thẻ không lỗi | Regression test "the virtual card wallet taps one card at a time on the phone and takes it off again": PASS (13/12/2026); với mã cũ FAIL (404) | **PASS** |
 | SIM-02 | Ví thẻ ảo (bảo mật) | Gọi từ máy khác trong LAN / mã SV không có / gửi form text/plain / đang có thẻ thật PC/SC | Chỉ localhost được mở (máy khác → 403 SIMULATOR_LOCAL_ONLY); 404 CARD_NOT_FOUND; 415 JSON_REQUIRED; 409 PHYSICAL_CARD và thẻ ảo không được gắn | Regression test "the virtual card wallet answers only this PC...": PASS (13/12/2026); kiểm tra địa chỉ LAN bằng hàm `isSimulatorClient` (192.168.1.20 → từ chối), chưa thử bằng điện thoại thật | **PASS** |
 | SIM-03 | Ví thẻ ảo (thủ công) | Mở http://localhost:8080/simulator, bấm "Chạm vào điện thoại" rồi đăng nhập trên app; bấm "Rút thẻ" | App thấy đúng thẻ vừa chạm; sau khi rút, app báo chưa có thẻ | Chưa chạy: cần khởi động lại start-bridge-server.bat và thử trên trình duyệt + điện thoại | **NOT RUN** |
+| SIM-04 | Ví thẻ ảo (áp thẻ) | Ô "Điện thoại" và ô "Đầu đọc quầy": bên nào chờ thẻ thì sáng; áp thẻ vào đúng ô; xong việc thẻ tự rút | START PHONE xoá thẻ cũ ở điện thoại; thẻ áp vào điện thoại có cardSlot=PHONE, vào quầy có cardSlot=COUNTER; COUNTER cần token quản trị (401 nếu thiếu); DONE PHONE không rút thẻ ở quầy; slot/hành động lạ → 400; mục đích chờ bị lọc ký tự HTML; thẻ thật PC/SC → PHYSICAL | Regression test "cards are tapped into the phone or the library counter...": PASS (13/12/2026); với mã cũ FAIL (404 /api/card-wait) | **PASS** |
+| SIM-05 | Ví thẻ ảo (thủ công) | Kéo thẻ thả vào ô Điện thoại / ô Đầu đọc quầy; nút đổi theo bên đang chờ | Ô đang chờ sáng và ghi mục đích; thả thẻ thì ô hiện thẻ và nút "Rút thẻ" | Chưa chạy thủ công trên trình duyệt | **CHƯA CHẠY** |
 
 ## C. Thư viện, điểm danh, thanh toán (phía máy chủ)
 
@@ -83,6 +85,7 @@ Ngày chạy: 10/12/2026. Người chạy: Claude Code (tự chạy, không có 
 | LIB-03 | Thư viện (quầy) | Mượn lại cuốn đang mượn | Bị từ chối (success=false) | Thẻ hiện tại (CT990002) đang mượn cuốn sách này rồi. | **PASS** |
 | LIB-04 | Thư viện (quầy) | Trả sách tại quầy | success=true; sách về trạng thái có sẵn | 200 Trả sách thành công qua đầu đọc: High Performance Android Apps (RSA-1024 hợp lệ) | **PASS** |
 | LIB-05 | Thư viện (quầy) | Trạng thái thư viện / lịch sử mượn trả | HTTP 200 | 200 {"reader":"Thẻ mô phỏng trên máy chủ","activeStudentId":"CT990002","activeStudentInfo":"CT990002\|Nguyễn Kiểm Thử Sửa\|02/03/2004\|CT9B\|Công nghệ thông tin","cardPresent":true,"cardLocked":false,"library | **PASS** |
+| LIB-06 | Thư viện (quầy) | Bấm Mượn/Trả → "Mời đặt thẻ lên đầu đọc" → sinh viên nhập PIN; gửi giao dịch không có PIN | Không có PIN → 400 PIN_REQUIRED (bỏ PIN mặc định); trang quản trị có hộp chờ thẻ, chỉ đi tiếp khi thẻ được đặt lên quầy sau lúc bấm | Regression test (phần quầy của SIM-04): PASS (13/12/2026); giao diện chưa xem thủ công | **PASS** |
 | ATT-01 | Điểm danh (giảng viên) | Danh sách học phần | HTTP 200, có học phần | 200 4 học phần; {"courseCode":"AT19N01","courseName":"Phát triển PM Thẻ thông minh","lecturerName":"TS. Nguyễn Văn An","room":"Phòng Lab 302-TA1","semester":"HK1 2026 | **PASS** |
 | ATT-02 | Điểm danh (giảng viên) | Mở phiên điểm danh 15 phút | HTTP 200, có sessionId | 200 {"opened":true,"serverNowSec":1796917823,"session":{"sessionId":1,"courseCode":"AT19N01","courseName":"Phát triển PM Thẻ thông minh","room":"Phòng Lab 302-TA1","lecturerName":"TS. Nguyễn Văn An","openedAt":1796917823,"expiresAt":1796918723,"remaining | **PASS** |
 | ATT-03 | Điểm danh (giảng viên) | Lấy QR động + mã OTP 6 số của phiên | HTTP 200, có qrPayload và mã 6 số | session-qr trả ảnh SVG; danh sách phiên có qrPayload "ATT\|1\|AT19N01\|…" và otpCode 6 số, xoay mỗi 20 giây | **PASS** |
@@ -164,13 +167,17 @@ Ngày chạy: 10/12/2026. Người chạy: Claude Code (tự chạy, không có 
 | APP-32 | App – Ví | "Quên PIN Ví?" đặt lại PIN Ví; sau đó thanh toán | Đặt PIN Ví mới, PIN Thẻ SV giữ nguyên; thanh toán dùng được ngay bằng PIN Ví mới (không tạm khóa) | Chưa chạy thủ công. Server test "a forgotten wallet PIN is reset alone..." (thanh toán tới thẻ ngay sau khi đặt lại): PASS | **CHƯA CHẠY** |
 | APP-33 | App – Email nhận mã | Thẻ SV → "Email nhận mã đặt lại PIN" → nhập email mới + PIN Thẻ SV hiện tại → nhập mã 6 số gửi tới email mới | Email mới được lưu (chữ thường), hiển thị ngay trên dòng; email cũ nhận thư báo có email mới đã che; audit EMAIL_CHANGED | Chưa chạy thủ công. Server test "a logged-in student changes the reset email...": PASS | **CHƯA CHẠY** |
 | APP-34 | App – Email nhận mã | Nhập sai PIN / email sai định dạng / trùng email cũ / sai mã / yêu cầu lần thứ 4 trong ngày | Sai PIN: báo số lần còn lại, không gửi mail; email sai/trùng: báo lỗi ngay trên app; lần thứ 4: TOO_MANY_CHANGES | Chưa chạy thủ công. Server test "an email change refuses...": PASS; unit test EmailChangeFormTest: PASS | **CHƯA CHẠY** |
+| APP-35 | App – Áp thẻ | Điểm danh / thanh toán / ghi ảnh khi chưa có thẻ trên điện thoại | App báo chờ thẻ ở điện thoại, bỏ qua thẻ đặt ở quầy; không có bridge thì không chờ | Unit test ApduClientTransportTest (phoneWaitsForACardTappedOnThePhoneNotOnTheCounter, loginPollIgnoresACardTappedAtTheCounter, noBridgeMeansNoWaitForACard): PASS | **PASS** |
+| APP-36 | App – Áp thẻ (thủ công) | Bấm điểm danh QR / mã 6 số, thanh toán, đổi ảnh | Hiện "Áp thẻ vào mặt sau điện thoại"; áp thẻ trên Ví thẻ ảo thì đi tiếp; Huỷ hoặc quá 90 giây thì dừng; xong việc thẻ tự rút | Chưa chạy trên điện thoại | **CHƯA CHẠY** |
+| APP-37 | App – Thẻ chỉ áp một lần | Đăng nhập rồi xem Ví thẻ ảo; mở tab Ví / Thư viện; bấm Làm mới | Đăng nhập xong thẻ tự rút khỏi ô Điện thoại; các tab hiện dữ liệu đọc lúc đăng nhập kèm "Đọc từ thẻ lúc …"; Làm mới, đổi PIN thẻ, Nạp vào thẻ hỏi áp thẻ rồi tự rút | Chưa chạy trên điện thoại. Unit test CardSnapshotTest (đọc nhật ký chip): PASS | **CHƯA CHẠY** |
+| APP-38 | App – Ba cách điểm danh | Ca học đang mở: bấm Quét QR, Mã 6 số, Áp thẻ | Quét QR và Mã 6 số không hỏi áp thẻ, điểm danh nhờ phiên đăng nhập bằng thẻ; Áp thẻ hỏi áp thẻ vào điện thoại rồi thẻ ký điểm danh (CARD_TAP) | Chưa chạy trên điện thoại. Server: test "QR and the 6-digit code check in with the card login alone…" PASS | **CHƯA CHẠY** |
 
 ## H. Bộ kiểm thử tự động
 
 | ID | Nhóm | Chức năng / bước | Kết quả mong đợi | Kết quả thực tế | KQ |
 |---|---|---|---|---|---|
-| AUTO-01 | Kiểm thử tự động | Bộ hồi quy bridge (BridgeRegressionTest) | 0 failed | bridge-server\run-tests.bat → total=151 passed=151 failed=0 (13/12/2026, thêm test Quên PIN / mở khóa giữ PIN / sinh viên tự đổi email / gỡ QR định danh / Ví thẻ ảo / chọn nơi phát hành thẻ / công cụ kỹ thuật chỉ mở bằng tài khoản kỹ thuật viên; bỏ tạm khóa ví) | **PASS** |
-| AUTO-02 | Kiểm thử tự động | Unit test app Android | 0 failures | gradlew :app:testDebugUnitTest → BUILD SUCCESSFUL; 82 test, 0 failure, 0 error (13/12/2026) | **PASS** |
+| AUTO-01 | Kiểm thử tự động | Bộ hồi quy bridge (BridgeRegressionTest) | 0 failed | bridge-server\run-tests.bat → total=153 passed=153 failed=0 (13/12/2026, thêm test áp thẻ vào điện thoại / quầy, Quên PIN / mở khóa giữ PIN / sinh viên tự đổi email / gỡ QR định danh / Ví thẻ ảo / chọn nơi phát hành thẻ / công cụ kỹ thuật chỉ mở bằng tài khoản kỹ thuật viên; bỏ tạm khóa ví) | **PASS** |
+| AUTO-02 | Kiểm thử tự động | Unit test app Android | 0 failures | gradlew :app:testDebugUnitTest → BUILD SUCCESSFUL; 88 test, 0 failure, 0 error (13/12/2026) | **PASS** |
 | AUTO-03 | Kiểm thử tự động | Script kiểm thử applet trên JCIDE | Các APDU trả 9000 | NOT RUN: cần mở JCIDE (giao diện), không chạy được từ dòng lệnh | **NOT RUN** |
 
 ## Lỗi đã tìm thấy và đã sửa

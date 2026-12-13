@@ -2346,6 +2346,54 @@ public class BridgeRegressionTest {
             assertHas(http("POST", "/api/attendance/checkin", cardReaderCheckin, own), "403|", "CARD_READER_ADMIN_ONLY");
             exec("DELETE FROM attendance_sessions WHERE course_code = 'SEC999'");
         });
+        check("QR and the 6-digit code check in with the card login alone; tapping the card needs its signature", () -> {
+            newCard("123456", false);
+            mount(SID, INFO);
+            exec("INSERT OR IGNORE INTO courses (course_code, course_name, lecturer_name, room) VALUES ('SEC998', 'Card Tap', 'GV', 'B102')");
+            exec("INSERT OR IGNORE INTO enrollments (student_id, course_code) VALUES ('" + SID + "', 'SEC998')");
+            exec("DELETE FROM attendance_sessions WHERE course_code = 'SEC998'");
+            String own = "Bearer " + BridgeServer.newStudentSession(SID);
+            Method otpOf = BridgeServer.class.getDeclaredMethod("computeSessionOtp6Digits", DatabaseManager.AttendanceSession.class, long.class);
+            otpOf.setAccessible(true);
+            Method qrOf = BridgeServer.class.getDeclaredMethod("buildSessionQrPayload", DatabaseManager.AttendanceSession.class, long.class);
+            qrOf.setAccessible(true);
+            long now = System.currentTimeMillis() / 1000L;
+
+            // The 6-digit code: no card at hand, the card login's session is enough
+            DatabaseManager.AttendanceSession s1 = openTestSession("SEC998", now);
+            String otp = (String) otpOf.invoke(null, s1, now / 20);
+            assertHas(http("POST", "/api/attendance/checkin", "{\"studentId\":\"" + SID + "\",\"sessionId\":" + s1.id
+                    + ",\"method\":\"OTP_CODE\",\"otpCode\":\"" + otp + "\",\"timestampSeconds\":" + now + "}", own),
+                    "200|", "\"method\":\"OTP_CODE\"");
+
+            // The QR the same way
+            DatabaseManager.AttendanceSession s2 = openTestSession("SEC998", now);
+            long slot = now / 20;
+            String qr = (String) qrOf.invoke(null, s2, slot);
+            assertHas(http("POST", "/api/attendance/checkin", "{\"studentId\":\"" + SID + "\",\"sessionId\":" + s2.id
+                    + ",\"method\":\"QR_SCAN\",\"qrPayload\":\"" + qr + "\",\"timeSlot\":" + slot + ",\"timestampSeconds\":" + now + "}", own),
+                    "200|", "\"method\":\"QR_SCAN\"");
+
+            // Tapping the card: refused without the card's signature, saved with it
+            DatabaseManager.AttendanceSession s3 = openTestSession("SEC998", now);
+            String tapNoSig = "{\"studentId\":\"" + SID + "\",\"sessionId\":" + s3.id + ",\"method\":\"CARD_TAP\",\"timestampSeconds\":" + now + "}";
+            assertHas(http("POST", "/api/attendance/precheck", tapNoSig, own), "200|", "\"ok\":true");
+            assertHas(http("POST", "/api/attendance/checkin", tapNoSig, own), "403|", "INVALID_RSA_SIGNATURE");
+            assertSw("9000", apdu(SELECT_CAMPUS));
+            assertSw("9000", apdu("8010000006313233343536"));
+            String payloadHex = String.format("%04X%08X%08X", s3.id, now, 0);
+            String signed = apdu("803101000A" + payloadHex);
+            assertSw("9000", signed);
+            String tapSigned = tapNoSig.replace("}", ",\"rsaSignatureHex\":\"" + signed.substring(0, signed.length() - 4) + "\"}");
+            assertHas(http("POST", "/api/attendance/checkin", tapSigned, own), "200|", "\"method\":\"CARD_TAP\"");
+
+            // Edge: the code without a student session is still refused
+            DatabaseManager.AttendanceSession s4 = openTestSession("SEC998", now);
+            String otp4 = (String) otpOf.invoke(null, s4, now / 20);
+            assertHas(http("POST", "/api/attendance/checkin", "{\"studentId\":\"" + SID + "\",\"sessionId\":" + s4.id
+                    + ",\"method\":\"OTP_CODE\",\"otpCode\":\"" + otp4 + "\",\"timestampSeconds\":" + now + "}", null), "401|");
+            exec("DELETE FROM attendance_sessions WHERE course_code = 'SEC998'");
+        });
 
         check("wallet receipt references differ per student, direction and amount even in adjacent seconds", () -> {
             long t = 1_765_000_000L;
@@ -3019,6 +3067,27 @@ public class BridgeRegressionTest {
 
     private static CardReader pcsc() throws Exception {
         return (CardReader) field("cardReader").get(null);
+    }
+
+    /** Opens a 10-minute attendance session for the course, rotating its QR every 20 seconds. */
+    private static DatabaseManager.AttendanceSession openTestSession(String course, long now) throws Exception {
+        try (Connection c = DatabaseManager.getConnection();
+             PreparedStatement ps = c.prepareStatement(
+                     "INSERT INTO attendance_sessions (course_code, course_name, opened_at, expires_at, rotation_seconds, session_secret, status) "
+                             + "VALUES (?, 'Card Tap', ?, ?, 20, '00112233445566778899AABBCCDDEEFF00112233445566778899AABBCCDDEEFF', 'OPEN')")) {
+            ps.setString(1, course);
+            ps.setLong(2, now - 10);
+            ps.setLong(3, now + 600);
+            ps.executeUpdate();
+        }
+        try (Connection c = DatabaseManager.getConnection();
+             PreparedStatement ps = c.prepareStatement("SELECT MAX(id) FROM attendance_sessions WHERE course_code = ?")) {
+            ps.setString(1, course);
+            try (ResultSet rs = ps.executeQuery()) {
+                rs.next();
+                return DatabaseManager.getAttendanceSessionById(rs.getInt(1));
+            }
+        }
     }
 
     private static Object call(String name) throws Exception {

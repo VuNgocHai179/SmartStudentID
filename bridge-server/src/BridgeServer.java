@@ -1195,7 +1195,8 @@ public class BridgeServer {
                 sendJson(exchange, 400, "{\"ok\":false,\"errorCode\":\"MISSING_STUDENT_ID\",\"message\":\"Thiếu mã sinh viên.\"}");
                 return;
             }
-            if (requireViewer(exchange, studentId) == null) return;
+            String viewer = requireViewer(exchange, studentId);
+            if (viewer == null) return;
 
             AttendancePrecheckResult v = validateAttendancePreconditions(
                     studentId, sessionId, method, qrPayload, otpCode, nowSec, hasValidAdminSession(exchange));
@@ -1220,7 +1221,13 @@ public class BridgeServer {
 
             byte[] canonicalPayload = buildCanonicalAttendancePayload(
                     v.session.id, (int) timestampSeconds, (int) v.resolvedTimeSlot);
-            boolean rsaVerified = verifyAttendanceSignatureOnServer(studentId, 0x31, 0x01, canonicalPayload, sigHex);
+            // QR and the 6-digit code prove the student is in the room; the card session from the card login says who
+            // it is, so they need no card at hand. Tapping the card (and the lecturer's reader) is signed by the card.
+            String unsigned = sigHex == null ? "" : sigHex.trim();
+            boolean sessionOnly = unsigned.isEmpty() && !viewer.isEmpty()
+                    && ("QR_SCAN".equals(normMethod) || "OTP_CODE".equals(normMethod));
+            boolean rsaVerified = sessionOnly
+                    || verifyAttendanceSignatureOnServer(studentId, 0x31, 0x01, canonicalPayload, sigHex);
             if (!rsaVerified) {
                 sendJson(exchange, 403, "{\"ok\":false,\"errorCode\":\"INVALID_RSA_SIGNATURE\",\"message\":\"Không xác nhận được thẻ sinh viên. Vui lòng đăng nhập lại bằng thẻ.\"}");
                 return;
@@ -5117,7 +5124,7 @@ public class BridgeServer {
                 + "}"
                 + "function formatOtp(code){if(!code||code.length!==6)return code||'------';return code.slice(0,3)+' '+code.slice(3);}"
                 + "function fmtTimeSec(ts){if(!ts)return '-';const dt=new Date(ts*1000);return dt.toLocaleTimeString('vi-VN',{hour12:false});}"
-                + "function methodLabel(m){if(m==='QR_SCAN')return 'QR Camera';if(m==='OTP_CODE')return 'Mã 6 số';if(m==='CARD_READER')return 'Đầu đọc thẻ';return m||'-';}"
+                + "function methodLabel(m){if(m==='QR_SCAN')return 'QR Camera';if(m==='OTP_CODE')return 'Mã 6 số';if(m==='CARD_READER')return 'Đầu đọc thẻ';if(m==='CARD_TAP')return 'Áp thẻ';return m||'-';}"
                 + "async function refreshSessions(){"
                 + "  if(!staffToken||!staffProfile)return;"
                 + "  if(!getAllowedTabs(staffProfile.role).includes('attendance'))return;"
@@ -8101,7 +8108,8 @@ public class BridgeServer {
             String studentId, int sessionId, String method, String qrPayload, String otpCode,
             long nowSec, boolean allowCardReaderMethod) {
         String normMethod = method != null ? method.trim().toUpperCase(Locale.ROOT) : "";
-        if (!"QR_SCAN".equals(normMethod) && !"OTP_CODE".equals(normMethod) && !"CARD_READER".equals(normMethod)) {
+        if (!"QR_SCAN".equals(normMethod) && !"OTP_CODE".equals(normMethod) && !"CARD_TAP".equals(normMethod)
+                && !"CARD_READER".equals(normMethod)) {
             return AttendancePrecheckResult.fail(400, "INVALID_METHOD", "Phương thức điểm danh không hợp lệ.");
         }
 
@@ -8178,6 +8186,9 @@ public class BridgeServer {
             if (!matchCur && !matchPrev) {
                 return AttendancePrecheckResult.fail(400, "OTP_INVALID", "Mã điểm danh 6 số không đúng hoặc đã hết hạn.");
             }
+            resolvedSlot = 0L;
+        } else if ("CARD_TAP".equals(normMethod)) {
+            // The student's own card on the phone; the check-in is only saved with that card's signature
             resolvedSlot = 0L;
         } else {
             if (!allowCardReaderMethod) {

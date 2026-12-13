@@ -1,5 +1,6 @@
 package com.example.smartstudentid.ui.student;
 
+import com.example.smartstudentid.ui.CardTapPrompt;
 import android.app.Activity;
 import android.app.Dialog;
 import android.content.Intent;
@@ -67,6 +68,8 @@ import java.util.Locale;
 public class DynamicQrFragment extends Fragment {
 
     private static final long SESSION_POLL_INTERVAL_MS = 10_000L;
+    /** Check-in signed by the student's card tapped on the phone. */
+    private static final String METHOD_CARD_TAP = "CARD_TAP";
 
     private TextView tvQrStudentSubtitle;
     private TextView tvAttendanceServerPill;
@@ -188,7 +191,19 @@ public class DynamicQrFragment extends Fragment {
         renderAttendanceHistory();
     }
 
+    /** QR and the 6-digit code need no card: the card login already says who the student is. */
     private void launchQrScannerForSession(int sessionId) {
+        openQrScanner(sessionId);
+    }
+
+    /** The third way: the student's card on the phone signs the check-in, with no QR or code. */
+    private void checkInByCardTap(AttendanceSessionRecord session) {
+        CardTapPrompt.require(requireContext(), "Điểm danh " + session.getCourseCode(),
+                () -> executeVerifiedAttendanceCheckIn(METHOD_CARD_TAP, session.getSessionId(), "", ""));
+    }
+
+    private void openQrScanner(int sessionId) {
+        if (!isAdded()) return;
         pendingScannerSessionId = sessionId;
         Intent intent = new Intent(requireContext(), QrScannerActivity.class);
         qrScannerLauncher.launch(intent);
@@ -374,6 +389,9 @@ public class DynamicQrFragment extends Fragment {
             MaterialButton btnOtp = buildActionChipButton("Mã 6 số", false, false);
             btnOtp.setOnClickListener(v -> showOtpInputDialog(session));
 
+            MaterialButton btnCard = buildActionChipButton("Áp thẻ", false, true);
+            btnCard.setOnClickListener(v -> checkInByCardTap(session));
+
             LinearLayout.LayoutParams b1Lp = new LinearLayout.LayoutParams(
                     0, Math.round(42f * density), 1f);
             b1Lp.setMarginEnd(Math.round(8f * density));
@@ -381,10 +399,16 @@ public class DynamicQrFragment extends Fragment {
 
             LinearLayout.LayoutParams b2Lp = new LinearLayout.LayoutParams(
                     0, Math.round(42f * density), 1f);
+            b2Lp.setMarginEnd(Math.round(8f * density));
             btnOtp.setLayoutParams(b2Lp);
+
+            LinearLayout.LayoutParams b3Lp = new LinearLayout.LayoutParams(
+                    0, Math.round(42f * density), 1f);
+            btnCard.setLayoutParams(b3Lp);
 
             actionsRow.addView(btnQr);
             actionsRow.addView(btnOtp);
+            actionsRow.addView(btnCard);
             inner.addView(actionsRow);
         }
 
@@ -446,7 +470,7 @@ public class DynamicQrFragment extends Fragment {
                 .subtitle(session.getCourseCode() + " • " + session.getCourseName())
                 .message("Nhập mã dự phòng 6 chữ số đang hiển thị trên màn chiếu của giảng viên.")
                 .content(etOtp)
-                .secondary("Hủy", null)
+                .secondary("Hủy", d -> true)
                 .primary("Xác nhận", d -> {
                     String otp = etOtp.getText().toString().trim();
                     if (!otp.matches("\\d{6}")) {
@@ -465,9 +489,11 @@ public class DynamicQrFragment extends Fragment {
             Toast.makeText(requireContext(), "Đang xử lý điểm danh, vui lòng đợi...", Toast.LENGTH_SHORT).show();
             return;
         }
+        final boolean byCard = METHOD_CARD_TAP.equals(method);
         final String studentId = getCurrentStudentId();
         if (studentId.isEmpty()) {
             Toast.makeText(requireContext(), StudentCardRecord.NO_PROFILE_MESSAGE, Toast.LENGTH_LONG).show();
+            if (byCard) CardTapPrompt.release();
             return;
         }
         isCheckInProcessing = true;
@@ -486,6 +512,15 @@ public class DynamicQrFragment extends Fragment {
                     studentId, sessionId, method, qrPayload, otpCode);
             if (!precheck.isOk()) {
                 return precheck;
+            }
+            long tsSec = precheck.getServerNowSec() > 0
+                    ? precheck.getServerNowSec()
+                    : (System.currentTimeMillis() / 1000L);
+            long timeSlot = precheck.getTimeSlot();
+            if (!byCard) {
+                // QR and the 6-digit code: the card login's session vouches for the student, no card needed
+                return client.submitVerifiedAttendanceCheckIn(studentId, precheck.getSessionId(), method,
+                        qrPayload, otpCode, timeSlot, tsSec, "");
             }
 
             // 2. Ensure SmartCampusApplet is selected & re-assert card PIN state before INS 0x31
@@ -509,10 +544,6 @@ public class DynamicQrFragment extends Fragment {
             }
 
             // 3. Build 10-byte canonical payload & sign on-card with RSA-1024 (INS 0x31, P1=0x01)
-            long tsSec = precheck.getServerNowSec() > 0
-                    ? precheck.getServerNowSec()
-                    : (System.currentTimeMillis() / 1000L);
-            long timeSlot = precheck.getTimeSlot();
             byte[] payload = ApduCommands.buildCanonicalAttendancePayload(
                     precheck.getSessionId(), (int) tsSec, (int) timeSlot);
 
@@ -542,6 +573,7 @@ public class DynamicQrFragment extends Fragment {
             );
         }, (result, mainBlockedMs, totalMs) -> {
             isCheckInProcessing = false;
+            if (byCard) CardTapPrompt.release();
             if (!isAdded()) return;
             if (result != null && result.isOk()) {
                 StudentCardRecord profile = cacheManager.getStudentProfile();
