@@ -23,7 +23,7 @@ Ngày chạy: 10/12/2026. Người chạy: Claude Code (tự chạy, không có 
 
 | Tổng | PASS | FAIL | NOT RUN |
 |---|---|---|---|
-| 96 | 92 | 0 | 4 |
+| 104 | 84 | 0 | 20 (4 NOT RUN + 16 chưa chạy / chưa chạy lại thủ công sau thay đổi 13/12/2026) |
 
 ## A. Web Console – quản trị viên
 
@@ -44,8 +44,8 @@ Ngày chạy: 10/12/2026. Người chạy: Claude Code (tự chạy, không có 
 | WC-13 | Quản lý thẻ | Sửa hồ sơ với mật khẩu xác nhận sai | HTTP 403, hồ sơ không đổi | 403 {"ok":false,"message":"Mật khẩu quản trị không đúng."} | **PASS** |
 | WC-14 | Quản lý thẻ | Sửa hồ sơ (tên, lớp, điểm RL) với mật khẩu đúng | HTTP 200; chi tiết có tên mới, lớp CT9B, điểm 90; mustChangePin vẫn true | 200 {"ok":true,"message":"Đã cập nhật hồ sơ thẻ CT990002."} | **PASS** |
 | WC-15 | Khóa/mở khóa | Khóa thẻ (xác nhận mật khẩu admin) | HTTP 200; trạng thái PIN_LOCKED | 200 {"ok":true,"message":"Đã khóa thẻ CT990002 bằng PUK quản trị."} | **PASS** |
-| WC-16 | Khóa/mở khóa | Mở khóa thẻ | HTTP 200; trạng thái ACTIVE; PIN về 123456 | 200 {"ok":true,"message":"Đã mở thẻ CT990002 bằng PUK quản trị. PIN được khôi phục về 123456."} | **PASS** |
-| WC-17 | Khóa/mở khóa | Mở khóa riêng ví | HTTP 200, PIN Ví về 123456, PIN thẻ giữ nguyên | 200 {"ok":true,"message":"Đã mở khóa Ví riêng cho CT990002 (PIN Ví về 123456; PIN Thẻ SV giữ nguyên)."} | **PASS** |
+| WC-16 | Khóa/mở khóa | Mở khóa thẻ | HTTP 200; trạng thái ACTIVE; PIN sinh viên đang dùng giữ nguyên, không bắt đổi PIN | Chưa chạy lại thủ công sau thay đổi "mở khóa giữ PIN" 13/12/2026 (regression test tự động PASS: "admin unblock keeps the student's own PINs and does not force a PIN change") | **CHƯA CHẠY LẠI** |
+| WC-17 | Khóa/mở khóa | Mở khóa riêng ví | HTTP 200; PIN Ví và PIN Thẻ SV giữ nguyên | Chưa chạy lại thủ công sau thay đổi 13/12/2026 (regression test "the counter unlocks only the wallet..." cập nhật kỳ vọng "giữ nguyên": PASS) | **CHƯA CHẠY LẠI** |
 | WC-18 | Khóa/mở khóa | Khóa thẻ với mật khẩu sai | HTTP 403; ghi nhật ký ADMIN_REAUTH_FAILED; thẻ không bị khóa | 403 {"ok":false,"message":"Mật khẩu quản trị không đúng."} | **PASS** |
 | WC-19 | Cấp lại thẻ | Cấp lại thẻ CT990001 (thẻ ảo mới), xác nhận bằng mật khẩu quản trị | HTTP 200; serial mới; số dư giữ 151.500; bắt đổi PIN; phản hồi **không có trường puk**; thiếu/sai mật khẩu → 403 | Chưa chạy lại thủ công sau thay đổi 13/12/2026; regression test tự động "revoking or reissuing a card asks for the admin password, like the PUK actions": PASS | **CHƯA CHẠY LẠI** |
 | WC-20 | Thu hồi thẻ | Thu hồi thẻ CT990001 (xác nhận bằng mật khẩu quản trị) rồi thử nạp tiền | Thiếu/sai mật khẩu → 403, thẻ vẫn ACTIVE; đúng mật khẩu → REVOKED; nạp tiền bị từ chối | Chưa chạy lại thủ công sau thay đổi 13/12/2026; regression test tự động "revoking or reissuing a card asks for the admin password, like the PUK actions": PASS | **CHƯA CHẠY LẠI** |
@@ -68,7 +68,7 @@ Ngày chạy: 10/12/2026. Người chạy: Claude Code (tự chạy, không có 
 | ST-05 | Trạm đầu đọc PC | Đổi PIN 123456 → 246802 | ok=true; mustChangePin chuyển false | success=true "Đã đổi PIN của thẻ." \| pin-status mustChangePin=false | **PASS** |
 | ST-06 | Trạm đầu đọc PC | Nhập sai PIN 3 lần | Lần 1 còn 2, lần 2 còn 1, lần 3 thẻ khóa PIN; trạng thái PIN_LOCKED | Sai mã PIN, còn 2 lần thử. / Sai mã PIN, còn 1 lần thử. / Thẻ đang bị khóa PIN. Hãy mở khóa bằng PUK. \| status PIN_LOCKED | **PASS** |
 | ST-07 | Trạm đầu đọc PC | Mở khóa thẻ khi nhập sai mật khẩu quản trị (hoặc gửi PUK gõ tay) | Bị từ chối 403 trước khi chạm chip; thẻ không mất lượt thử PUK | Chưa chạy lại thủ công sau thay đổi 13/12/2026; regression test tự động "the PC station unblocks a PIN-locked card with the admin password, never with a typed PUK": PASS | **CHƯA CHẠY LẠI** |
-| ST-08 | Trạm đầu đọc PC | Mở khóa thẻ bằng mật khẩu quản trị đúng (máy chủ dùng PUK riêng của thẻ) | ok=true, PIN về 123456, bắt đổi PIN lại | Chưa chạy lại thủ công sau thay đổi 13/12/2026; regression test tự động "the PC station unblocks a PIN-locked card with the admin password, never with a typed PUK": PASS | **CHƯA CHẠY LẠI** |
+| ST-08 | Trạm đầu đọc PC | Mở khóa thẻ bằng mật khẩu quản trị đúng (máy chủ dùng PUK riêng của thẻ) | ok=true, còn 3 lần thử, PIN sinh viên giữ nguyên | Chưa chạy lại thủ công sau thay đổi 13/12/2026; regression test tự động (phần biên của test mở khóa giữ PIN): PASS | **CHƯA CHẠY LẠI** |
 
 ## C. Thư viện, điểm danh, thanh toán (phía máy chủ)
 
@@ -153,13 +153,20 @@ Ngày chạy: 10/12/2026. Người chạy: Claude Code (tự chạy, không có 
 | APP-25 | App – Ví | Đổi PIN Ví 123456 → 135790, rồi đổi ngược lại | Cả hai lần chip trả 9000; lần 2 dùng PIN cũ 135790 chỉ thành công nếu lần 1 đã đổi thật | Log APDU: 2 lệnh 80 11 (đổi PIN) đều SW 9000; hộp thoại đóng không báo lỗi. PIN Ví trả về 123456 | **PASS** |
 | APP-26 | App – Đăng xuất | Đăng xuất từ màn hình chính | Về màn hình đăng nhập, không còn thẻ lưu sẵn | Về LoginPinActivity, màn hình "Đưa thẻ sinh viên lại gần NFC", không còn nút "Mở khóa ứng dụng" | **PASS** |
 | APP-27 | App – Đăng nhập | Đăng nhập lại bằng PIN mới 246810 | Vào thẳng màn hình chính, không hỏi đổi PIN nữa | tvHeaderGreeting\|Nguyễn Kiểm Thử Sửa • CT9B\|463,191 | **PASS** |
+| APP-28 | App – Quên mã PIN | Bàn phím PIN đăng nhập có "Quên mã PIN?"; bấm → gửi mã về email (thẻ đặt trên đầu đọc) | Hiện email che dạng s***@gmail.com; nhận được mail có mã 6 số | Chưa chạy (cần điền mail.properties và email thật của sinh viên). Server test "a forgotten PIN is reset with the card on the reader...": PASS | **CHƯA CHẠY** |
+| APP-29 | App – Quên mã PIN | Nhập mã sai 1 lần, rồi mã đúng + PIN mới 2 lần | Lần sai báo còn 2 lần thử; lần đúng đặt PIN mới, gỡ khóa PIN, nhận mail thông báo "đặt lại" | Chưa chạy thủ công. Server test: PASS | **CHƯA CHẠY** |
+| APP-30 | App – Quên mã PIN | Nhập sai mã 3 lần / để quá 5 phút / yêu cầu mã lần thứ 4 trong 24 giờ | Mã bị hủy (429 / 410); lần thứ 4 bị từ chối TOO_MANY_RESETS | Chưa chạy thủ công. Server test "the forgotten-PIN flow refuses...": PASS | **CHƯA CHẠY** |
+| APP-31 | App – Quên mã PIN | Thẻ bị khóa tại quầy (LOCK) rồi bấm "Quên mã PIN?" | Từ chối, yêu cầu mang thẻ đến quầy; không gửi mail | Chưa chạy thủ công. Server test: PASS | **CHƯA CHẠY** |
+| APP-32 | App – Ví | "Quên PIN Ví?" đặt lại PIN Ví; sau đó thanh toán | Đặt PIN Ví mới, PIN Thẻ SV giữ nguyên; thanh toán dùng được ngay bằng PIN Ví mới (không tạm khóa) | Chưa chạy thủ công. Server test "a forgotten wallet PIN is reset alone..." (thanh toán tới thẻ ngay sau khi đặt lại): PASS | **CHƯA CHẠY** |
+| APP-33 | App – Email nhận mã | Thẻ SV → "Email nhận mã đặt lại PIN" → nhập email mới + PIN Thẻ SV hiện tại → nhập mã 6 số gửi tới email mới | Email mới được lưu (chữ thường), hiển thị ngay trên dòng; email cũ nhận thư báo có email mới đã che; audit EMAIL_CHANGED | Chưa chạy thủ công. Server test "a logged-in student changes the reset email...": PASS | **CHƯA CHẠY** |
+| APP-34 | App – Email nhận mã | Nhập sai PIN / email sai định dạng / trùng email cũ / sai mã / yêu cầu lần thứ 4 trong ngày | Sai PIN: báo số lần còn lại, không gửi mail; email sai/trùng: báo lỗi ngay trên app; lần thứ 4: TOO_MANY_CHANGES | Chưa chạy thủ công. Server test "an email change refuses...": PASS; unit test EmailChangeFormTest: PASS | **CHƯA CHẠY** |
 
 ## H. Bộ kiểm thử tự động
 
 | ID | Nhóm | Chức năng / bước | Kết quả mong đợi | Kết quả thực tế | KQ |
 |---|---|---|---|---|---|
-| AUTO-01 | Kiểm thử tự động | Bộ hồi quy bridge (BridgeRegressionTest) | 0 failed | cd bridge-server && ./run-tests.bat → total=131 passed=131 failed=0 (thêm 3 test hồi quy WC-11, WC-26, SEC-01) | **PASS** |
-| AUTO-02 | Kiểm thử tự động | Unit test app Android | 0 failures | gradlew testDebugUnitTest → BUILD SUCCESSFUL; 15 lớp, 74 test, 0 failure, 0 error | **PASS** |
+| AUTO-01 | Kiểm thử tự động | Bộ hồi quy bridge (BridgeRegressionTest) | 0 failed | bridge-server\run-tests.bat → total=145 passed=145 failed=0 (13/12/2026, thêm test Quên PIN / mở khóa giữ PIN / sinh viên tự đổi email; bỏ tạm khóa ví) | **PASS** |
+| AUTO-02 | Kiểm thử tự động | Unit test app Android | 0 failures | gradlew :app:testDebugUnitTest → BUILD SUCCESSFUL; 82 test, 0 failure, 0 error (13/12/2026) | **PASS** |
 | AUTO-03 | Kiểm thử tự động | Script kiểm thử applet trên JCIDE | Các APDU trả 9000 | NOT RUN: cần mở JCIDE (giao diện), không chạy được từ dòng lệnh | **NOT RUN** |
 
 ## Lỗi đã tìm thấy và đã sửa
