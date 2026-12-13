@@ -279,8 +279,7 @@ public class BridgeServer {
         // 2. Endpoint for executing a .scr APDU script file (by file name or raw script content)
         server.createContext("/api/load-scr", exchange -> {
             if (handleCorsAndPreflight(exchange)) return;
-            if (!devToolsAllowed(exchange)) return;
-            AdminSession staff = requireAdmin(exchange);
+            AdminSession staff = requireDev(exchange);
             if (staff == null) return;
             if (!"POST".equalsIgnoreCase(exchange.getRequestMethod())) {
                 sendJson(exchange, 405, "{\"error\":\"Method Not Allowed\"}");
@@ -376,12 +375,11 @@ public class BridgeServer {
         // 3a. Live APDU Monitor stream & clear endpoints for PC Web Console
         server.createContext("/api/apdu/logs", exchange -> {
             if (handleCorsAndPreflight(exchange)) return;
-            if (!devToolsAllowed(exchange)) return;
             if (!"/api/apdu/logs".equals(exchange.getRequestURI().getPath())) {
                 sendJson(exchange, 404, "{\"error\":\"Endpoint not found\"}");
                 return;
             }
-            AdminSession staff = requireAdmin(exchange);
+            AdminSession staff = requireDev(exchange);
             if (staff == null) return;
             if (!"GET".equalsIgnoreCase(exchange.getRequestMethod())) {
                 sendJson(exchange, 405, "{\"error\":\"Method Not Allowed\"}");
@@ -393,12 +391,11 @@ public class BridgeServer {
 
         server.createContext("/api/apdu/logs/clear", exchange -> {
             if (handleCorsAndPreflight(exchange)) return;
-            if (!devToolsAllowed(exchange)) return;
             if (!"/api/apdu/logs/clear".equals(exchange.getRequestURI().getPath())) {
                 sendJson(exchange, 404, "{\"error\":\"Endpoint not found\"}");
                 return;
             }
-            AdminSession staff = requireAdmin(exchange);
+            AdminSession staff = requireDev(exchange);
             if (staff == null) return;
             if (!"POST".equalsIgnoreCase(exchange.getRequestMethod())) {
                 sendJson(exchange, 405, "{\"error\":\"Method Not Allowed\"}");
@@ -411,12 +408,11 @@ public class BridgeServer {
         // 3b. Quick chip inspection from PC Web Console (80 21 01 raw AES, 80 13 01/02 RSA public key)
         server.createContext("/api/apdu/inspect", exchange -> {
             if (handleCorsAndPreflight(exchange)) return;
-            if (!devToolsAllowed(exchange)) return;
             if (!"/api/apdu/inspect".equals(exchange.getRequestURI().getPath())) {
                 sendJson(exchange, 404, "{\"error\":\"Endpoint not found\"}");
                 return;
             }
-            AdminSession staff = requireAdmin(exchange);
+            AdminSession staff = requireDev(exchange);
             if (staff == null) return;
             if (!"POST".equalsIgnoreCase(exchange.getRequestMethod())) {
                 sendJson(exchange, 405, "{\"error\":\"Method Not Allowed\"}");
@@ -430,12 +426,11 @@ public class BridgeServer {
         // 3c. Full on-chip memory dump (SmartCampusApplet + BankWalletApplet + Virtual EEPROM)
         server.createContext("/api/chip/dump", exchange -> {
             if (handleCorsAndPreflight(exchange)) return;
-            if (!devToolsAllowed(exchange)) return;
             if (!"/api/chip/dump".equals(exchange.getRequestURI().getPath())) {
                 sendJson(exchange, 404, "{\"error\":\"Endpoint not found\"}");
                 return;
             }
-            AdminSession staff = requireAdmin(exchange);
+            AdminSession staff = requireDev(exchange);
             if (staff == null) return;
             if (!"POST".equalsIgnoreCase(exchange.getRequestMethod())) {
                 sendJson(exchange, 405, "{\"error\":\"Method Not Allowed\"}");
@@ -1765,12 +1760,11 @@ public class BridgeServer {
         // 8b. SQLite Explorer: list all tables with row/column counts & DDL (admin only)
         server.createContext("/api/db/tables", exchange -> {
             if (handleCorsAndPreflight(exchange)) return;
-            if (!devToolsAllowed(exchange)) return;
             if (!"GET".equalsIgnoreCase(exchange.getRequestMethod())) {
                 sendJson(exchange, 405, "{\"error\":\"Method Not Allowed\"}");
                 return;
             }
-            AdminSession staff = requireAdmin(exchange);
+            AdminSession staff = requireDev(exchange);
             if (staff == null) return;
             sendJson(exchange, 200, DatabaseManager.getExplorerTablesJson());
         });
@@ -1778,12 +1772,11 @@ public class BridgeServer {
         // 8c. SQLite Explorer: inspect schema & paginated rows of a specific table (admin only)
         server.createContext("/api/db/table", exchange -> {
             if (handleCorsAndPreflight(exchange)) return;
-            if (!devToolsAllowed(exchange)) return;
             if (!"GET".equalsIgnoreCase(exchange.getRequestMethod())) {
                 sendJson(exchange, 405, "{\"error\":\"Method Not Allowed\"}");
                 return;
             }
-            AdminSession staff = requireAdmin(exchange);
+            AdminSession staff = requireDev(exchange);
             if (staff == null) return;
             String query = exchange.getRequestURI().getRawQuery();
             String name = getQueryParam(query, "name");
@@ -1798,12 +1791,11 @@ public class BridgeServer {
         // 8d. SQLite Explorer: execute strictly read-only SQL query (admin only)
         server.createContext("/api/db/query", exchange -> {
             if (handleCorsAndPreflight(exchange)) return;
-            if (!devToolsAllowed(exchange)) return;
             if (!"POST".equalsIgnoreCase(exchange.getRequestMethod())) {
                 sendJson(exchange, 405, "{\"error\":\"Method Not Allowed\"}");
                 return;
             }
-            AdminSession staff = requireAdmin(exchange);
+            AdminSession staff = requireDev(exchange);
             if (staff == null) return;
             String body = readBody(exchange);
             String sql = extractJsonString(body, "sql");
@@ -1816,12 +1808,11 @@ public class BridgeServer {
         // 8e. SQLite Explorer: download a consistent WAL-consolidated smartcard.db snapshot (admin only)
         server.createContext("/api/db/download", exchange -> {
             if (handleCorsAndPreflight(exchange)) return;
-            if (!devToolsAllowed(exchange)) return;
             if (!"GET".equalsIgnoreCase(exchange.getRequestMethod())) {
                 sendJson(exchange, 405, "{\"error\":\"Method Not Allowed\"}");
                 return;
             }
-            AdminSession staff = requireAdmin(exchange);
+            AdminSession staff = requireDev(exchange);
             if (staff == null) return;
             try {
                 byte[] bytes = DatabaseManager.createConsistentDbSnapshotBytes();
@@ -1925,7 +1916,7 @@ public class BridgeServer {
                 sendJson(exchange, 405, "{\"error\":\"Method Not Allowed\"}");
                 return;
             }
-            AdminSession staff = requireAdmin(exchange);
+            AdminSession staff = requireStaff(exchange, DatabaseManager.ADMIN_ROLE, DatabaseManager.DEV_ROLE);
             if (staff == null) return;
             String resp = String.format(
                     "{\"authenticated\":true,\"username\":\"%s\",\"fullName\":\"%s\",\"role\":\"%s\",\"expiresAt\":%d,\"mustChangePassword\":%b}",
@@ -1938,7 +1929,7 @@ public class BridgeServer {
         // 11b. Endpoint: Change authenticated staff member's own password
         server.createContext("/api/admin/change-password", exchange -> {
             if (handleCorsAndPreflight(exchange)) return;
-            AdminSession staff = requireAdmin(exchange);
+            AdminSession staff = requireStaff(exchange, DatabaseManager.ADMIN_ROLE, DatabaseManager.DEV_ROLE);
             if (staff == null) return;
             if (!"POST".equalsIgnoreCase(exchange.getRequestMethod())) {
                 sendJson(exchange, 405, "{\"error\":\"Method Not Allowed\"}");
@@ -2234,31 +2225,14 @@ public class BridgeServer {
                 + "\",\"message\":\"" + escapeJson(message) + "\"}");
     }
 
-    /** System property (or SMARTID_DEV_TOOLS environment variable) that turns on the technical tools for developers. */
-    static final String DEV_TOOLS_PROPERTY = "smartid.devTools";
-
-    /**
-     * The APDU monitor, chip memory dump, JCIDE script loader and SQLite explorer are for the development team,
-     * not the card office, so they stay off unless the bridge is started in dev mode (start-bridge-server-dev.bat).
-     */
-    static boolean devToolsEnabled() {
-        String v = System.getProperty(DEV_TOOLS_PROPERTY);
-        if (v == null) v = System.getenv("SMARTID_DEV_TOOLS");
-        if (v == null) return false;
-        v = v.trim().toLowerCase(Locale.ROOT);
-        return v.equals("1") || v.equals("true") || v.equals("yes") || v.equals("on");
-    }
-
-    /** Lets a technical tool request through only in dev mode and only from the PC that runs the bridge. */
-    private static boolean devToolsAllowed(HttpExchange exchange) throws IOException {
-        if (!devToolsEnabled()) {
-            sendJson(exchange, 404, "{\"errorCode\":\"DEV_TOOLS_OFF\",\"message\":\"Công cụ kỹ thuật đang tắt. Chạy start-bridge-server-dev.bat để bật.\"}");
-            return false;
-        }
+    /** The technical tools (APDU monitor, chip memory, JCIDE scripts, SQLite browser) need the developer account on this PC. */
+    private static AdminSession requireDev(HttpExchange exchange) throws IOException {
         InetSocketAddress remote = exchange.getRemoteAddress();
-        if (isSimulatorClient(remote == null ? null : remote.getAddress())) return true;
-        sendJson(exchange, 403, "{\"errorCode\":\"DEV_TOOLS_LOCAL_ONLY\",\"message\":\"Công cụ kỹ thuật chỉ mở được trên máy chạy BridgeServer.\"}");
-        return false;
+        if (!isSimulatorClient(remote == null ? null : remote.getAddress())) {
+            sendJson(exchange, 403, "{\"errorCode\":\"DEV_TOOLS_LOCAL_ONLY\",\"message\":\"Công cụ kỹ thuật chỉ mở được trên máy chạy BridgeServer.\"}");
+            return null;
+        }
+        return requireStaff(exchange, DatabaseManager.DEV_ROLE);
     }
 
     /** The virtual card wallet is a test tool on the PC that runs the bridge, so it answers only to that PC. */
@@ -4299,7 +4273,6 @@ public class BridgeServer {
     }
 
     private static String buildPcLoaderHtml() {
-        boolean dev = devToolsEnabled();
         String headPart = "<!DOCTYPE html><html lang='vi'><head><meta charset='UTF-8'>"
                 + "<meta name='viewport' content='width=device-width,initial-scale=1'>"
                 + "<title>Smart Student ID — Trạm Đầu Đọc PC</title>"
@@ -4491,7 +4464,7 @@ public class BridgeServer {
                 + "  </div>"
                 + "  <div class='auth-card'>"
                 + "    <h1 class='auth-title'>Đăng nhập quản trị</h1>"
-                + "    <p class='auth-lead'>Nhập tài khoản quản trị để tiếp tục.</p>"
+                + "    <p class='auth-lead'>Quản trị viên dùng tài khoản quản trị; kỹ thuật viên dùng tài khoản kỹ thuật để mở công cụ kỹ thuật.</p>"
                 + "    <div id='webLoginErr' class='auth-err' role='alert'></div>"
                 + "    <label class='field'>Tên đăng nhập<input id='webLoginUser' class='ctl' type='text' autocomplete='username' onkeydown=\"if(event.key==='Enter')document.getElementById('webLoginPass').focus()\"/></label>"
                 + "    <label class='field'>Mật khẩu<input id='webLoginPass' class='ctl' type='password' autocomplete='current-password' onkeydown=\"if(event.key==='Enter')doStaffLogin()\"/></label>"
@@ -4518,7 +4491,7 @@ public class BridgeServer {
                 + "    <button type='button' class='nav-top' data-group='Đầu đọc &amp; chip' onclick=\"switchTab('cards')\"><svg class='ico' aria-hidden='true'><use href='#i-card'/></svg><span>Đầu đọc &amp; chip</span></button>"
                 + "    <button type='button' class='nav-top' data-group='Dịch vụ' onclick=\"switchTab('kiosk')\"><svg class='ico' aria-hidden='true'><use href='#i-book'/></svg><span>Dịch vụ</span></button>"
                 + "    <button type='button' class='nav-top' data-group='Hệ thống' onclick=\"switchTab('database')\"><svg class='ico' aria-hidden='true'><use href='#i-db'/></svg><span>Hệ thống</span></button>"
-                + (dev ? "    <button type='button' class='nav-top' data-group='Công cụ kỹ thuật' onclick=\"switchTab('eeprom')\"><svg class='ico' aria-hidden='true'><use href='#i-eeprom'/></svg><span>Công cụ kỹ thuật</span></button>" : "")
+                + "    <button type='button' class='nav-top' data-group='Công cụ kỹ thuật' onclick=\"switchTab('eeprom')\"><svg class='ico' aria-hidden='true'><use href='#i-eeprom'/></svg><span>Công cụ kỹ thuật</span></button>"
                 + "  </nav>"
                 + "  <div class='staff-box'>"
                 + "    <div id='staffAvatar' class='staff-avatar' aria-hidden='true'></div>"
@@ -4546,12 +4519,12 @@ public class BridgeServer {
                 + "    <div class='nav-group' data-label='Hệ thống'><div class='nav-label'>Hệ thống</div><div class='nav-menu'>"
                 + "      <button id='tab-btn-database' class='tab-btn' onclick=\"switchTab('database')\"><svg class='ico' aria-hidden='true'><use href='#i-db'/></svg><span>Cơ sở dữ liệu</span><span id='tabBadgeDb' class='tab-badge'>0</span></button>"
                 + "    </div></div>"
-                + (dev ? "    <div class='nav-group' data-label='Công cụ kỹ thuật'><div class='nav-label'>Công cụ kỹ thuật</div><div class='nav-menu'>"
+                + "    <div class='nav-group' data-label='Công cụ kỹ thuật'><div class='nav-label'>Công cụ kỹ thuật</div><div class='nav-menu'>"
                     + "      <button id='tab-btn-eeprom' class='tab-btn' onclick=\"switchTab('eeprom')\"><svg class='ico' aria-hidden='true'><use href='#i-eeprom'/></svg><span>Bộ nhớ chip</span></button>"
                     + "      <button id='tab-btn-jcide' class='tab-btn' onclick=\"switchTab('jcide')\"><svg class='ico' aria-hidden='true'><use href='#i-card'/></svg><span>Kịch bản JCIDE</span></button>"
                     + "      <button id='tab-btn-sqlite' class='tab-btn' onclick=\"switchTab('sqlite')\"><svg class='ico' aria-hidden='true'><use href='#i-db'/></svg><span>Trình duyệt SQLite</span></button>"
                     + "      <button id='tab-btn-monitor' class='tab-btn' onclick=\"toggleApduPopup()\"><svg class='ico' aria-hidden='true'><use href='#i-pulse'/></svg><span>Giám sát APDU</span><span id='tabBadgeApdu' class='tab-badge'>0</span></button>"
-                    + "    </div></div>" : "")
+                    + "    </div></div>"
                 + "</aside>"
                 + "<div class='page-main'>"
                 + "<header class='topbar'>"
@@ -4582,7 +4555,6 @@ public class BridgeServer {
                 + "    <button type='button' class='home-tile' onclick=\"switchTab('issue')\"><span class='tile-ico'><svg class='ico' aria-hidden='true'><use href='#i-plus'/></svg></span><span><b>Phát hành thẻ</b><span>Tạo hồ sơ sinh viên và ghi lên thẻ mới</span></span></button>"
                 + "    <button type='button' class='home-tile' onclick=\"switchTab('cards')\"><span class='tile-ico'><svg class='ico' aria-hidden='true'><use href='#i-card'/></svg></span><span><b>Đầu đọc thẻ</b><span>Chọn thẻ sinh viên để gắn lên đầu đọc</span></span></button>"
                 + "    <button type='button' class='home-tile' onclick=\"switchTab('chip')\"><span class='tile-ico'><svg class='ico' aria-hidden='true'><use href='#i-lock'/></svg></span><span><b>Thẻ trên đầu đọc</b><span>Kiểm tra PIN, đọc hồ sơ và xác thực RSA</span></span></button>"
-                + (dev ? "    <button type='button' class='home-tile' onclick=\"switchTab('eeprom')\"><span class='tile-ico'><svg class='ico' aria-hidden='true'><use href='#i-eeprom'/></svg></span><span><b>Bộ nhớ chip</b><span>Xem dữ liệu đã mã hóa trong EEPROM</span></span></button>" : "")
                 + "    <button type='button' class='home-tile' onclick=\"switchTab('kiosk')\"><span class='tile-ico'><svg class='ico' aria-hidden='true'><use href='#i-book'/></svg></span><span><b>Quầy thư viện</b><span>Mượn và trả sách bằng thẻ sinh viên</span></span></button>"
                 + "    <button type='button' class='home-tile' onclick=\"switchTab('attendance')\"><span class='tile-ico'><svg class='ico' aria-hidden='true'><use href='#i-qr'/></svg></span><span><b>Điểm danh QR</b><span>Mở phiên điểm danh và trình chiếu mã QR</span></span></button>"
                 + "    <button type='button' class='home-tile' onclick=\"switchTab('audit')\"><span class='tile-ico'><svg class='ico' aria-hidden='true'><use href='#i-book'/></svg></span><span><b>Nhật ký quản trị</b><span>Lịch sử thao tác của quản trị viên</span></span></button>"
@@ -4877,7 +4849,7 @@ public class BridgeServer {
                 + "  const tb=document.getElementById('tabBadgeApdu'); if(tb)tb.textContent='0';"
                 + "  const fb=document.getElementById('fabBadgeApdu'); if(fb)fb.textContent='0';"
                 + "}"
-                + "function roleLabel(r){return r==='ADMIN'?'Quản trị viên':(r||'');}"
+                + "function roleLabel(r){return r==='ADMIN'?'Quản trị viên':(r==='DEV'?'Kỹ thuật viên':(r||''));}"
                 + "const CHIP_FIELDS={chipSid:'studentId',chipName:'fullName',chipDob:'dob',chipClass:'className',chipDept:'department'};"
                 + "function clearChipPins(){['chipPin','chipNewPin','chipNewPin2','chipAdminPass'].forEach(id=>{document.getElementById(id).value='';});}"
                 + "function showChipAuth(d){"
@@ -4913,9 +4885,9 @@ public class BridgeServer {
                 + "  }catch(e){show(false,'Không kết nối được máy chủ. Hãy kiểm tra lại thẻ trước khi thử lại.');}"
                 + "  finally{btns.forEach(b=>{b.disabled=false;});}"
                 + "}"
-                + "const DEV_TOOLS=" + dev + ";"
                 + "function getAllowedTabs(role){"
-                + "  if(role==='ADMIN') return ['cards','manage','issue','audit','chip','kiosk','attendance','database','home'].concat(DEV_TOOLS?['eeprom','jcide','sqlite','monitor']:[]);"
+                + "  if(role==='ADMIN') return ['cards','manage','issue','audit','chip','kiosk','attendance','database','home'];"
+                + "  if(role==='DEV') return ['eeprom','jcide','sqlite','monitor'];"
                 + "  return [];"
                 + "}"
                 + "function applyStaffUi(){"
@@ -4940,6 +4912,7 @@ public class BridgeServer {
                 + "    if(b) b.style.display=allowed.includes(t)?'flex':'none';"
                 + "  });"
                 + "  const mBtn=document.getElementById('tab-btn-monitor'); if(mBtn) mBtn.style.display=allowed.includes('monitor')?'flex':'none';"
+                + "  document.querySelectorAll('.nav-top').forEach(b=>{const g=[...document.querySelectorAll('.subnav .nav-group')].find(x=>x.dataset.label===b.dataset.group); b.style.display=(g&&[...g.querySelectorAll('.tab-btn')].some(x=>x.style.display!=='none'))?'flex':'none';});"
                 + "  const fab=document.getElementById('apduFloatingFab'); if(fab) fab.style.display=(allowed.includes('monitor')&&!apduPopupOpen)?'inline-flex':'none';"
                 + "  let curTab=''; try{curTab=localStorage.getItem('smartid_pc_tab_v2')||'';}catch(e){}"
                 + "  if(curTab==='monitor'||!allowed.includes(curTab)){"
@@ -5147,6 +5120,11 @@ public class BridgeServer {
                 + "}"
                 + "async function refreshDb(){"
                 + "  if(!staffToken||!staffProfile)return;"
+                + "  if(staffProfile.role!=='ADMIN'){"
+                + "    refreshDbExplorer(false);"
+                + "    try{const s=await (await fetch('/api/status')).json(); updateTopPill(s.activeStudentId, String(s.activeStudentInfo||'').split('|')[1]||'', false, s.cardPresent);}catch(e){}"
+                + "    return;"
+                + "  }"
                 + "  const r=await authFetch('/api/db-summary');"
                 + "  if(!r.ok)return;"
                 + "  const d=await r.json();"
@@ -5157,7 +5135,6 @@ public class BridgeServer {
                 + "  document.getElementById('stBooks').textContent=d.borrowedBooks+' cuốn';"
                 + "  document.getElementById('stAudit').textContent=d.totalAuditLogs+' bản ghi';"
                 + "  document.getElementById('tabBadgeDb').textContent=d.totalCards;"
-                + "  refreshDbExplorer(false);"
                 + "  const activeCard=cachedCards.find(c=>c.studentId===d.activeStudentId);"
                 + "  updateTopPill(d.activeStudentId, activeCard?activeCard.fullName:'', activeCard?!!activeCard.cardLocked:false, d.cardPresent);"
                 + "  renderCardsShowcase(d.activeStudentId); renderHome(d);"
@@ -5276,7 +5253,7 @@ public class BridgeServer {
                 + "  const filter=(document.getElementById('apduFilterSelect')?.value)||'ALL';"
                 + "  const list=filter==='ALL'?apduEntries:apduEntries.filter(e=>e.category===filter);"
                 + "  document.getElementById('apduCountInfo').textContent=`${list.length} / ${apduEntries.length} gói APDU`;"
-                + "  document.getElementById('tabBadgeApdu').textContent=String(apduEntries.length);"
+                + "  const tb=document.getElementById('tabBadgeApdu'); if(tb) tb.textContent=String(apduEntries.length);"
                 + "  const fb=document.getElementById('fabBadgeApdu'); if(fb) fb.textContent=String(apduEntries.length);"
                 + "  if(!list.length){box.innerHTML='<div style=\"color:#64748b;\">Chưa có gói APDU nào khớp bộ lọc. Hãy thao tác trên điện thoại hoặc bấm Kiểm chứng nhanh...</div>';return;}"
                 + "  const html=list.slice().reverse().map(e=>{"
@@ -5316,7 +5293,7 @@ public class BridgeServer {
                 + "  box.innerHTML=html;"
                 + "}"
                 + "async function pollApduMonitor(){"
-                + "  if(!DEV_TOOLS||!staffToken||!staffProfile||apduPaused)return;"
+                + "  if(!staffToken||!staffProfile||staffProfile.role!=='DEV'||apduPaused)return;"
                 + "  try{"
                 + "    const r=await authFetch('/api/apdu/logs?since='+lastApduSeq);"
                 + "    if(!r.ok)return;"
@@ -5397,8 +5374,7 @@ public class BridgeServer {
                 + "  });"
                 + "}"
                 + "async function refreshDbExplorer(reloadActive){"
-                + "  if(!DEV_TOOLS)return;"
-                + "  if(!staffToken||!staffProfile||staffProfile.role!=='ADMIN')return;"
+                + "  if(!staffToken||!staffProfile||staffProfile.role!=='DEV')return;"
                 + "  try{"
                 + "    const r=await authFetch('/api/db/tables');"
                 + "    if(!r.ok)return;"
@@ -6795,8 +6771,13 @@ public class BridgeServer {
         adminLoginFailures.remove(key);
     }
 
-    /** Every staff endpoint is for the single ADMIN role; students never log in here. */
+    /** Card office endpoints are for the ADMIN account; the developer account only opens the technical tools. */
     private static AdminSession requireAdmin(HttpExchange exchange) throws IOException {
+        return requireStaff(exchange, DatabaseManager.ADMIN_ROLE);
+    }
+
+    /** A logged-in staff session whose role is one of the given roles; students never log in here. */
+    private static AdminSession requireStaff(HttpExchange exchange, String... roles) throws IOException {
         long now = System.currentTimeMillis();
         activeAdminSessions.entrySet().removeIf(e -> now > e.getValue().expiresAtMs);
         String token = extractBearerToken(exchange);
@@ -6811,7 +6792,7 @@ public class BridgeServer {
             return null;
         }
         session.expiresAtMs = now + ADMIN_SESSION_TTL_MS;
-        if (!DatabaseManager.ADMIN_ROLE.equals(session.role)) {
+        if (!Arrays.asList(roles).contains(session.role)) {
             sendJson(exchange, 403, "{\"status\":\"error\",\"errorCode\":\"FORBIDDEN\",\"message\":\"Tài khoản (" + escapeJson(session.role) + ") không có quyền thực hiện thao tác này.\"}");
             return null;
         }

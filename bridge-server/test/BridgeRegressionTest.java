@@ -51,8 +51,6 @@ public class BridgeRegressionTest {
         // Read before check() puts the virtual card on the reader for the checks below.
         boolean cardOnReaderAtStart = (Boolean) call("isCardOnReader");
         String studentOnReaderAtStart = (String) call("readerStudentInfo");
-        // The tests below use the APDU monitor, chip dump and SQLite explorer, which exist only in dev mode.
-        System.setProperty("smartid.devTools", "true");
 
         check("a freshly started bridge has no card on the reader until one is put there", () -> {
             assertEquals("false", String.valueOf(cardOnReaderAtStart));
@@ -779,7 +777,7 @@ public class BridgeRegressionTest {
             // Edge: the merchant payment QR stays, and old audit rows still get their label
             assertHas(html, "admOpenMerchantQr()", "VERIFY_IDENTITY_QR:'Xác thực QR định danh'");
         });
-        check("old staff roles become ADMIN or are removed, leaving only the admin role", () -> {
+        check("old staff roles become ADMIN or are removed, leaving only the admin and developer roles", () -> {
             try (java.sql.Connection c = DatabaseManager.getConnection();
                  java.sql.Statement st = c.createStatement()) {
                 st.executeUpdate("DELETE FROM admin_accounts WHERE username IN ('old_sa','old_ca','old_lec','old_lib')");
@@ -795,10 +793,11 @@ public class BridgeRegressionTest {
             assertEquals("ADMIN", staffRole("old_sa"));
             assertEquals("ADMIN", staffRole("old_ca"));
             assertEquals("ADMIN", staffRole("admin"));
+            assertEquals("DEV", staffRole("dev"));
             assertEquals("", staffRole("old_lec"));
             assertEquals("", staffRole("old_lib"));
             String accounts = DatabaseManager.getAllAdminAccountsJson();
-            assertTrue("only admins listed", !accounts.matches("(?s).*\"role\":\"(?!ADMIN\").*"));
+            assertTrue("only admin and developer accounts listed", !accounts.matches("(?s).*\"role\":\"(?!ADMIN\"|DEV\").*"));
         });
         check("staff accounts can no longer be created from the web console or the API", () -> {
             for (Method m : DatabaseManager.class.getDeclaredMethods()) {
@@ -1409,38 +1408,47 @@ public class BridgeRegressionTest {
             assertTrue("wrong after move", DatabaseManager.authenticateAdmin("legacy_adm", "Old#Pass2") == null);
             exec("DELETE FROM admin_accounts WHERE username = 'legacy_adm'");
         });
-        check("the technical tools stay off unless the bridge runs in dev mode", () -> {
-            String token = pukAdminToken();
+        check("the technical tools open only for the developer account, and the card office only for the admin", () -> {
+            String admin = pukAdminToken();
+            String dev = devToken();
+            String[][] tools = {{"GET", "/api/apdu/logs"}, {"POST", "/api/apdu/logs/clear"}, {"POST", "/api/apdu/inspect"},
+                    {"POST", "/api/chip/dump"}, {"POST", "/api/load-scr"}, {"GET", "/api/db/tables"},
+                    {"GET", "/api/db/table?name=cards"}, {"POST", "/api/db/query"}, {"GET", "/api/db/download"}};
+            for (String[] t : tools) {
+                String body = "POST".equals(t[0]) ? "{}" : null;
+                assertHas(http(t[0], t[1], body, admin), "403|", "FORBIDDEN");
+                String asDev = http(t[0], t[1], body, dev);
+                assertTrue(t[1] + " opens for the developer: " + asDev.substring(0, Math.min(120, asDev.length())),
+                        !asDev.startsWith("401|") && !asDev.startsWith("403|") && !asDev.startsWith("404|"));
+                assertHas(http(t[0], t[1], body, null), "401|");
+            }
+            assertHas(http("GET", "/api/db/tables", null, dev), "200|");
+            assertHas(http("GET", "/api/apdu/logs", null, dev), "200|");
+            // the developer cannot manage cards
+            assertHas(http("GET", "/api/db-summary", null, dev), "403|", "FORBIDDEN");
+            assertHas(http("POST", "/api/admin/cards/issue", "{}", dev), "403|", "FORBIDDEN");
+            assertHas(http("GET", "/api/db-summary", null, admin), "200|");
+            assertHas(http("GET", "/api/auth/me", null, dev), "200|", "\"role\":\"DEV\"");
             Method page = BridgeServer.class.getDeclaredMethod("buildPcLoaderHtml");
             page.setAccessible(true);
-            try {
-                System.setProperty("smartid.devTools", "false");
-                String[][] tools = {{"GET", "/api/apdu/logs"}, {"POST", "/api/apdu/logs/clear"}, {"POST", "/api/apdu/inspect"},
-                        {"POST", "/api/chip/dump"}, {"POST", "/api/load-scr"}, {"GET", "/api/db/tables"},
-                        {"GET", "/api/db/table?name=cards"}, {"POST", "/api/db/query"}, {"GET", "/api/db/download"}};
-                for (String[] t : tools) {
-                    assertHas(http(t[0], t[1], "POST".equals(t[0]) ? "{}" : null, token), "404|", "DEV_TOOLS_OFF");
-                }
-                // the card office keeps its own data overview
-                assertHas(http("GET", "/api/db-summary", null, token), "200|");
-                String html = (String) page.invoke(null);
-                assertHas(html, "const DEV_TOOLS=false;", "id='tab-btn-database'");
-                for (String gone : new String[]{"data-label='Công cụ kỹ thuật'", "id='tab-btn-eeprom'", "id='tab-btn-jcide'",
-                        "id='tab-btn-sqlite'", "id='tab-btn-monitor'", "switchTab('eeprom')"}) {
-                    assertTrue("admin console without " + gone, !html.contains(gone));
-                }
-                // Edge: a value that is not a clear yes keeps them off; upper case ON turns them on
-                System.setProperty("smartid.devTools", "maybe");
-                assertHas(http("GET", "/api/db/tables", null, token), "404|", "DEV_TOOLS_OFF");
-                System.setProperty("smartid.devTools", "ON");
-                assertHas(http("GET", "/api/db/tables", null, token), "200|");
-                assertHas(http("GET", "/api/apdu/logs", null, token), "200|");
-                html = (String) page.invoke(null);
-                assertHas(html, "const DEV_TOOLS=true;", "data-label='Công cụ kỹ thuật'", "id='tab-btn-jcide'",
-                        "id='tab-btn-sqlite'", "id='tab-jcide'", "id='tab-sqlite'", "id='tab-btn-monitor'");
-            } finally {
-                System.setProperty("smartid.devTools", "true");
+            String html = (String) page.invoke(null);
+            assertHas(html, "data-label='Công cụ kỹ thuật'", "id='tab-btn-jcide'", "id='tab-btn-sqlite'", "id='tab-jcide'",
+                    "id='tab-sqlite'", "id='tab-btn-monitor'", "role==='DEV'");
+            assertTrue("no dev mode switch left", !html.contains("DEV_TOOLS"));
+            // Edge: the developer password does not unlock admin-only steps that ask for the admin password again
+            assertTrue("dev password is not an admin password", !DatabaseManager.verifyAdminPassword("dev", "dev123"));
+            // Edge: a restart keeps developer accounts and their passwords
+            String salt = DatabaseManager.generateSalt();
+            exec("INSERT INTO admin_accounts (username, password_hash, salt, full_name, role) VALUES ('dev_tmp', '"
+                    + DatabaseManager.hashPassword("Dev#Pass1", salt) + "', '" + salt + "', 'Dev Tmp', 'DEV')");
+            try (Connection c = DatabaseManager.getConnection()) {
+                Method seed = DatabaseManager.class.getDeclaredMethod("ensureStaffAccountsSeeded", Connection.class);
+                seed.setAccessible(true);
+                seed.invoke(null, c);
             }
+            DatabaseManager.AdminUser kept = DatabaseManager.authenticateAdmin("dev_tmp", "Dev#Pass1");
+            assertTrue("dev account kept after restart", kept != null && "DEV".equals(kept.role));
+            exec("DELETE FROM admin_accounts WHERE username = 'dev_tmp'");
         });
 
         check("issuing writes only where the admin chose: a blank PC/SC card or a new virtual card", () -> {
@@ -2143,11 +2151,11 @@ public class BridgeRegressionTest {
             String login = http("POST", "/api/auth/admin-login", "{\"username\":\"admin\",\"password\":\"admin123\"}", null);
             assertHas(login, "200|", "\"mustChangePassword\":false");
             String token = "Bearer " + between(login, "\"token\":\"", "\"");
-            assertHas(http("GET", "/api/apdu/logs", null, token), "200|");
+            assertHas(http("GET", "/api/db-summary", null, token), "200|");
             assertHas(http("GET", "/api/auth/me", null, token), "200|", "\"mustChangePassword\":false");
             assertHas(http("POST", "/api/admin/change-password", "{\"oldPassword\":\"admin123\",\"newPassword\":\"admin123\"}", token), "400|");
             assertHas(http("POST", "/api/admin/change-password", "{\"oldPassword\":\"admin123\",\"newPassword\":\"Kh0a-Moi-2026\"}", token), "200|");
-            assertHas(http("GET", "/api/apdu/logs", null, token), "200|");
+            assertHas(http("GET", "/api/db-summary", null, token), "200|");
             // Edge: a login with the new password is not asked to change it again
             String again = http("POST", "/api/auth/admin-login", "{\"username\":\"admin\",\"password\":\"Kh0a-Moi-2026\"}", null);
             assertHas(again, "200|", "\"mustChangePassword\":false");
@@ -2804,6 +2812,12 @@ public class BridgeRegressionTest {
     }
 
     /** Bearer token of a fresh ADMIN account puk_adm whose password is Puk-Admin-1. */
+    private static String devToken() throws Exception {
+        String login = http("POST", "/api/auth/admin-login", "{\"username\":\"dev\",\"password\":\"dev123\"}", null);
+        assertHas(login, "200|", "\"role\":\"DEV\"");
+        return "Bearer " + between(login, "\"token\":\"", "\"");
+    }
+
     private static String pukAdminToken() throws Exception {
         exec("DELETE FROM admin_accounts WHERE username = 'puk_adm'");
         Method salt = DatabaseManager.class.getDeclaredMethod("generateSalt");

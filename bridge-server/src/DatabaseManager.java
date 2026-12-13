@@ -30,8 +30,10 @@ import java.util.List;
  */
 public class DatabaseManager {
 
-    /** The only staff role: admins manage cards on the web console; students use the app with their card. */
+    /** Staff role of the card office: admins manage cards on the web console; students use the app with their card. */
     public static final String ADMIN_ROLE = "ADMIN";
+    /** Staff role of the development team: opens only the technical tools (APDU monitor, chip memory, JCIDE, SQLite). */
+    public static final String DEV_ROLE = "DEV";
 
     private static final File DB_FILE = new File("bridge-server/data/smartcard.db");
     private static final String JDBC_URL = "jdbc:sqlite:" + DB_FILE.getPath();
@@ -664,15 +666,16 @@ public class DatabaseManager {
         // Temporarily keep only the primary admin account; remove previously-seeded role demo accounts.
         try (Statement st = conn.createStatement()) {
             st.executeUpdate("DELETE FROM admin_accounts WHERE LOWER(username) IN ('daotao', 'giangvien', 'thuthu')");
-            // Only two kinds of user remain: ADMIN on the web console and students in the app.
+            // Staff accounts are ADMIN (card office) or DEV (technical tools); students use the app.
             // Former admin roles become ADMIN; lecturer and librarian accounts have no role left.
             st.executeUpdate("UPDATE admin_accounts SET role = 'ADMIN' WHERE UPPER(role) IN ('SUPER_ADMIN', 'CARD_ADMIN', 'ADMIN')");
-            st.executeUpdate("DELETE FROM admin_accounts WHERE role IS NULL OR role <> 'ADMIN'");
+            st.executeUpdate("DELETE FROM admin_accounts WHERE role IS NULL OR role NOT IN ('ADMIN', 'DEV')");
         }
         String sql = "INSERT OR IGNORE INTO admin_accounts (username, password_hash, salt, full_name, role) "
                 + "VALUES (?, ?, ?, ?, ?)";
         String[][] accounts = new String[][]{
-                {"admin", "admin123", "Quản trị viên Hệ thống", ADMIN_ROLE}
+                {"admin", DEFAULT_ADMIN_PASSWORD, "Quản trị viên Hệ thống", ADMIN_ROLE},
+                {"dev", DEFAULT_DEV_PASSWORD, "Kỹ thuật viên", DEV_ROLE}
         };
         try (PreparedStatement ps = conn.prepareStatement(sql)) {
             for (String[] acc : accounts) {
@@ -2857,6 +2860,8 @@ public class DatabaseManager {
      */
     /** Password of the seeded admin account. A login with it must change it before anything else. */
     static final String DEFAULT_ADMIN_PASSWORD = "admin123";
+    /** Password of the seeded developer account. */
+    static final String DEFAULT_DEV_PASSWORD = "dev123";
 
     /** True when this is the password of this admin account. Unlike a login it changes nothing in the DB. */
     public static synchronized boolean verifyAdminPassword(String username, String password) {
@@ -2876,7 +2881,7 @@ public class DatabaseManager {
 
     public static synchronized AdminUser authenticateAdmin(String username, String password) {
         if (username == null || password == null) return null;
-        String sql = "SELECT id, username, password_hash, salt, full_name, role, last_login FROM admin_accounts WHERE LOWER(username) = LOWER(?) AND role = '" + ADMIN_ROLE + "'";
+        String sql = "SELECT id, username, password_hash, salt, full_name, role, last_login FROM admin_accounts WHERE LOWER(username) = LOWER(?) AND role IN ('" + ADMIN_ROLE + "', '" + DEV_ROLE + "')";
         try (Connection conn = getConnection();
              PreparedStatement ps = conn.prepareStatement(sql)) {
             ps.setString(1, username.trim());
@@ -2960,7 +2965,7 @@ public class DatabaseManager {
         if (u.isEmpty() || oldPassword == null || newPassword == null || newPassword.length() < 6) {
             return "{\"changed\":false,\"message\":\"Mật khẩu mới phải có ít nhất 6 ký tự.\"}";
         }
-        if (DEFAULT_ADMIN_PASSWORD.equals(newPassword) || newPassword.equals(oldPassword)) {
+        if (DEFAULT_ADMIN_PASSWORD.equals(newPassword) || DEFAULT_DEV_PASSWORD.equals(newPassword) || newPassword.equals(oldPassword)) {
             return "{\"changed\":false,\"message\":\"Mật khẩu mới phải khác mật khẩu hiện tại và mật khẩu mặc định.\"}";
         }
         try (Connection conn = getConnection()) {
