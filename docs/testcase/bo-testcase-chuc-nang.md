@@ -23,7 +23,7 @@ Ngày chạy: 10/12/2026. Người chạy: Claude Code (tự chạy, không có 
 
 | Tổng | PASS | FAIL | NOT RUN |
 |---|---|---|---|
-| 107 | 86 | 0 | 21 (5 NOT RUN + 16 chưa chạy / chưa chạy lại thủ công sau thay đổi 13/12/2026) |
+| 108 | 87 | 0 | 21 (5 NOT RUN + 16 chưa chạy / chưa chạy lại thủ công sau thay đổi 13/12/2026) |
 
 ## A. Web Console – quản trị viên
 
@@ -105,6 +105,7 @@ Ngày chạy: 10/12/2026. Người chạy: Claude Code (tự chạy, không có 
 | LOG-02 | Nhật ký APDU | Xem log APDU; PIN/PUK bị che | HTTP 200; không có PIN 123456 dạng hex rõ (313233343536) | 200 len=41332 chứa hex PIN rõ: false | **PASS** |
 | LOG-03 | Nhật ký APDU | Xóa log APDU | HTTP 200 | 200 {"cleared":true} | **PASS** |
 | CHIP-01 | Bộ nhớ chip | Xem EEPROM chip (dump) bằng PIN | HTTP 200; không lộ PIN/PUK dạng rõ | 200 len=4153 chứa PUK rõ: false | **PASS** |
+| DEV-01 | Công cụ kỹ thuật | Giám sát APDU, Bộ nhớ chip, Kịch bản JCIDE, Trình duyệt SQLite chỉ bật ở chế độ dev | Chạy `start-bridge-server.bat`: 9 API công cụ (`/api/apdu/logs`, `/api/apdu/logs/clear`, `/api/apdu/inspect`, `/api/chip/dump`, `/api/load-scr`, `/api/db/tables`, `/api/db/table`, `/api/db/query`, `/api/db/download`) trả 404 DEV_TOOLS_OFF kể cả với admin; trang admin không có menu "Công cụ kỹ thuật"; "Cơ sở dữ liệu" (tổng quan) vẫn dùng được. Chạy `start-bridge-server-dev.bat` thì có menu và API trả 200, chỉ từ máy chạy BridgeServer | Regression test "the technical tools stay off unless the bridge runs in dev mode": PASS (13/12/2026); với mã cũ test FAIL (API trả 200). Truy cập từ máy khác ở chế độ dev (mong đợi 403) chưa thử qua mạng. Giao diện chưa thử thủ công | **PASS** |
 
 ## E. Bảo mật máy chủ, nạp online, gỡ QR định danh
 
@@ -168,7 +169,7 @@ Ngày chạy: 10/12/2026. Người chạy: Claude Code (tự chạy, không có 
 
 | ID | Nhóm | Chức năng / bước | Kết quả mong đợi | Kết quả thực tế | KQ |
 |---|---|---|---|---|---|
-| AUTO-01 | Kiểm thử tự động | Bộ hồi quy bridge (BridgeRegressionTest) | 0 failed | bridge-server\run-tests.bat → total=150 passed=150 failed=0 (13/12/2026, thêm test Quên PIN / mở khóa giữ PIN / sinh viên tự đổi email / gỡ QR định danh / Ví thẻ ảo / chọn nơi phát hành thẻ; bỏ tạm khóa ví) | **PASS** |
+| AUTO-01 | Kiểm thử tự động | Bộ hồi quy bridge (BridgeRegressionTest) | 0 failed | bridge-server\run-tests.bat → total=151 passed=151 failed=0 (13/12/2026, thêm test Quên PIN / mở khóa giữ PIN / sinh viên tự đổi email / gỡ QR định danh / Ví thẻ ảo / chọn nơi phát hành thẻ / công cụ kỹ thuật chỉ ở chế độ dev; bỏ tạm khóa ví) | **PASS** |
 | AUTO-02 | Kiểm thử tự động | Unit test app Android | 0 failures | gradlew :app:testDebugUnitTest → BUILD SUCCESSFUL; 82 test, 0 failure, 0 error (13/12/2026) | **PASS** |
 | AUTO-03 | Kiểm thử tự động | Script kiểm thử applet trên JCIDE | Các APDU trả 9000 | NOT RUN: cần mở JCIDE (giao diện), không chạy được từ dòng lệnh | **NOT RUN** |
 

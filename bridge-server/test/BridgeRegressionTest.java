@@ -51,6 +51,8 @@ public class BridgeRegressionTest {
         // Read before check() puts the virtual card on the reader for the checks below.
         boolean cardOnReaderAtStart = (Boolean) call("isCardOnReader");
         String studentOnReaderAtStart = (String) call("readerStudentInfo");
+        // The tests below use the APDU monitor, chip dump and SQLite explorer, which exist only in dev mode.
+        System.setProperty("smartid.devTools", "true");
 
         check("a freshly started bridge has no card on the reader until one is put there", () -> {
             assertEquals("false", String.valueOf(cardOnReaderAtStart));
@@ -1407,6 +1409,40 @@ public class BridgeRegressionTest {
             assertTrue("wrong after move", DatabaseManager.authenticateAdmin("legacy_adm", "Old#Pass2") == null);
             exec("DELETE FROM admin_accounts WHERE username = 'legacy_adm'");
         });
+        check("the technical tools stay off unless the bridge runs in dev mode", () -> {
+            String token = pukAdminToken();
+            Method page = BridgeServer.class.getDeclaredMethod("buildPcLoaderHtml");
+            page.setAccessible(true);
+            try {
+                System.setProperty("smartid.devTools", "false");
+                String[][] tools = {{"GET", "/api/apdu/logs"}, {"POST", "/api/apdu/logs/clear"}, {"POST", "/api/apdu/inspect"},
+                        {"POST", "/api/chip/dump"}, {"POST", "/api/load-scr"}, {"GET", "/api/db/tables"},
+                        {"GET", "/api/db/table?name=cards"}, {"POST", "/api/db/query"}, {"GET", "/api/db/download"}};
+                for (String[] t : tools) {
+                    assertHas(http(t[0], t[1], "POST".equals(t[0]) ? "{}" : null, token), "404|", "DEV_TOOLS_OFF");
+                }
+                // the card office keeps its own data overview
+                assertHas(http("GET", "/api/db-summary", null, token), "200|");
+                String html = (String) page.invoke(null);
+                assertHas(html, "const DEV_TOOLS=false;", "id='tab-btn-database'");
+                for (String gone : new String[]{"data-label='Công cụ kỹ thuật'", "id='tab-btn-eeprom'", "id='tab-btn-jcide'",
+                        "id='tab-btn-sqlite'", "id='tab-btn-monitor'", "switchTab('eeprom')"}) {
+                    assertTrue("admin console without " + gone, !html.contains(gone));
+                }
+                // Edge: a value that is not a clear yes keeps them off; upper case ON turns them on
+                System.setProperty("smartid.devTools", "maybe");
+                assertHas(http("GET", "/api/db/tables", null, token), "404|", "DEV_TOOLS_OFF");
+                System.setProperty("smartid.devTools", "ON");
+                assertHas(http("GET", "/api/db/tables", null, token), "200|");
+                assertHas(http("GET", "/api/apdu/logs", null, token), "200|");
+                html = (String) page.invoke(null);
+                assertHas(html, "const DEV_TOOLS=true;", "data-label='Công cụ kỹ thuật'", "id='tab-btn-jcide'",
+                        "id='tab-btn-sqlite'", "id='tab-jcide'", "id='tab-sqlite'", "id='tab-btn-monitor'");
+            } finally {
+                System.setProperty("smartid.devTools", "true");
+            }
+        });
+
         check("issuing writes only where the admin chose: a blank PC/SC card or a new virtual card", () -> {
             newCard("123456", false);
             exec("DELETE FROM cards WHERE student_id = '" + SID + "'");
