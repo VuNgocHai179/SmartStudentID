@@ -1398,7 +1398,9 @@ public class BridgeServer {
             String action = extractJsonString(body, "action").trim().toUpperCase(java.util.Locale.US);
             int bookCode = extractJsonInt(body, "bookCode", 0);
             String pinInput = extractJsonString(body, "pin").trim();
-            if (!pinInput.matches(CARD_PIN_PATTERN)) {
+            // A loan needs only the card on the reader; a return needs the PIN the student types
+            if ("BORROW".equals(action)) pinInput = "";
+            else if (!pinInput.matches(CARD_PIN_PATTERN)) {
                 sendJson(exchange, 400, "{\"success\":false,\"errorCode\":\"PIN_REQUIRED\",\"message\":\"Sinh viên cần nhập mã PIN thẻ gồm đúng 6 chữ số.\"}");
                 return;
             }
@@ -1439,117 +1441,26 @@ public class BridgeServer {
                 return;
             }
 
-            String pinToUse = pinInput;
+            if (isBorrow) {
+                long holding = DatabaseManager.libraryRequestHolding(bookCode, System.currentTimeMillis() / 1000L);
+                if (holding != 0) {
+                    sendJson(exchange, 200, "{\"success\":false,\"errorCode\":\"BOOK_HELD\",\"message\":\"Cuốn này đang được giữ cho yêu cầu mượn"
+                            + (holding > 0 ? " #" + holding : "") + ". Hãy duyệt yêu cầu đó ở mục Yêu cầu mượn.\"}");
+                    return;
+                }
+            }
 
             List<String> apduTrace = new ArrayList<>();
-            long ts = System.currentTimeMillis() / 1000L;
-            byte[] payload = new byte[]{
-                    (byte) ((bookCode >> 8) & 0xFF),
-                    (byte) (bookCode & 0xFF),
-                    (byte) ((ts >> 24) & 0xFF),
-                    (byte) ((ts >> 16) & 0xFF),
-                    (byte) ((ts >> 8) & 0xFF),
-                    (byte) (ts & 0xFF)
-            };
-            byte[] sigBytes;
-            int chipBorrowedCount = 0;
-            StringBuilder chipCodesJson = new StringBuilder("[");
-
-            synchronized (BridgeServer.class) {
-                if (!activeStudentId.equalsIgnoreCase(readerStudentId())) {
-                    sendJson(exchange, 200, "{\"success\":false,\"message\":\"Thẻ trên đầu đọc vừa thay đổi. Hãy thử lại.\"}");
-                    return;
-                }
-                // 1. SELECT SmartCampusApplet (AID ...06 01)
-                byte[] selectCmd = hexToBytes("00A404000AA00000006203010C060100");
-                byte[] selectResp = transmitApdu(selectCmd);
-                int selectSw = extractSw(selectResp);
-                apduTrace.add(formatApduTraceLine("SELECT SmartCampusApplet", selectCmd, selectResp));
-                if (selectSw != 0x9000) {
-                    String swHex = String.format("%04X", selectSw);
-                    sendJson(exchange, 200, buildKioskErrorJson(action, book, activeStudentId, swHex,
-                            "Đầu đọc không chọn được SmartCampusApplet (SW=" + swHex + ").", apduTrace));
-                    return;
-                }
-
-                // 2. VERIFY PIN (INS 0x10)
-                byte[] pinBytes = pinToUse.getBytes(StandardCharsets.UTF_8);
-                byte[] verifyCmd = new byte[5 + pinBytes.length];
-                verifyCmd[0] = (byte) 0x80;
-                verifyCmd[1] = (byte) 0x10;
-                verifyCmd[2] = 0x00;
-                verifyCmd[3] = 0x00;
-                verifyCmd[4] = (byte) pinBytes.length;
-                System.arraycopy(pinBytes, 0, verifyCmd, 5, pinBytes.length);
-                byte[] verifyResp = transmitApdu(verifyCmd);
-                int verifySw = extractSw(verifyResp);
-                apduTrace.add(formatApduTraceLine("VERIFY PIN (INS 0x10)", verifyCmd, verifyResp));
-                if (verifySw == 0x6983 || verifySw == 0x6982) {
-                    String swHex = String.format("%04X", verifySw);
-                    sendJson(exchange, 200, buildKioskErrorJson(action, book, activeStudentId, swHex,
-                            "CHIP TỪ CHỐI (SW=" + swHex + "): Thẻ đang bị khóa PIN/PUK.", apduTrace));
-                    return;
-                }
-                if ((verifySw & 0xFFF0) == 0x63C0) {
-                    String swHex = String.format("%04X", verifySw);
-                    int triesLeft = verifySw & 0x0F;
-                    sendJson(exchange, 200, buildKioskErrorJson(action, book, activeStudentId, swHex,
-                            "CHIP TỪ CHỐI (SW=" + swHex + "): Sai mã PIN, còn " + triesLeft + " lần thử.", apduTrace));
-                    return;
-                }
-                if (verifySw != 0x9000) {
-                    String swHex = String.format("%04X", verifySw);
-                    sendJson(exchange, 200, buildKioskErrorJson(action, book, activeStudentId, swHex,
-                            "CHIP TỪ CHỐI (SW=" + swHex + "): Xác thực PIN thất bại.", apduTrace));
-                    return;
-                }
-
-                // 3. BORROW (INS 0x31, P1=0x02) or RETURN (INS 0x32, P1=0x01)
-                byte[] txCmd = new byte[12];
-                txCmd[0] = (byte) 0x80;
-                txCmd[1] = (byte) (isBorrow ? 0x31 : 0x32);
-                txCmd[2] = (byte) (isBorrow ? 0x02 : 0x01);
-                txCmd[3] = 0x00;
-                txCmd[4] = 0x06;
-                System.arraycopy(payload, 0, txCmd, 5, 6);
-                txCmd[11] = 0x00;
-                byte[] txResp = transmitApdu(txCmd);
-                int txSw = extractSw(txResp);
-                apduTrace.add(formatApduTraceLine(isBorrow ? "BORROW BOOK (INS 0x31 P1=02)" : "RETURN BOOK (INS 0x32 P1=01)", txCmd, txResp));
-                if (txSw == 0x6A84) {
-                    sendJson(exchange, 200, buildKioskErrorJson(action, book, activeStudentId, "6A84",
-                            "CHIP TỪ CHỐI (SW=6A84): Thẻ đã đạt hạn mức tối đa 5/5 cuốn trong EEPROM!", apduTrace));
-                    return;
-                }
-                if (txSw != 0x9000) {
-                    String swHex = String.format("%04X", txSw);
-                    sendJson(exchange, 200, buildKioskErrorJson(action, book, activeStudentId, swHex,
-                            "CHIP TỪ CHỐI (SW=" + swHex + "): Không thể thực hiện giao dịch trên thẻ.", apduTrace));
-                    return;
-                }
-
-                sigBytes = txResp.length >= 2 ? Arrays.copyOf(txResp, txResp.length - 2) : new byte[0];
-
-                // 5. Read EEPROM status (INS 0x30) to confirm updated on-chip book list
-                byte[] statusCmd = new byte[]{(byte) 0x80, 0x30, 0x00, 0x00, 0x00};
-                byte[] statusResp = transmitApdu(statusCmd);
-                int statusSw = extractSw(statusResp);
-                apduTrace.add(formatApduTraceLine("READ EEPROM STATUS (INS 0x30)", statusCmd, statusResp));
-                if (statusSw == 0x9000 && statusResp.length >= 8) {
-                    byte[] statusData = Arrays.copyOf(statusResp, statusResp.length - 2);
-                    chipBorrowedCount = statusData[5] & 0xFF;
-                    int offset = 6;
-                    boolean firstCode = true;
-                    for (int i = 0; i < chipBorrowedCount && offset + 1 < statusData.length; i++) {
-                        int code = ((statusData[offset] & 0xFF) << 8) | (statusData[offset + 1] & 0xFF);
-                        if (!firstCode) chipCodesJson.append(",");
-                        firstCode = false;
-                        chipCodesJson.append("\"").append(String.format("0x%04X", code)).append("\"");
-                        offset += 2;
-                    }
-                }
-                chipCodesJson.append("]");
+            ChipBookTx chip = runChipBookTx(isBorrow, bookCode, pinInput, activeStudentId, apduTrace);
+            if (chip.error != null) {
+                sendJson(exchange, 200, buildKioskErrorJson(action, book, activeStudentId, chip.swHex, chip.error, apduTrace));
+                return;
             }
+            long ts = chip.ts;
+            byte[] payload = chip.payload;
+            byte[] sigBytes = chip.sig;
+            int chipBorrowedCount = chip.chipBorrowedCount;
+            String chipCodesJson = chip.chipCodesJson;
 
             String sigHex = bytesToHex(sigBytes);
             // 4. Verify RSA-1024 signature on server
@@ -1567,6 +1478,11 @@ public class BridgeServer {
                     bookCode, activeStudentId, book.bookTitle, book.author,
                     isBorrow, ts, dueTs, sigHex, true);
             libraryEventId = System.currentTimeMillis();
+            if (chipBorrowedCount < 0) {
+                List<Integer> held = DatabaseManager.getBorrowedBookCodes(activeStudentId);
+                chipBorrowedCount = held.size();
+                chipCodesJson = bookCodesHexJson(held);
+            }
 
             String msg = (isBorrow ? "Mượn sách thành công qua đầu đọc: " : "Trả sách thành công qua đầu đọc: ")
                     + book.bookTitle + " (" + (rsaVerified ? "RSA-1024 hợp lệ" : "Đã ký trên chip") + ")";
@@ -1596,6 +1512,127 @@ public class BridgeServer {
                     + "\"message\":\"" + escapeJson(msg) + "\""
                     + "}";
             sendJson(exchange, 200, okJson);
+        });
+
+        // 7a2. Library titles and borrow requests: the phone asks, the counter lends after a card tap
+        server.createContext("/api/library/catalog", exchange -> {
+            if (handleCorsAndPreflight(exchange)) return;
+            if (!"GET".equalsIgnoreCase(exchange.getRequestMethod())) {
+                sendJson(exchange, 405, "{\"error\":\"Method Not Allowed\"}");
+                return;
+            }
+            String viewer = requireViewer(exchange, "");
+            if (viewer == null) return;
+            String json = DatabaseManager.getLibraryCatalogJson(viewer, System.currentTimeMillis() / 1000L);
+            if (json == null) {
+                sendJson(exchange, 500, "{\"errorCode\":\"DB_ERROR\",\"message\":\"Không đọc được danh mục sách.\"}");
+                return;
+            }
+            sendJson(exchange, 200, json);
+        });
+
+        server.createContext("/api/library/requests", exchange -> {
+            if (handleCorsAndPreflight(exchange)) return;
+            long now = System.currentTimeMillis() / 1000L;
+            if ("GET".equalsIgnoreCase(exchange.getRequestMethod())) {
+                String viewer = requireViewer(exchange, "");
+                if (viewer == null) return;
+                String json = DatabaseManager.getLibraryRequestsJson(viewer.isEmpty() ? null : viewer, now);
+                if (json == null) {
+                    sendJson(exchange, 500, "{\"errorCode\":\"DB_ERROR\",\"message\":\"Không đọc được yêu cầu mượn.\"}");
+                    return;
+                }
+                sendJson(exchange, 200, json);
+                return;
+            }
+            if (!"POST".equalsIgnoreCase(exchange.getRequestMethod())) {
+                sendJson(exchange, 405, "{\"error\":\"Method Not Allowed\"}");
+                return;
+            }
+            String viewer = requireViewer(exchange, "");
+            if (viewer == null) return;
+            if (viewer.isEmpty()) {
+                sendJson(exchange, 403, "{\"errorCode\":\"STUDENT_ONLY\",\"message\":\"Sinh viên gửi yêu cầu mượn từ ứng dụng.\"}");
+                return;
+            }
+            String cardStatus = DatabaseManager.getCardStatus(viewer);
+            if ("REVOKED".equals(cardStatus) || "EXPIRED".equals(cardStatus)) {
+                sendJson(exchange, 403, "{\"errorCode\":\"CARD_" + cardStatus
+                        + "\",\"message\":\"Thẻ sinh viên đã bị thu hồi hoặc hết hạn, không thể mượn sách.\"}");
+                return;
+            }
+            DatabaseManager.LibraryResult r = DatabaseManager.createLibraryRequest(viewer,
+                    extractJsonIntArray(readBody(exchange), "bookCodes"), now, libraryHoldUntil(now));
+            if (!r.ok()) {
+                sendJson(exchange, r.httpStatus, "{\"errorCode\":\"" + r.errorCode + "\",\"message\":\"" + escapeJson(r.message) + "\"}");
+                return;
+            }
+            libraryEventId = System.currentTimeMillis();
+            sendJson(exchange, 200, "{\"requestId\":" + r.requestId + ",\"status\":\"PENDING\",\"expiresAt\":"
+                    + libraryHoldUntil(now) + ",\"message\":\"" + escapeJson(r.message) + "\"}");
+        });
+
+        server.createContext("/api/library/requests/cancel", exchange -> {
+            if (handleCorsAndPreflight(exchange)) return;
+            if (!"POST".equalsIgnoreCase(exchange.getRequestMethod())) {
+                sendJson(exchange, 405, "{\"error\":\"Method Not Allowed\"}");
+                return;
+            }
+            String viewer = requireViewer(exchange, "");
+            if (viewer == null) return;
+            if (viewer.isEmpty()) {
+                sendJson(exchange, 403, "{\"errorCode\":\"STUDENT_ONLY\",\"message\":\"Quầy dùng nút Từ chối để đóng yêu cầu.\"}");
+                return;
+            }
+            long id = extractJsonLong(readBody(exchange), "requestId", 0L);
+            sendLibraryClose(exchange, DatabaseManager.closeLibraryRequest(id, viewer, "CANCELLED", viewer,
+                    "Sinh viên huỷ yêu cầu.", System.currentTimeMillis() / 1000L), "CANCELLED");
+        });
+
+        server.createContext("/api/library/requests/reject", exchange -> {
+            if (handleCorsAndPreflight(exchange)) return;
+            AdminSession staff = requireAdmin(exchange);
+            if (staff == null) return;
+            if (!"POST".equalsIgnoreCase(exchange.getRequestMethod())) {
+                sendJson(exchange, 405, "{\"error\":\"Method Not Allowed\"}");
+                return;
+            }
+            String body = readBody(exchange);
+            String reason = extractJsonString(body, "reason").trim();
+            if (reason.length() > 200) reason = reason.substring(0, 200);
+            sendLibraryClose(exchange, DatabaseManager.closeLibraryRequest(extractJsonLong(body, "requestId", 0L), null,
+                    "REJECTED", staff.username, reason.isEmpty() ? "Quầy từ chối yêu cầu." : reason,
+                    System.currentTimeMillis() / 1000L), "REJECTED");
+        });
+
+        server.createContext("/api/library/requests/approve", exchange -> {
+            if (handleCorsAndPreflight(exchange)) return;
+            AdminSession staff = requireAdmin(exchange);
+            if (staff == null) return;
+            if (!"POST".equalsIgnoreCase(exchange.getRequestMethod())) {
+                sendJson(exchange, 405, "{\"error\":\"Method Not Allowed\"}");
+                return;
+            }
+            long requestId = extractJsonLong(readBody(exchange), "requestId", 0L);
+            String result = approveLibraryRequest(requestId, staff.username, exchange);
+            if (result != null) sendJson(exchange, 200, result);
+        });
+
+        server.createContext("/api/library/copies", exchange -> {
+            if (handleCorsAndPreflight(exchange)) return;
+            AdminSession staff = requireAdmin(exchange);
+            if (staff == null) return;
+            if (!"POST".equalsIgnoreCase(exchange.getRequestMethod())) {
+                sendJson(exchange, 405, "{\"error\":\"Method Not Allowed\"}");
+                return;
+            }
+            int code = DatabaseManager.addLibraryCopy(extractJsonInt(readBody(exchange), "bookCode", 0));
+            if (code == 0) {
+                sendJson(exchange, 404, "{\"errorCode\":\"BOOK_NOT_FOUND\",\"message\":\"Không tìm thấy sách để thêm bản.\"}");
+                return;
+            }
+            libraryEventId = System.currentTimeMillis();
+            sendJson(exchange, 200, "{\"bookCode\":" + code + ",\"message\":\"Đã thêm bản mã 0x" + String.format("%04X", code) + ".\"}");
         });
 
         // 7b. Endpoint for E-Wallet Transactions in SQLite (`wallet_transactions` & `cards.wallet_balance`)
@@ -4763,6 +4800,14 @@ public class BridgeServer {
                 + "</section>"
                 // TAB 2: QUẦY THƯ VIỆN
                 + "<section id='tab-kiosk' class='tab-panel'>"
+                + "  <div class='panel-card' style='margin-bottom:18px;'>"
+                + "    <div class='panel-head'>"
+                + "      <div><h2 class='panel-title'>Yêu cầu mượn từ điện thoại</h2><div class='panel-sub'>Sinh viên chọn sách trên ứng dụng, sách được giữ tới cuối ngày. Bấm Duyệt, sinh viên đặt thẻ lên đầu đọc ở quầy: thẻ ký từng cuốn, không cần mã PIN.</div></div>"
+                + "      <button class='btn-soft' onclick='refreshLibraryKiosk()'>Làm mới</button>"
+                + "    </div>"
+                + "    <div class='table-wrap'><table><thead><tr><th>Mã</th><th>Sinh viên</th><th>Sách</th><th>Trạng thái</th><th></th></tr></thead>"
+                + "    <tbody id='kioskRequestsBody'><tr><td colspan='5' class='cell-sub'>Chưa có yêu cầu mượn nào.</td></tr></tbody></table></div>"
+                + "  </div>"
                 + "  <div class='split'>"
                 + "    <div class='panel-card'>"
                 + "      <div class='panel-head'>"
@@ -4770,7 +4815,7 @@ public class BridgeServer {
                 + "        <button class='btn-soft' onclick='refreshLibraryKiosk()'>Làm mới</button>"
                 + "      </div>"
                 + "      <div class='toolbar'>"
-                + "        <div class='panel-sub'>Bấm Mượn hoặc Trả, rồi sinh viên đặt thẻ lên đầu đọc ở quầy và tự nhập mã PIN thẻ.</div>"
+                + "        <div class='panel-sub'>Bấm Mượn: sinh viên chỉ cần đặt thẻ lên đầu đọc ở quầy. Bấm Trả: đặt thẻ rồi nhập mã PIN thẻ.</div>"
                 + "      </div>"
                 + "      <div class='table-wrap'><table><thead><tr><th>Mã</th><th>Sách</th><th>Trạng thái</th><th>Chữ ký RSA</th><th>Đầu đọc</th></tr></thead>"
                 + "      <tbody id='kioskBooksBody'></tbody></table></div>"
@@ -5280,13 +5325,19 @@ public class BridgeServer {
                 + "    document.getElementById('kioskCardStatus').innerHTML=`Đang mượn <b>${myCount}/5 cuốn</b> &nbsp;${activeId?lockBadge:'<span class=\"pill-wait\">'+(d.cardPresent?'Thẻ chưa được cấp':'Chưa có thẻ')+'</span>'}`;"
                 + "    document.getElementById('kioskReaderMeta').textContent=`Đầu đọc: ${d.reader||'-'}`;"
                 + "    window.kioskBooks={}; books.forEach(b=>{window.kioskBooks[b.bookCode]=b;});"
+                + "    const titles={};"
+                + "    books.forEach(b=>{const k=b.bookTitle+'|'+b.author;const t=titles[k]||(titles[k]={total:0,free:0});t.total++;if(!b.borrowed&&!b.heldRequestId)t.free++;});"
+                + "    refreshKioskRequests();"
                 + "    const tb=document.getElementById('kioskBooksBody'); tb.innerHTML='';"
                 + "    books.forEach(b=>{"
                 + "      const hex='0x'+b.bookCode.toString(16).toUpperCase().padStart(4,'0');"
                 + "      const isMine=b.borrowed&&b.studentId===activeId;"
                 + "      let statusHtml='<span class=\"pill-ok\">Có sẵn</span>';"
                 + "      let actionHtml=`<button class='btn-primary btn-sm' onclick=\"kioskTransact('BORROW',${b.bookCode})\">Mượn</button>`;"
-                + "      if(isMine){"
+                + "      if(!b.borrowed&&b.heldRequestId){"
+                + "        statusHtml=`<span class=\"pill-wait\">Giữ cho yêu cầu #${b.heldRequestId}${b.heldBy?' ('+escHtml(b.heldBy)+')':''}</span>`;"
+                + "        actionHtml='<span class=\"cell-sub\">Duyệt ở mục Yêu cầu mượn</span>';"
+                + "      }else if(isMine){"
                 + "        statusHtml='<span class=\"pill-info\">Đang mượn</span>';"
                 + "        actionHtml=`<button class='btn-soft btn-sm' onclick=\"kioskTransact('RETURN',${b.bookCode})\">Trả</button>`;"
                 + "      }else if(b.borrowed){"
@@ -5295,10 +5346,49 @@ public class BridgeServer {
                 + "      }"
                 + "      const rsaCell=(b.borrowed&&b.rsaSignatureHex)?(b.verifiedByServer?'<span class=\"pill-ok\">Hợp lệ</span>':'<span class=\"pill-wait\">Đã ký chip</span>'):'-';"
                 + "      const tr=document.createElement('tr');"
-                + "      tr.innerHTML=`<td><span class='code-pill'>${hex}</span></td><td><b>${escHtml(b.bookTitle)}</b><div class='cell-sub'>${escHtml(b.author)}</div></td><td>${statusHtml}</td><td>${rsaCell}</td><td style='white-space:nowrap;'>${actionHtml}</td>`;"
+                + "      const t=titles[b.bookTitle+'|'+b.author]||{total:1,free:0};"
+                + "      const copies=`Còn ${t.free}/${t.total} bản`;"
+                + "      tr.innerHTML=`<td><span class='code-pill'>${hex}</span></td><td><b>${escHtml(b.bookTitle)}</b><div class='cell-sub'>${escHtml(b.author)} · ${copies} <button class='btn-soft btn-sm' title='Thêm một bản của sách này' onclick='kioskAddCopy(${b.bookCode})'>+1 bản</button></div></td><td>${statusHtml}</td><td>${rsaCell}</td><td style='white-space:nowrap;'>${actionHtml}</td>`;"
                 + "      tb.appendChild(tr);"
                 + "    });"
                 + "  }catch(e){}"
+                + "}"
+                + "const LIB_REQ_STATUS={PENDING:['pill-wait','Chờ duyệt'],APPROVED:['pill-ok','Đã cho mượn'],REJECTED:['pill-warn','Đã từ chối'],CANCELLED:['pill-info','SV đã huỷ'],EXPIRED:['pill-info','Hết hạn giữ']};"
+                + "async function refreshKioskRequests(){"
+                + "  const tb=document.getElementById('kioskRequestsBody'); if(!tb)return;"
+                + "  try{"
+                + "    const r=await authFetch('/api/library/requests'); if(!r.ok)return;"
+                + "    const list=await r.json();"
+                + "    window.kioskRequests={}; list.forEach(q=>{window.kioskRequests[q.requestId]=q;});"
+                + "    if(!list.length){tb.innerHTML=\"<tr><td colspan='5' class='cell-sub'>Chưa có yêu cầu mượn nào.</td></tr>\";return;}"
+                + "    tb.innerHTML=list.map(q=>{"
+                + "      const st=LIB_REQ_STATUS[q.status]||['pill-info',q.status];"
+                + "      const books=(q.items||[]).map(i=>`<div>${escHtml(i.bookTitle)} <span class='cell-sub'>0x${i.bookCode.toString(16).toUpperCase().padStart(4,'0')}${i.status==='RELEASED'&&q.status==='APPROVED'?' · chưa mượn':''}</span></div>`).join('');"
+                + "      const until=q.status==='PENDING'?`<div class='cell-sub'>Giữ tới ${new Date(q.expiresAt*1000).toLocaleTimeString('vi-VN',{hour:'2-digit',minute:'2-digit'})}</div>`:(q.note?`<div class='cell-sub'>${escHtml(q.note)}</div>`:'');"
+                + "      const act=q.status==='PENDING'?`<button class='btn-primary btn-sm' onclick='kioskApprove(${q.requestId})'>Duyệt</button> <button class='btn-danger btn-sm' onclick='kioskReject(${q.requestId})'>Từ chối</button>`:'';"
+                + "      return `<tr><td><span class='code-pill'>#${q.requestId}</span></td><td><b>${escHtml(q.studentId)}</b><div class='cell-sub'>${escHtml(q.fullName||'')}</div></td><td>${books}</td><td><span class='${st[0]}'>${st[1]}</span>${until}</td><td style='white-space:nowrap;'>${act}</td></tr>`;"
+                + "    }).join('');"
+                + "  }catch(e){}"
+                + "}"
+                + "function kioskApprove(id){"
+                + "  const q=(window.kioskRequests||{})[id]; if(!q)return;"
+                + "  kioskTapError(''); document.getElementById('kioskPinInput').value='';"
+                + "  kioskStartTap({action:'APPROVE',requestId:id,purpose:`Duyệt yêu cầu #${id} của ${q.studentId} (${(q.items||[]).length} cuốn)`});"
+                + "}"
+                + "async function kioskReject(id){"
+                + "  const reason=prompt('Lý do từ chối yêu cầu #'+id+' (sinh viên sẽ thấy):','');"
+                + "  if(reason===null)return;"
+                + "  const r=await authFetch('/api/library/requests/reject',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({requestId:id,reason})});"
+                + "  const d=await r.json().catch(()=>({}));"
+                + "  if(!r.ok)alert(d.message||'Không từ chối được yêu cầu.');"
+                + "  refreshLibraryKiosk();"
+                + "}"
+                + "async function kioskAddCopy(code){"
+                + "  if(!confirm('Thêm một bản mới của sách này vào thư viện?'))return;"
+                + "  const r=await authFetch('/api/library/copies',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({bookCode:code})});"
+                + "  const d=await r.json().catch(()=>({}));"
+                + "  if(!r.ok)alert(d.message||'Không thêm được bản sách.');"
+                + "  refreshLibraryKiosk(); refreshDb();"
                 + "}"
                 + "let kioskPending=null;"
                 + "function kioskTapShow(title,sub,pinStage){"
@@ -5310,11 +5400,17 @@ public class BridgeServer {
                 + "  document.getElementById('kioskTapModal').style.display='flex';"
                 + "}"
                 + "function kioskTapError(text){document.getElementById('kioskTapErr').textContent=text||'';}"
+                + "function kioskNeedsPin(p){return p.action==='RETURN';}"
                 + "async function kioskTransact(action,bookCode){"
                 + "  if(kioskPending)return;"
                 + "  const b=(window.kioskBooks||{})[bookCode];"
                 + "  const purpose=(action==='BORROW'?'Mượn sách: ':'Trả sách: ')+(b?b.bookTitle:('mã '+bookCode));"
-                + "  const p={action,bookCode,purpose,stage:'WAIT',since:0,timer:null,deadline:Date.now()+110000};"
+                + "  kioskStartTap({action,bookCode,purpose});"
+                + "}"
+                + "async function kioskStartTap(p){"
+                + "  if(kioskPending)return;"
+                + "  const purpose=p.purpose;"
+                + "  p.stage='WAIT'; p.since=0; p.timer=null; p.deadline=Date.now()+110000;"
                 + "  kioskPending=p;"
                 + "  kioskTapError('');"
                 + "  document.getElementById('kioskPinInput').value='';"
@@ -5337,8 +5433,14 @@ public class BridgeServer {
                 + "      const fresh=d.cardSlot==='COUNTER'&&d.tapEventId>p.since;"
                 + "      const physical=d.cardSlot==='PHYSICAL'&&d.cardPresent;"
                 + "      if((fresh||physical)&&p===kioskPending&&p.stage==='WAIT'){"
-                + "        p.stage='PIN';"
                 + "        const sid=d.activeStudentId||'';"
+                + "        if(!kioskNeedsPin(p)){"
+                + "          p.stage='PIN';"
+                + "          kioskTapShow(sid?('Thẻ '+sid):'Đã nhận thẻ',p.purpose+' · Thẻ đang ký giao dịch mượn sách...',false);"
+                + "          kioskTapSubmit();"
+                + "          return;"
+                + "        }"
+                + "        p.stage='PIN';"
                 + "        kioskTapShow(sid?('Thẻ '+sid):'Đã nhận thẻ',p.purpose+' · Mời sinh viên nhập mã PIN thẻ.',true);"
                 + "        const input=document.getElementById('kioskPinInput');"
                 + "        input.onkeydown=e=>{if(e.key==='Enter')kioskTapSubmit();};"
@@ -5352,18 +5454,21 @@ public class BridgeServer {
                 + "async function kioskTapSubmit(){"
                 + "  const p=kioskPending; if(!p||p.stage!=='PIN')return;"
                 + "  const input=document.getElementById('kioskPinInput');"
-                + "  const pin=input.value.trim();"
-                + "  if(!/^[0-9]{6}$/.test(pin)){kioskTapError('Mã PIN gồm đúng 6 chữ số.');return;}"
+                + "  const needPin=kioskNeedsPin(p);"
+                + "  const pin=needPin?input.value.trim():'';"
+                + "  if(needPin&&!/^[0-9]{6}$/.test(pin)){kioskTapError('Mã PIN gồm đúng 6 chữ số.');return;}"
                 + "  p.stage='SENDING'; kioskTapError(''); document.getElementById('kioskTapOk').disabled=true;"
                 + "  const banner=document.getElementById('kioskResultBanner');"
                 + "  const logEl=document.getElementById('kioskApduLog');"
                 + "  logEl.textContent='Đang gửi chuỗi lệnh APDU qua đầu đọc tới SmartCampusApplet...';"
                 + "  try{"
-                + "    const r=await authFetch('/api/library/kiosk-transact',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({action:p.action,bookCode:p.bookCode,pin})});"
+                + "    const r=p.action==='APPROVE'"
+                + "      ?await authFetch('/api/library/requests/approve',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({requestId:p.requestId})})"
+                + "      :await authFetch('/api/library/kiosk-transact',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({action:p.action,bookCode:p.bookCode,pin})});"
                 + "    const d=await r.json();"
                 + "    const traceText=(d.apduTrace&&d.apduTrace.length)?d.apduTrace.join('\\n'):(d.message||'');"
                 + "    logEl.textContent=traceText;"
-                + "    if(!d.success&&String(d.swHex||'').startsWith('63C')){"
+                + "    if(needPin&&!d.success&&String(d.swHex||'').startsWith('63C')){"
                 + "      p.stage='PIN'; input.value=''; input.focus(); document.getElementById('kioskTapOk').disabled=false;"
                 + "      kioskTapError(d.message||'Sai mã PIN.');"
                 + "      return;"
@@ -7752,6 +7857,286 @@ public class BridgeServer {
                 + "}";
     }
 
+    /** What the card did for one borrow or return at the counter; error is null when it signed. */
+    static final class ChipBookTx {
+        long ts;
+        byte[] payload;
+        byte[] sig = new byte[0];
+        int chipBorrowedCount;
+        String chipCodesJson = "[]";
+        String swHex = "9000";
+        String error;
+
+        ChipBookTx fail(String swHex, String error) {
+            this.swHex = swHex;
+            this.error = error;
+            return this;
+        }
+    }
+
+    /**
+     * SELECT, VERIFY PIN, the signed borrow (INS 0x31 P1=02) or return (INS 0x32 P1=01) and the chip's book
+     * list (INS 0x30), on the card of expectedStudentId; refused if another card is on the reader by then.
+     */
+    private static ChipBookTx runChipBookTx(boolean isBorrow, int bookCode, String pin, String expectedStudentId,
+                                            List<String> apduTrace) {
+        long ts = System.currentTimeMillis() / 1000L;
+        byte[] payload = new byte[]{
+                (byte) ((bookCode >> 8) & 0xFF),
+                (byte) (bookCode & 0xFF),
+                (byte) ((ts >> 24) & 0xFF),
+                (byte) ((ts >> 16) & 0xFF),
+                (byte) ((ts >> 8) & 0xFF),
+                (byte) (ts & 0xFF)
+        };
+        ChipBookTx r = new ChipBookTx();
+        r.ts = ts;
+        r.payload = payload;
+        StringBuilder chipCodesJson = new StringBuilder("[");
+
+        synchronized (BridgeServer.class) {
+            if (!expectedStudentId.equalsIgnoreCase(readerStudentId())) {
+                return r.fail("CARD_CHANGED", "Thẻ trên đầu đọc vừa thay đổi. Hãy thử lại.");
+            }
+            // 1. SELECT SmartCampusApplet (AID ...06 01)
+            byte[] selectCmd = hexToBytes("00A404000AA00000006203010C060100");
+            byte[] selectResp = transmitApdu(selectCmd);
+            int selectSw = extractSw(selectResp);
+            apduTrace.add(formatApduTraceLine("SELECT SmartCampusApplet", selectCmd, selectResp));
+            if (selectSw != 0x9000) {
+                String swHex = String.format("%04X", selectSw);
+                return r.fail(swHex,
+                        "Đầu đọc không chọn được SmartCampusApplet (SW=" + swHex + ").");
+            }
+
+            // 2. VERIFY PIN (INS 0x10), not sent for a loan: the card lends without its PIN
+            if (pin != null && !pin.isEmpty()) {
+                byte[] pinBytes = pin.getBytes(StandardCharsets.UTF_8);
+                byte[] verifyCmd = new byte[5 + pinBytes.length];
+                verifyCmd[0] = (byte) 0x80;
+                verifyCmd[1] = (byte) 0x10;
+                verifyCmd[2] = 0x00;
+                verifyCmd[3] = 0x00;
+                verifyCmd[4] = (byte) pinBytes.length;
+                System.arraycopy(pinBytes, 0, verifyCmd, 5, pinBytes.length);
+                byte[] verifyResp = transmitApdu(verifyCmd);
+                int verifySw = extractSw(verifyResp);
+                apduTrace.add(formatApduTraceLine("VERIFY PIN (INS 0x10)", verifyCmd, verifyResp));
+                if (verifySw == 0x6983 || verifySw == 0x6982) {
+                    String swHex = String.format("%04X", verifySw);
+                    return r.fail(swHex,
+                            "CHIP TỪ CHỐI (SW=" + swHex + "): Thẻ đang bị khóa PIN/PUK.");
+                }
+                if ((verifySw & 0xFFF0) == 0x63C0) {
+                    String swHex = String.format("%04X", verifySw);
+                    int triesLeft = verifySw & 0x0F;
+                    return r.fail(swHex,
+                            "CHIP TỪ CHỐI (SW=" + swHex + "): Sai mã PIN, còn " + triesLeft + " lần thử.");
+                }
+                if (verifySw != 0x9000) {
+                    String swHex = String.format("%04X", verifySw);
+                    return r.fail(swHex,
+                            "CHIP TỪ CHỐI (SW=" + swHex + "): Xác thực PIN thất bại.");
+                }
+
+            }
+
+            // 3. BORROW (INS 0x31, P1=0x02) or RETURN (INS 0x32, P1=0x01)
+            byte[] txCmd = new byte[12];
+            txCmd[0] = (byte) 0x80;
+            txCmd[1] = (byte) (isBorrow ? 0x31 : 0x32);
+            txCmd[2] = (byte) (isBorrow ? 0x02 : 0x01);
+            txCmd[3] = 0x00;
+            txCmd[4] = 0x06;
+            System.arraycopy(payload, 0, txCmd, 5, 6);
+            txCmd[11] = 0x00;
+            byte[] txResp = transmitApdu(txCmd);
+            int txSw = extractSw(txResp);
+            apduTrace.add(formatApduTraceLine(isBorrow ? "BORROW BOOK (INS 0x31 P1=02)" : "RETURN BOOK (INS 0x32 P1=01)", txCmd, txResp));
+            if (txSw == 0x6A84) {
+                return r.fail("6A84",
+                        "CHIP TỪ CHỐI (SW=6A84): Thẻ đã đạt hạn mức tối đa 5/5 cuốn trong EEPROM!");
+            }
+            if (txSw == 0x6983) {
+                return r.fail("6983", "CHIP TỪ CHỐI (SW=6983): Thẻ đang bị khóa PIN/PUK, không mượn được sách.");
+            }
+            if (txSw == 0x6982 && (pin == null || pin.isEmpty())) {
+                return r.fail("6982", "CHIP TỪ CHỐI (SW=6982): Thẻ này còn chạy applet cũ, đòi mã PIN khi mượn sách. "
+                        + "Hãy nạp lại SmartCampusApplet mới lên thẻ.");
+            }
+            if (txSw != 0x9000) {
+                String swHex = String.format("%04X", txSw);
+                return r.fail(swHex,
+                        "CHIP TỪ CHỐI (SW=" + swHex + "): Không thể thực hiện giao dịch trên thẻ.");
+            }
+
+            r.sig = txResp.length >= 2 ? Arrays.copyOf(txResp, txResp.length - 2) : new byte[0];
+
+            // 5. Read EEPROM status (INS 0x30) to confirm updated on-chip book list; it needs the PIN, so after a
+            // loan without one the count comes from the loans stored for the student (chipBorrowedCount -1)
+            if (pin == null || pin.isEmpty()) {
+                r.chipBorrowedCount = -1;
+                return r;
+            }
+            byte[] statusCmd = new byte[]{(byte) 0x80, 0x30, 0x00, 0x00, 0x00};
+            byte[] statusResp = transmitApdu(statusCmd);
+            int statusSw = extractSw(statusResp);
+            apduTrace.add(formatApduTraceLine("READ EEPROM STATUS (INS 0x30)", statusCmd, statusResp));
+            if (statusSw == 0x9000 && statusResp.length >= 8) {
+                byte[] statusData = Arrays.copyOf(statusResp, statusResp.length - 2);
+                int chipBorrowedCount = statusData[5] & 0xFF;
+                r.chipBorrowedCount = chipBorrowedCount;
+                int offset = 6;
+                boolean firstCode = true;
+                for (int i = 0; i < chipBorrowedCount && offset + 1 < statusData.length; i++) {
+                    int code = ((statusData[offset] & 0xFF) << 8) | (statusData[offset + 1] & 0xFF);
+                    if (!firstCode) chipCodesJson.append(",");
+                    firstCode = false;
+                    chipCodesJson.append("\"").append(String.format("0x%04X", code)).append("\"");
+                    offset += 2;
+                }
+            }
+            chipCodesJson.append("]");
+        }
+        r.chipCodesJson = chipCodesJson.toString();
+        return r;
+    }
+
+    /** Copies asked for from the phone are held until the end of the day they were asked on, at least two hours. */
+    static long libraryHoldUntil(long now) {
+        java.time.ZoneId zone = java.time.ZoneId.systemDefault();
+        long endOfDay = java.time.Instant.ofEpochSecond(now).atZone(zone).toLocalDate()
+                .atTime(23, 59, 59).atZone(zone).toEpochSecond();
+        return Math.max(endOfDay, now + 2L * 3600L);
+    }
+
+    private static void sendLibraryClose(HttpExchange exchange, DatabaseManager.LibraryResult r, String status) throws IOException {
+        if (!r.ok()) {
+            sendJson(exchange, r.httpStatus, "{\"errorCode\":\"" + r.errorCode + "\",\"message\":\"" + escapeJson(r.message) + "\"}");
+            return;
+        }
+        libraryEventId = System.currentTimeMillis();
+        sendJson(exchange, 200, "{\"requestId\":" + r.requestId + ",\"status\":\"" + status + "\"}");
+    }
+
+    /**
+     * Lends every copy of a waiting request with the student's card on the counter reader, without its PIN:
+     * each copy is signed by the card and checked like a borrow at the counter. A refusal on the first copy (a
+     * locked card) changes nothing and the request keeps waiting; one later on keeps the copies already lent.
+     */
+    private static String approveLibraryRequest(long requestId, String staffName, HttpExchange exchange) throws IOException {
+        long now = System.currentTimeMillis() / 1000L;
+        DatabaseManager.LibraryRequest req = DatabaseManager.getLibraryRequest(requestId, now);
+        if (req == null) {
+            sendJson(exchange, 404, "{\"success\":false,\"errorCode\":\"REQUEST_NOT_FOUND\",\"message\":\"Không tìm thấy yêu cầu mượn.\"}");
+            return null;
+        }
+        if (!"PENDING".equals(req.status)) {
+            sendJson(exchange, 409, "{\"success\":false,\"errorCode\":\"REQUEST_NOT_PENDING\",\"status\":\"" + escapeJson(req.status)
+                    + "\",\"message\":\"Yêu cầu không còn chờ duyệt.\"}");
+            return null;
+        }
+        String activeStudentId = readerStudentId();
+        if (activeStudentId.isEmpty()) {
+            return "{\"success\":false,\"message\":\"" + (isCardOnReader()
+                    ? "Thẻ trên đầu đọc chưa được cấp cho sinh viên nào." : "Chưa có thẻ trên đầu đọc.") + "\"}";
+        }
+        if (!activeStudentId.equalsIgnoreCase(req.studentId)) {
+            return "{\"success\":false,\"errorCode\":\"WRONG_CARD\",\"message\":\"Thẻ trên đầu đọc (" + escapeJson(activeStudentId)
+                    + ") không phải thẻ của sinh viên gửi yêu cầu (" + escapeJson(req.studentId) + ").\"}";
+        }
+        String cardStatus = DatabaseManager.getCardStatus(activeStudentId);
+        if ("REVOKED".equals(cardStatus) || "EXPIRED".equals(cardStatus)) {
+            return "{\"success\":false,\"message\":\"Thẻ (" + escapeJson(activeStudentId) + ") đã "
+                    + ("REVOKED".equals(cardStatus) ? "bị thu hồi" : "hết hạn") + ", không thể mượn sách.\"}";
+        }
+        List<String> trace = new ArrayList<>();
+        List<Integer> lent = new ArrayList<>();
+        List<String> lentTitles = new ArrayList<>();
+        String failure = null;
+        String failSw = "";
+        ChipBookTx last = null;
+        for (DatabaseManager.LibraryRequestItem item : req.items) {
+            if (!"HELD".equals(item.status)) continue;
+            ChipBookTx tx = runChipBookTx(true, item.bookCode, "", activeStudentId, trace);
+            if (tx.error != null) {
+                failure = tx.error;
+                failSw = tx.swHex;
+                break;
+            }
+            String sigHex = bytesToHex(tx.sig);
+            if (!verifyAttendanceSignatureOnServer(activeStudentId, 0x31, 0x02, tx.payload, sigHex)) {
+                failure = "Chữ ký RSA-1024 từ thẻ không hợp lệ cho cuốn \"" + item.bookTitle + "\".";
+                failSw = "RSA_INVALID";
+                break;
+            }
+            DatabaseManager.updateBookLoan(item.bookCode, activeStudentId, item.bookTitle, item.author,
+                    true, tx.ts, tx.ts + 14L * 86400L, sigHex, true);
+            lent.add(item.bookCode);
+            lentTitles.add(item.bookTitle);
+            last = tx;
+        }
+        StringBuilder traceJson = new StringBuilder("[");
+        for (int i = 0; i < trace.size(); i++) {
+            if (i > 0) traceJson.append(",");
+            traceJson.append("\"").append(escapeJson(trace.get(i))).append("\"");
+        }
+        traceJson.append("]");
+        if (lent.isEmpty()) {
+            return "{\"success\":false,\"requestId\":" + requestId + ",\"swHex\":\"" + escapeJson(failSw)
+                    + "\",\"apduTrace\":" + traceJson + ",\"message\":\"" + escapeJson(failure != null ? failure
+                    : "Yêu cầu không còn cuốn nào đang giữ.") + "\"}";
+        }
+        String note = failure == null ? "" : ("Chưa mượn được phần còn lại: " + failure);
+        DatabaseManager.completeLibraryRequest(requestId, staffName, lent, note, now);
+        libraryEventId = System.currentTimeMillis();
+        List<Integer> onCard = DatabaseManager.getBorrowedBookCodes(activeStudentId);
+        int chipCount = last.chipBorrowedCount >= 0 ? last.chipBorrowedCount : onCard.size();
+        String chipCodes = last.chipBorrowedCount >= 0 ? last.chipCodesJson : bookCodesHexJson(onCard);
+        StringBuilder codes = new StringBuilder("[");
+        for (int i = 0; i < lent.size(); i++) {
+            if (i > 0) codes.append(",");
+            codes.append(lent.get(i));
+        }
+        codes.append("]");
+        String msg = "Đã cho mượn " + lent.size() + "/" + req.items.size() + " cuốn của yêu cầu #" + requestId + ": "
+                + String.join(", ", lentTitles) + (failure == null ? "" : ". " + note);
+        return "{\"success\":true,\"requestId\":" + requestId + ",\"studentId\":\"" + escapeJson(activeStudentId)
+                + "\",\"borrowed\":" + codes + ",\"swHex\":\"" + (failure == null ? "9000" : escapeJson(failSw))
+                + "\",\"chipBorrowedCount\":" + chipCount + ",\"chipBorrowedCodes\":" + chipCodes
+                + ",\"libraryEventId\":" + libraryEventId + ",\"apduTrace\":" + traceJson
+                + ",\"message\":\"" + escapeJson(msg) + "\"}";
+    }
+
+    /** ["0x0B01","0x0B02"] for the book list shown with a loan. */
+    private static String bookCodesHexJson(List<Integer> codes) {
+        StringBuilder sb = new StringBuilder("[");
+        for (int i = 0; i < codes.size(); i++) {
+            if (i > 0) sb.append(",");
+            sb.append("\"").append(String.format("0x%04X", codes.get(i))).append("\"");
+        }
+        return sb.append("]").toString();
+    }
+
+    /** The integers of a JSON array field such as "bookCodes":[1,2]; empty when it is missing. */
+    static List<Integer> extractJsonIntArray(String json, String key) {
+        List<Integer> out = new ArrayList<>();
+        if (json == null) return out;
+        java.util.regex.Matcher m = java.util.regex.Pattern
+                .compile("\"" + java.util.regex.Pattern.quote(key) + "\"\\s*:\\s*\\[([^\\]]*)\\]").matcher(json);
+        if (!m.find()) return out;
+        for (String part : m.group(1).split(",")) {
+            String p = part.trim();
+            if (p.isEmpty()) continue;
+            try {
+                out.add(Integer.parseInt(p));
+            } catch (NumberFormatException ignored) {
+                // a value that is not a number is left out
+            }
+        }
+        return out;
+    }
+
     private static String buildKioskErrorJson(String action, DatabaseManager.BookRecord book,
                                               String studentId, String swHex,
                                               String message, List<String> apduTrace) {
@@ -9462,7 +9847,12 @@ public class BridgeServer {
                     }
                     case 0x31:
                     case 0x32: {
-                        if (!pinValidated || adminLocked) return swOnly(0x6982);
+                        // A book loan needs only the card; attendance and returns need the PIN
+                        if (ins == 0x31 && p1 == 0x02) {
+                            if (adminLocked || pinTriesRemaining == 0) return swOnly(0x6983);
+                        } else if (!pinValidated || adminLocked) {
+                            return swOnly(0x6982);
+                        }
                         if (cdata.length < 6) return swOnly(0x6700);
 
                         if (ins == 0x31 && p1 == 0x01) {

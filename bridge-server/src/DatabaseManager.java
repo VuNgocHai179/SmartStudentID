@@ -210,6 +210,27 @@ public class DatabaseManager {
                 stmt.execute("CREATE INDEX IF NOT EXISTS idx_enrollments_course ON enrollments(course_code);");
                 stmt.execute("CREATE INDEX IF NOT EXISTS idx_sessions_course_status ON attendance_sessions(course_code, status);");
                 stmt.execute("CREATE INDEX IF NOT EXISTS idx_admin_audit_ts ON admin_audit_logs(timestamp_seconds DESC);");
+
+                // Borrow requests sent from the phone; each item holds one free copy until the counter decides
+                stmt.execute("CREATE TABLE IF NOT EXISTS library_requests ("
+                        + "id INTEGER PRIMARY KEY AUTOINCREMENT, "
+                        + "student_id VARCHAR(20) NOT NULL, "
+                        + "status VARCHAR(16) NOT NULL, "
+                        + "created_at INTEGER NOT NULL, "
+                        + "expires_at INTEGER NOT NULL, "
+                        + "decided_at INTEGER DEFAULT 0, "
+                        + "decided_by VARCHAR(60) DEFAULT '', "
+                        + "note TEXT DEFAULT ''"
+                        + ");");
+                stmt.execute("CREATE TABLE IF NOT EXISTS library_request_items ("
+                        + "request_id INTEGER NOT NULL, "
+                        + "book_code INTEGER NOT NULL, "
+                        + "book_title VARCHAR(200) NOT NULL, "
+                        + "author VARCHAR(100) NOT NULL, "
+                        + "status VARCHAR(16) NOT NULL, "
+                        + "PRIMARY KEY (request_id, book_code)"
+                        + ");");
+                stmt.execute("CREATE INDEX IF NOT EXISTS idx_library_requests_student ON library_requests(student_id, status);");
             }
 
             ensureAvatarColumnExists(conn);
@@ -652,6 +673,16 @@ public class DatabaseManager {
             insertIgnoreBook(ps, 0x0412, "Applied Cryptography & PKI Systems", "Bruce Schneier");
             insertIgnoreBook(ps, 0x0518, "Cryptography and Network Security", "William Stallings");
             insertIgnoreBook(ps, 0x0621, "Smart Card Handbook (4th Edition)", "Wolfgang Rankl");
+            // Two more copies of each title; a copy keeps the title's low 12 bits and takes 0x1000/0x2000 on top
+            for (int copy = 1; copy <= 2; copy++) {
+                int high = copy << 12;
+                insertIgnoreBook(ps, high | 0x0102, "Java Card Technology for Smart Cards", "Zhiqun Chen");
+                insertIgnoreBook(ps, high | 0x0205, "OWASP Mobile Security Testing Guide", "Sven Schleier");
+                insertIgnoreBook(ps, high | 0x0309, "High Performance Android Apps", "Doug Sillars");
+                insertIgnoreBook(ps, high | 0x0412, "Applied Cryptography & PKI Systems", "Bruce Schneier");
+                insertIgnoreBook(ps, high | 0x0518, "Cryptography and Network Security", "William Stallings");
+                insertIgnoreBook(ps, high | 0x0621, "Smart Card Handbook (4th Edition)", "Wolfgang Rankl");
+            }
         }
     }
 
@@ -2652,11 +2683,14 @@ public class DatabaseManager {
                 + "b.book_title, b.author, b.borrowed, b.timestamp_seconds, "
                 + "COALESCE(b.due_timestamp_seconds, 0) AS due_timestamp_seconds, "
                 + "COALESCE(b.rsa_signature_hex, '') AS rsa_signature_hex, "
-                + "COALESCE(b.verified_by_server, 0) AS verified_by_server "
+                + "COALESCE(b.verified_by_server, 0) AS verified_by_server, "
+                + "COALESCE(h.request_id, 0) AS held_request_id, COALESCE(h.student_id, '') AS held_by "
                 + "FROM book_loans b LEFT JOIN cards c ON b.student_id = c.student_id "
+                + "LEFT JOIN (" + HELD_COPIES_SQL + ") h ON h.book_code = b.book_code "
                 + "ORDER BY b.book_code ASC";
-        try (Connection conn = getConnection();
-             PreparedStatement ps = conn.prepareStatement(sql);
+        try (Connection conn = getConnection()) {
+            expireLibraryRequests(conn, System.currentTimeMillis() / 1000L);
+            try (PreparedStatement ps = conn.prepareStatement(sql);
              ResultSet rs = ps.executeQuery()) {
             boolean first = true;
             while (rs.next()) {
@@ -2674,8 +2708,11 @@ public class DatabaseManager {
                         .append("\"timestampSeconds\":").append(rs.getLong("timestamp_seconds")).append(",")
                         .append("\"dueTimestampSeconds\":").append(rs.getLong("due_timestamp_seconds")).append(",")
                         .append("\"rsaSignatureHex\":\"").append(hidden ? "" : esc(rs.getString("rsa_signature_hex"))).append("\",")
-                        .append("\"verifiedByServer\":").append(rs.getInt("verified_by_server") != 0)
+                        .append("\"verifiedByServer\":").append(rs.getInt("verified_by_server") != 0).append(",")
+                        .append("\"heldRequestId\":").append(rs.getLong("held_request_id")).append(",")
+                        .append("\"heldBy\":\"").append(viewerStudentId == null ? esc(rs.getString("held_by")) : "").append("\"")
                         .append("}");
+            }
             }
         } catch (Exception e) {
             System.err.println("[SQLite DB] Error querying book_loans: " + e.getMessage());
@@ -2769,6 +2806,482 @@ public class DatabaseManager {
         } catch (Exception e) {
             System.err.println("[SQLite DB] Error updating book loan: " + e.getMessage());
             return false;
+        }
+    }
+
+    // =========================================================================
+    // LIBRARY TITLES, COPIES AND BORROW REQUESTS
+    // A title is every row of book_loans with the same book_title and author; each row is one copy
+    // with its own 2-byte code, which is what the card signs and stores.
+    // =========================================================================
+
+    public static final int LIBRARY_MAX_BOOKS = 5;
+
+    /** Copies held by a request that is still waiting at the counter. */
+    private static final String HELD_COPIES_SQL = "SELECT i.book_code, i.request_id, r.student_id "
+            + "FROM library_request_items i JOIN library_requests r ON r.id = i.request_id "
+            + "WHERE r.status = 'PENDING' AND i.status = 'HELD'";
+
+    /** Outcome of a request change: the HTTP status, an error code ("" when it worked) and a message. */
+    public static class LibraryResult {
+        public final int httpStatus;
+        public final String errorCode;
+        public final String message;
+        public final long requestId;
+
+        LibraryResult(int httpStatus, String errorCode, String message, long requestId) {
+            this.httpStatus = httpStatus;
+            this.errorCode = errorCode;
+            this.message = message;
+            this.requestId = requestId;
+        }
+
+        public boolean ok() {
+            return errorCode.isEmpty();
+        }
+
+        static LibraryResult fail(int httpStatus, String errorCode, String message) {
+            return new LibraryResult(httpStatus, errorCode, message, 0);
+        }
+    }
+
+    public static class LibraryRequestItem {
+        public int bookCode;
+        public String bookTitle;
+        public String author;
+        public String status;
+    }
+
+    public static class LibraryRequest {
+        public long id;
+        public String studentId;
+        public String status;
+        public long expiresAt;
+        public final List<LibraryRequestItem> items = new ArrayList<>();
+    }
+
+    /** Requests past their hold time give their copies back. */
+    private static void expireLibraryRequests(Connection conn, long now) throws SQLException {
+        try (PreparedStatement items = conn.prepareStatement("UPDATE library_request_items SET status = 'RELEASED' "
+                + "WHERE status = 'HELD' AND request_id IN (SELECT id FROM library_requests "
+                + "WHERE status = 'PENDING' AND expires_at <= ?)");
+             PreparedStatement reqs = conn.prepareStatement("UPDATE library_requests SET status = 'EXPIRED', "
+                     + "decided_at = ? WHERE status = 'PENDING' AND expires_at <= ?")) {
+            items.setLong(1, now);
+            items.executeUpdate();
+            reqs.setLong(1, now);
+            reqs.setLong(2, now);
+            reqs.executeUpdate();
+        }
+    }
+
+    /** One entry per title: copies in total, copies free to request, and the viewer's loans and holds. */
+    public static synchronized String getLibraryCatalogJson(String viewerStudentId, long now) {
+        String viewer = viewerStudentId == null ? "" : viewerStudentId.trim();
+        String sql = "SELECT MIN(b.book_code) AS title_code, b.book_title, b.author, COUNT(*) AS total, "
+                + "SUM(CASE WHEN b.borrowed = 0 AND h.book_code IS NULL THEN 1 ELSE 0 END) AS available, "
+                + "SUM(CASE WHEN b.borrowed <> 0 AND LOWER(b.student_id) = LOWER(?) THEN 1 ELSE 0 END) AS mine_borrowed, "
+                + "SUM(CASE WHEN h.book_code IS NOT NULL AND LOWER(h.student_id) = LOWER(?) THEN 1 ELSE 0 END) AS mine_held "
+                + "FROM book_loans b LEFT JOIN (" + HELD_COPIES_SQL + ") h ON h.book_code = b.book_code "
+                + "GROUP BY b.book_title, b.author ORDER BY b.book_title COLLATE NOCASE ASC";
+        StringBuilder sb = new StringBuilder("[");
+        try (Connection conn = getConnection()) {
+            expireLibraryRequests(conn, now);
+            try (PreparedStatement ps = conn.prepareStatement(sql)) {
+                ps.setString(1, viewer);
+                ps.setString(2, viewer);
+                try (ResultSet rs = ps.executeQuery()) {
+                    boolean first = true;
+                    while (rs.next()) {
+                        if (!first) sb.append(",");
+                        first = false;
+                        sb.append("{\"titleCode\":").append(rs.getInt("title_code"))
+                                .append(",\"bookTitle\":\"").append(esc(rs.getString("book_title")))
+                                .append("\",\"author\":\"").append(esc(rs.getString("author")))
+                                .append("\",\"total\":").append(rs.getInt("total"))
+                                .append(",\"available\":").append(rs.getInt("available"))
+                                .append(",\"mineBorrowed\":").append(rs.getInt("mine_borrowed"))
+                                .append(",\"mineHeld\":").append(rs.getInt("mine_held"))
+                                .append("}");
+                    }
+                }
+            }
+        } catch (SQLException e) {
+            System.err.println("[SQLite DB] Error reading the library catalog: " + e.getMessage());
+            return null;
+        }
+        return sb.append("]").toString();
+    }
+
+    /** Codes of the copies the student has on loan, lowest first; what the card holds after its loans. */
+    public static synchronized List<Integer> getBorrowedBookCodes(String studentId) {
+        List<Integer> codes = new ArrayList<>();
+        try (Connection conn = getConnection();
+             PreparedStatement ps = conn.prepareStatement("SELECT book_code FROM book_loans "
+                     + "WHERE borrowed <> 0 AND LOWER(student_id) = LOWER(?) ORDER BY book_code ASC")) {
+            ps.setString(1, studentId == null ? "" : studentId.trim());
+            try (ResultSet rs = ps.executeQuery()) {
+                while (rs.next()) codes.add(rs.getInt(1));
+            }
+        } catch (SQLException e) {
+            System.err.println("[SQLite DB] Error reading the loans of " + studentId + ": " + e.getMessage());
+        }
+        return codes;
+    }
+
+    /**
+     * Holds one free copy of each chosen title for the student until expiresAt. bookCodes may name any copy
+     * of a title. Refused while the student has a request waiting, past five books counting loans and the
+     * new titles, for a title the student already has, and when a title has no free copy.
+     */
+    public static synchronized LibraryResult createLibraryRequest(String studentId, List<Integer> bookCodes,
+                                                                  long now, long expiresAt) {
+        try (Connection conn = getConnection()) {
+            conn.setAutoCommit(false);
+            try {
+                LibraryResult r = createLibraryRequest(conn, studentId, bookCodes, now, expiresAt);
+                if (r.ok()) conn.commit(); else conn.rollback();
+                return r;
+            } catch (SQLException e) {
+                conn.rollback();
+                throw e;
+            }
+        } catch (SQLException e) {
+            System.err.println("[SQLite DB] Error creating a library request: " + e.getMessage());
+            return LibraryResult.fail(500, "DB_ERROR", "Không lưu được yêu cầu mượn.");
+        }
+    }
+
+    private static LibraryResult createLibraryRequest(Connection conn, String studentId, List<Integer> bookCodes,
+                                                      long now, long expiresAt) throws SQLException {
+        expireLibraryRequests(conn, now);
+        try (PreparedStatement ps = conn.prepareStatement("SELECT id FROM library_requests "
+                + "WHERE LOWER(student_id) = LOWER(?) AND status = 'PENDING' LIMIT 1")) {
+            ps.setString(1, studentId);
+            try (ResultSet rs = ps.executeQuery()) {
+                if (rs.next()) {
+                    return LibraryResult.fail(409, "REQUEST_PENDING",
+                            "Bạn đang có yêu cầu #" + rs.getLong(1) + " chờ duyệt. Huỷ yêu cầu đó trước khi gửi yêu cầu mới.");
+                }
+            }
+        }
+        // Each title once, in the order chosen
+        java.util.LinkedHashMap<String, String[]> titles = new java.util.LinkedHashMap<>();
+        for (Integer code : bookCodes) {
+            if (code == null) continue;
+            try (PreparedStatement ps = conn.prepareStatement(
+                    "SELECT book_title, author FROM book_loans WHERE book_code = ?")) {
+                ps.setInt(1, code);
+                try (ResultSet rs = ps.executeQuery()) {
+                    if (!rs.next()) {
+                        return LibraryResult.fail(404, "BOOK_NOT_FOUND",
+                                "Không tìm thấy sách mã 0x" + String.format("%04X", code) + ".");
+                    }
+                    String title = rs.getString(1);
+                    String author = rs.getString(2);
+                    titles.putIfAbsent(title + "|" + author, new String[]{title, author});
+                }
+            }
+        }
+        if (titles.isEmpty()) {
+            return LibraryResult.fail(400, "EMPTY_REQUEST", "Hãy chọn ít nhất một cuốn sách.");
+        }
+        int borrowed = 0;
+        try (PreparedStatement ps = conn.prepareStatement(
+                "SELECT COUNT(*) FROM book_loans WHERE borrowed <> 0 AND LOWER(student_id) = LOWER(?)")) {
+            ps.setString(1, studentId);
+            try (ResultSet rs = ps.executeQuery()) {
+                if (rs.next()) borrowed = rs.getInt(1);
+            }
+        }
+        if (borrowed + titles.size() > LIBRARY_MAX_BOOKS) {
+            return LibraryResult.fail(409, "LIMIT_REACHED", "Mỗi thẻ mượn tối đa " + LIBRARY_MAX_BOOKS
+                    + " cuốn: bạn đang mượn " + borrowed + " cuốn, chỉ chọn thêm được "
+                    + Math.max(0, LIBRARY_MAX_BOOKS - borrowed) + " cuốn.");
+        }
+        List<Integer> picked = new ArrayList<>();
+        for (String[] t : titles.values()) {
+            try (PreparedStatement ps = conn.prepareStatement("SELECT COUNT(*) FROM book_loans WHERE book_title = ? "
+                    + "AND author = ? AND borrowed <> 0 AND LOWER(student_id) = LOWER(?)")) {
+                ps.setString(1, t[0]);
+                ps.setString(2, t[1]);
+                ps.setString(3, studentId);
+                try (ResultSet rs = ps.executeQuery()) {
+                    if (rs.next() && rs.getInt(1) > 0) {
+                        return LibraryResult.fail(409, "ALREADY_BORROWED", "Bạn đang mượn cuốn \"" + t[0] + "\" rồi.");
+                    }
+                }
+            }
+            try (PreparedStatement ps = conn.prepareStatement("SELECT book_code FROM book_loans WHERE book_title = ? "
+                    + "AND author = ? AND borrowed = 0 AND book_code NOT IN (SELECT book_code FROM ("
+                    + HELD_COPIES_SQL + ")) ORDER BY book_code ASC LIMIT 1")) {
+                ps.setString(1, t[0]);
+                ps.setString(2, t[1]);
+                try (ResultSet rs = ps.executeQuery()) {
+                    if (!rs.next()) {
+                        return LibraryResult.fail(409, "NOT_AVAILABLE", "Cuốn \"" + t[0] + "\" đã hết, không còn bản nào để giữ.");
+                    }
+                    picked.add(rs.getInt(1));
+                }
+            }
+        }
+        long requestId;
+        try (PreparedStatement ps = conn.prepareStatement("INSERT INTO library_requests "
+                + "(student_id, status, created_at, expires_at) VALUES (?, 'PENDING', ?, ?)", Statement.RETURN_GENERATED_KEYS)) {
+            ps.setString(1, studentId);
+            ps.setLong(2, now);
+            ps.setLong(3, expiresAt);
+            ps.executeUpdate();
+            try (ResultSet keys = ps.getGeneratedKeys()) {
+                if (!keys.next()) throw new SQLException("no request id");
+                requestId = keys.getLong(1);
+            }
+        }
+        int i = 0;
+        try (PreparedStatement ps = conn.prepareStatement("INSERT INTO library_request_items "
+                + "(request_id, book_code, book_title, author, status) VALUES (?, ?, ?, ?, 'HELD')")) {
+            for (String[] t : titles.values()) {
+                ps.setLong(1, requestId);
+                ps.setInt(2, picked.get(i++));
+                ps.setString(3, t[0]);
+                ps.setString(4, t[1]);
+                ps.executeUpdate();
+            }
+        }
+        return new LibraryResult(200, "", "Đã gửi yêu cầu mượn " + titles.size() + " cuốn.", requestId);
+    }
+
+    /** Ends a waiting request as CANCELLED (by its student) or REJECTED (by staff) and lets its copies go. */
+    public static synchronized LibraryResult closeLibraryRequest(long requestId, String ownerStudentId, String status,
+                                                                 String decidedBy, String note, long now) {
+        try (Connection conn = getConnection()) {
+            conn.setAutoCommit(false);
+            expireLibraryRequests(conn, now);
+            String sql = "UPDATE library_requests SET status = ?, decided_at = ?, decided_by = ?, note = ? "
+                    + "WHERE id = ? AND status = 'PENDING'" + (ownerStudentId != null ? " AND LOWER(student_id) = LOWER(?)" : "");
+            int changed;
+            try (PreparedStatement ps = conn.prepareStatement(sql)) {
+                ps.setString(1, status);
+                ps.setLong(2, now);
+                ps.setString(3, decidedBy == null ? "" : decidedBy);
+                ps.setString(4, note == null ? "" : note);
+                ps.setLong(5, requestId);
+                if (ownerStudentId != null) ps.setString(6, ownerStudentId);
+                changed = ps.executeUpdate();
+            }
+            if (changed == 0) {
+                conn.commit();
+                return LibraryResult.fail(409, "REQUEST_NOT_PENDING", "Yêu cầu không còn chờ duyệt.");
+            }
+            try (PreparedStatement ps = conn.prepareStatement(
+                    "UPDATE library_request_items SET status = 'RELEASED' WHERE request_id = ? AND status = 'HELD'")) {
+                ps.setLong(1, requestId);
+                ps.executeUpdate();
+            }
+            conn.commit();
+            return new LibraryResult(200, "", "", requestId);
+        } catch (SQLException e) {
+            System.err.println("[SQLite DB] Error closing library request " + requestId + ": " + e.getMessage());
+            return LibraryResult.fail(500, "DB_ERROR", "Không cập nhật được yêu cầu mượn.");
+        }
+    }
+
+    /** A request with its items, or null when there is none with this id. */
+    public static synchronized LibraryRequest getLibraryRequest(long requestId, long now) {
+        try (Connection conn = getConnection()) {
+            expireLibraryRequests(conn, now);
+            LibraryRequest req = null;
+            try (PreparedStatement ps = conn.prepareStatement(
+                    "SELECT id, student_id, status, expires_at FROM library_requests WHERE id = ?")) {
+                ps.setLong(1, requestId);
+                try (ResultSet rs = ps.executeQuery()) {
+                    if (rs.next()) {
+                        req = new LibraryRequest();
+                        req.id = rs.getLong(1);
+                        req.studentId = rs.getString(2);
+                        req.status = rs.getString(3);
+                        req.expiresAt = rs.getLong(4);
+                    }
+                }
+            }
+            if (req == null) return null;
+            try (PreparedStatement ps = conn.prepareStatement("SELECT book_code, book_title, author, status "
+                    + "FROM library_request_items WHERE request_id = ? ORDER BY rowid ASC")) {
+                ps.setLong(1, requestId);
+                try (ResultSet rs = ps.executeQuery()) {
+                    while (rs.next()) {
+                        LibraryRequestItem item = new LibraryRequestItem();
+                        item.bookCode = rs.getInt(1);
+                        item.bookTitle = rs.getString(2);
+                        item.author = rs.getString(3);
+                        item.status = rs.getString(4);
+                        req.items.add(item);
+                    }
+                }
+            }
+            return req;
+        } catch (SQLException e) {
+            System.err.println("[SQLite DB] Error reading library request " + requestId + ": " + e.getMessage());
+            return null;
+        }
+    }
+
+    /** Marks a waiting request APPROVED: the lent copies BORROWED and the rest RELEASED. */
+    public static synchronized boolean completeLibraryRequest(long requestId, String decidedBy, List<Integer> lent,
+                                                              String note, long now) {
+        try (Connection conn = getConnection()) {
+            conn.setAutoCommit(false);
+            try (PreparedStatement ps = conn.prepareStatement("UPDATE library_requests SET status = 'APPROVED', "
+                    + "decided_at = ?, decided_by = ?, note = ? WHERE id = ? AND status = 'PENDING'")) {
+                ps.setLong(1, now);
+                ps.setString(2, decidedBy == null ? "" : decidedBy);
+                ps.setString(3, note == null ? "" : note);
+                ps.setLong(4, requestId);
+                if (ps.executeUpdate() == 0) {
+                    conn.rollback();
+                    return false;
+                }
+            }
+            List<Integer> codes = new ArrayList<>();
+            try (PreparedStatement all = conn.prepareStatement("SELECT book_code FROM library_request_items WHERE request_id = ?")) {
+                all.setLong(1, requestId);
+                try (ResultSet rs = all.executeQuery()) {
+                    while (rs.next()) codes.add(rs.getInt(1));
+                }
+            }
+            try (PreparedStatement ps = conn.prepareStatement(
+                    "UPDATE library_request_items SET status = ? WHERE request_id = ? AND book_code = ?")) {
+                for (int code : codes) {
+                    ps.setString(1, lent.contains(code) ? "BORROWED" : "RELEASED");
+                    ps.setLong(2, requestId);
+                    ps.setInt(3, code);
+                    ps.executeUpdate();
+                }
+            }
+            conn.commit();
+            return true;
+        } catch (SQLException e) {
+            System.err.println("[SQLite DB] Error approving library request " + requestId + ": " + e.getMessage());
+            return false;
+        }
+    }
+
+    /** The waiting request that holds this copy, 0 when none does, -1 when it cannot be read. */
+    public static synchronized long libraryRequestHolding(int bookCode, long now) {
+        try (Connection conn = getConnection()) {
+            expireLibraryRequests(conn, now);
+            try (PreparedStatement ps = conn.prepareStatement(
+                    "SELECT request_id FROM (" + HELD_COPIES_SQL + ") WHERE book_code = ? LIMIT 1")) {
+                ps.setInt(1, bookCode);
+                try (ResultSet rs = ps.executeQuery()) {
+                    return rs.next() ? rs.getLong(1) : 0L;
+                }
+            }
+        } catch (SQLException e) {
+            System.err.println("[SQLite DB] Error reading the hold on book " + bookCode + ": " + e.getMessage());
+            return -1L;
+        }
+    }
+
+    /**
+     * The student's last ten requests, or for staff (studentId null) every waiting request and those decided
+     * in the last day, waiting ones first. Newest first.
+     */
+    public static synchronized String getLibraryRequestsJson(String studentId, long now) {
+        String where = studentId != null
+                ? "WHERE LOWER(r.student_id) = LOWER(?) ORDER BY r.id DESC LIMIT 10"
+                : "WHERE r.status = 'PENDING' OR r.decided_at >= ? "
+                + "ORDER BY CASE WHEN r.status = 'PENDING' THEN 0 ELSE 1 END, r.id DESC LIMIT 30";
+        String sql = "SELECT r.id, r.student_id, COALESCE(c.full_name, '') AS full_name, r.status, r.created_at, "
+                + "r.expires_at, r.decided_at, r.decided_by, r.note FROM library_requests r "
+                + "LEFT JOIN cards c ON LOWER(c.student_id) = LOWER(r.student_id) " + where;
+        StringBuilder sb = new StringBuilder("[");
+        try (Connection conn = getConnection()) {
+            expireLibraryRequests(conn, now);
+            try (PreparedStatement ps = conn.prepareStatement(sql);
+                 PreparedStatement items = conn.prepareStatement("SELECT book_code, book_title, author, status "
+                         + "FROM library_request_items WHERE request_id = ? ORDER BY rowid ASC")) {
+                if (studentId != null) ps.setString(1, studentId); else ps.setLong(1, now - 86400L);
+                try (ResultSet rs = ps.executeQuery()) {
+                    boolean first = true;
+                    while (rs.next()) {
+                        if (!first) sb.append(",");
+                        first = false;
+                        long id = rs.getLong("id");
+                        sb.append("{\"requestId\":").append(id)
+                                .append(",\"studentId\":\"").append(esc(rs.getString("student_id")))
+                                .append("\",\"fullName\":\"").append(esc(rs.getString("full_name")))
+                                .append("\",\"status\":\"").append(esc(rs.getString("status")))
+                                .append("\",\"createdAt\":").append(rs.getLong("created_at"))
+                                .append(",\"expiresAt\":").append(rs.getLong("expires_at"))
+                                .append(",\"decidedAt\":").append(rs.getLong("decided_at"))
+                                .append(",\"decidedBy\":\"").append(studentId != null ? "" : esc(rs.getString("decided_by")))
+                                .append("\",\"note\":\"").append(esc(rs.getString("note")))
+                                .append("\",\"items\":[");
+                        items.setLong(1, id);
+                        try (ResultSet it = items.executeQuery()) {
+                            boolean firstItem = true;
+                            while (it.next()) {
+                                if (!firstItem) sb.append(",");
+                                firstItem = false;
+                                sb.append("{\"bookCode\":").append(it.getInt(1))
+                                        .append(",\"bookTitle\":\"").append(esc(it.getString(2)))
+                                        .append("\",\"author\":\"").append(esc(it.getString(3)))
+                                        .append("\",\"status\":\"").append(esc(it.getString(4))).append("\"}");
+                            }
+                        }
+                        sb.append("]}");
+                    }
+                }
+            }
+        } catch (SQLException e) {
+            System.err.println("[SQLite DB] Error reading library requests: " + e.getMessage());
+            return null;
+        }
+        return sb.append("]").toString();
+    }
+
+    /**
+     * Adds one free copy of the title of an existing copy. The new code keeps the copy's low 12 bits with the
+     * first free high nibble, or else is the first free code. Returns the new code, or 0 when there is none.
+     */
+    public static synchronized int addLibraryCopy(int existingCode) {
+        try (Connection conn = getConnection()) {
+            String title;
+            String author;
+            try (PreparedStatement ps = conn.prepareStatement("SELECT book_title, author FROM book_loans WHERE book_code = ?")) {
+                ps.setInt(1, existingCode);
+                try (ResultSet rs = ps.executeQuery()) {
+                    if (!rs.next()) return 0;
+                    title = rs.getString(1);
+                    author = rs.getString(2);
+                }
+            }
+            java.util.Set<Integer> used = new java.util.HashSet<>();
+            try (Statement st = conn.createStatement(); ResultSet rs = st.executeQuery("SELECT book_code FROM book_loans")) {
+                while (rs.next()) used.add(rs.getInt(1));
+            }
+            int code = 0;
+            for (int high = 0; high <= 0xF && code == 0; high++) {
+                int candidate = (high << 12) | (existingCode & 0x0FFF);
+                if (candidate != 0 && !used.contains(candidate)) code = candidate;
+            }
+            for (int candidate = 1; candidate <= 0xFFFF && code == 0; candidate++) {
+                if (!used.contains(candidate)) code = candidate;
+            }
+            if (code == 0) return 0;
+            try (PreparedStatement ps = conn.prepareStatement("INSERT INTO book_loans (book_code, student_id, book_title, "
+                    + "author, borrowed, timestamp_seconds, due_timestamp_seconds, rsa_signature_hex, verified_by_server) "
+                    + "VALUES (?, NULL, ?, ?, 0, 0, 0, '', 0)")) {
+                ps.setInt(1, code);
+                ps.setString(2, title);
+                ps.setString(3, author);
+                ps.executeUpdate();
+            }
+            return code;
+        } catch (SQLException e) {
+            System.err.println("[SQLite DB] Error adding a copy of book " + existingCode + ": " + e.getMessage());
+            return 0;
         }
     }
 

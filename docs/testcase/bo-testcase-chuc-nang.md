@@ -23,7 +23,7 @@ Ngày chạy: 10/12/2026. Người chạy: Claude Code (tự chạy, không có 
 
 | Tổng | PASS | FAIL | NOT RUN |
 |---|---|---|---|
-| 115 | 90 | 0 | 25 (5 NOT RUN + 20 chưa chạy / chưa chạy lại thủ công sau thay đổi 13/12/2026) |
+| 117 | 91 | 0 | 26 (5 NOT RUN + 21 chưa chạy / chưa chạy lại thủ công sau thay đổi 13/12/2026) |
 
 ## A. Web Console – quản trị viên
 
@@ -85,7 +85,8 @@ Ngày chạy: 10/12/2026. Người chạy: Claude Code (tự chạy, không có 
 | LIB-03 | Thư viện (quầy) | Mượn lại cuốn đang mượn | Bị từ chối (success=false) | Thẻ hiện tại (CT990002) đang mượn cuốn sách này rồi. | **PASS** |
 | LIB-04 | Thư viện (quầy) | Trả sách tại quầy | success=true; sách về trạng thái có sẵn | 200 Trả sách thành công qua đầu đọc: High Performance Android Apps (RSA-1024 hợp lệ) | **PASS** |
 | LIB-05 | Thư viện (quầy) | Trạng thái thư viện / lịch sử mượn trả | HTTP 200 | 200 {"reader":"Thẻ mô phỏng trên máy chủ","activeStudentId":"CT990002","activeStudentInfo":"CT990002\|Nguyễn Kiểm Thử Sửa\|02/03/2004\|CT9B\|Công nghệ thông tin","cardPresent":true,"cardLocked":false,"library | **PASS** |
-| LIB-06 | Thư viện (quầy) | Bấm Mượn/Trả → "Mời đặt thẻ lên đầu đọc" → sinh viên nhập PIN; gửi giao dịch không có PIN | Không có PIN → 400 PIN_REQUIRED (bỏ PIN mặc định); trang quản trị có hộp chờ thẻ, chỉ đi tiếp khi thẻ được đặt lên quầy sau lúc bấm | Regression test (phần quầy của SIM-04): PASS (13/12/2026); giao diện chưa xem thủ công | **PASS** |
+| LIB-06 | Thư viện (quầy) | Bấm Mượn/Trả → "Mời đặt thẻ lên đầu đọc"; Mượn: chỉ đặt thẻ, không nhập PIN; Trả: sinh viên nhập PIN; gửi Trả không có PIN; thẻ bị khóa PIN thử Mượn | Mượn không cần PIN (thẻ ký không cần VERIFY, thẻ bị khóa → 6983); Trả không có PIN → 400 PIN_REQUIRED (bỏ PIN mặc định); trang quản trị có hộp chờ thẻ, chỉ đi tiếp khi thẻ được đặt lên quầy sau lúc bấm | Regression test (phần quầy của SIM-04): PASS (13/12/2026); giao diện chưa xem thủ công | **PASS** |
+| LIB-07 | Thư viện (yêu cầu mượn) | Sinh viên chọn nhiều sách trên điện thoại rồi gửi yêu cầu; quầy bấm Duyệt, sinh viên chỉ đặt thẻ lên đầu đọc ở quầy (không nhập PIN); thử Từ chối, Huỷ, hết hạn giữ, thêm bản sách | Danh mục hiện "Còn x/y" từng đầu sách; gửi yêu cầu giữ bản trống tới cuối ngày; tối đa 5 cuốn kể cả sách đang mượn; không gửi được khi đang có yêu cầu chờ, khi đang mượn cuốn đó; quầy không cho mượn lẻ bản đang giữ; không có thẻ hoặc thẻ bị khóa thì yêu cầu vẫn chờ; duyệt không cần PIN, duyệt xong thẻ ký từng cuốn; Từ chối có lý do; Huỷ / hết hạn trả bản về kho; "+1 bản" thêm mã mới | Regression test "a student asks for several books on the phone and the counter lends them after a card tap" và "the card signs a book loan without its PIN…": PASS (13/12/2026) | **PASS** |
 | ATT-01 | Điểm danh (giảng viên) | Danh sách học phần | HTTP 200, có học phần | 200 4 học phần; {"courseCode":"AT19N01","courseName":"Phát triển PM Thẻ thông minh","lecturerName":"TS. Nguyễn Văn An","room":"Phòng Lab 302-TA1","semester":"HK1 2026 | **PASS** |
 | ATT-02 | Điểm danh (giảng viên) | Mở phiên điểm danh 15 phút | HTTP 200, có sessionId | 200 {"opened":true,"serverNowSec":1796917823,"session":{"sessionId":1,"courseCode":"AT19N01","courseName":"Phát triển PM Thẻ thông minh","room":"Phòng Lab 302-TA1","lecturerName":"TS. Nguyễn Văn An","openedAt":1796917823,"expiresAt":1796918723,"remaining | **PASS** |
 | ATT-03 | Điểm danh (giảng viên) | Lấy QR động + mã OTP 6 số của phiên | HTTP 200, có qrPayload và mã 6 số | session-qr trả ảnh SVG; danh sách phiên có qrPayload "ATT\|1\|AT19N01\|…" và otpCode 6 số, xoay mỗi 20 giây | **PASS** |
@@ -171,12 +172,13 @@ Ngày chạy: 10/12/2026. Người chạy: Claude Code (tự chạy, không có 
 | APP-36 | App – Áp thẻ (thủ công) | Bấm điểm danh QR / mã 6 số, thanh toán, đổi ảnh | Hiện "Áp thẻ vào mặt sau điện thoại"; áp thẻ trên Ví thẻ ảo thì đi tiếp; Huỷ hoặc quá 90 giây thì dừng; xong việc thẻ tự rút | Chưa chạy trên điện thoại | **CHƯA CHẠY** |
 | APP-37 | App – Thẻ chỉ áp một lần | Đăng nhập rồi xem Ví thẻ ảo; mở tab Ví / Thư viện; bấm Làm mới | Đăng nhập xong thẻ tự rút khỏi ô Điện thoại; các tab hiện dữ liệu đọc lúc đăng nhập kèm "Đọc từ thẻ lúc …"; Làm mới, đổi PIN thẻ, Nạp vào thẻ hỏi áp thẻ rồi tự rút | Chưa chạy trên điện thoại. Unit test CardSnapshotTest (đọc nhật ký chip): PASS | **CHƯA CHẠY** |
 | APP-38 | App – Ba cách điểm danh | Ca học đang mở: bấm Quét QR, Mã 6 số, Áp thẻ | Quét QR và Mã 6 số không hỏi áp thẻ, điểm danh nhờ phiên đăng nhập bằng thẻ; Áp thẻ hỏi áp thẻ vào điện thoại rồi thẻ ký điểm danh (CARD_TAP) | Chưa chạy trên điện thoại. Server: test "QR and the 6-digit code check in with the card login alone…" PASS | **CHƯA CHẠY** |
+| APP-39 | App – Yêu cầu mượn sách | Tab Thư viện: chọn 2 đầu sách → Gửi yêu cầu mượn; ra quầy, admin bấm Duyệt ở mục "Yêu cầu mượn từ điện thoại", kéo thẻ vào ô Đầu đọc quầy thư viện (không nhập PIN) | Thẻ sách hiện "Còn x/y"; chọn quá hạn mức 5 cuốn thì báo; sau khi gửi hiện "Yêu cầu #… đang chờ quầy duyệt" và nút Huỷ; sau khi quầy duyệt, sách vào "Sách bạn đang mượn"; bị từ chối thì hiện lý do | Chưa chạy trên điện thoại. Unit test LibraryQuotaTest 3/3 PASS | **CHƯA CHẠY** |
 
 ## H. Bộ kiểm thử tự động
 
 | ID | Nhóm | Chức năng / bước | Kết quả mong đợi | Kết quả thực tế | KQ |
 |---|---|---|---|---|---|
-| AUTO-01 | Kiểm thử tự động | Bộ hồi quy bridge (BridgeRegressionTest) | 0 failed | bridge-server\run-tests.bat → total=153 passed=153 failed=0 (13/12/2026, thêm test áp thẻ vào điện thoại / quầy, Quên PIN / mở khóa giữ PIN / sinh viên tự đổi email / gỡ QR định danh / Ví thẻ ảo / chọn nơi phát hành thẻ / công cụ kỹ thuật chỉ mở bằng tài khoản kỹ thuật viên; bỏ tạm khóa ví) | **PASS** |
+| AUTO-01 | Kiểm thử tự động | Bộ hồi quy bridge (BridgeRegressionTest) | 0 failed | bridge-server\run-tests.bat → total=155 passed=155 failed=0 (13/12/2026, mượn sách chỉ cần áp thẻ không cần PIN, thêm test yêu cầu mượn sách từ điện thoại, thêm test áp thẻ vào điện thoại / quầy, Quên PIN / mở khóa giữ PIN / sinh viên tự đổi email / gỡ QR định danh / Ví thẻ ảo / chọn nơi phát hành thẻ / công cụ kỹ thuật chỉ mở bằng tài khoản kỹ thuật viên; bỏ tạm khóa ví) | **PASS** |
 | AUTO-02 | Kiểm thử tự động | Unit test app Android | 0 failures | gradlew :app:testDebugUnitTest → BUILD SUCCESSFUL; 88 test, 0 failure, 0 error (13/12/2026) | **PASS** |
 | AUTO-03 | Kiểm thử tự động | Script kiểm thử applet trên JCIDE | Các APDU trả 9000 | NOT RUN: cần mở JCIDE (giao diện), không chạy được từ dòng lệnh | **NOT RUN** |
 

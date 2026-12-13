@@ -4,6 +4,8 @@ import com.example.smartstudentid.model.AttendanceCheckInResult;
 import com.example.smartstudentid.model.AttendanceRecord;
 import com.example.smartstudentid.model.AttendanceSessionRecord;
 import com.example.smartstudentid.model.BookLoanRecord;
+import com.example.smartstudentid.model.LibraryRequestRecord;
+import com.example.smartstudentid.model.LibraryTitleRecord;
 import com.example.smartstudentid.model.CourseAttendanceProgress;
 import com.example.smartstudentid.model.StudentCardRecord;
 import com.example.smartstudentid.model.WalletTransactionRecord;
@@ -818,6 +820,45 @@ public class ApduClient {
         } catch (Exception e) {
             return null;
         }
+    }
+
+    /** Library titles with free copies and the student's own loans and holds; null when the bridge is out of reach. */
+    public List<LibraryTitleRecord> fetchLibraryCatalog() {
+        String resp = getJsonSilently("/api/library/catalog");
+        if (resp == null || resp.isEmpty()) return null;
+        try {
+            Type type = new TypeToken<ArrayList<LibraryTitleRecord>>() {}.getType();
+            return gson.fromJson(resp, type);
+        } catch (Exception e) {
+            return null;
+        }
+    }
+
+    /** The student's last borrow requests, newest first; null when the bridge is out of reach. */
+    public List<LibraryRequestRecord> fetchMyLibraryRequests() {
+        String resp = getJsonSilently("/api/library/requests");
+        if (resp == null || resp.isEmpty()) return null;
+        try {
+            Type type = new TypeToken<ArrayList<LibraryRequestRecord>>() {}.getType();
+            return gson.fromJson(resp, type);
+        } catch (Exception e) {
+            return null;
+        }
+    }
+
+    /** Asks the counter to lend these titles; their copies are held until the end of the day. */
+    public HttpJsonResult createLibraryRequest(List<Integer> bookCodes) {
+        JsonObject body = new JsonObject();
+        JsonArray codes = new JsonArray();
+        for (Integer code : bookCodes) codes.add(code);
+        body.add("bookCodes", codes);
+        return postJsonWithResult("/api/library/requests", body.toString());
+    }
+
+    public HttpJsonResult cancelLibraryRequest(long requestId) {
+        JsonObject body = new JsonObject();
+        body.addProperty("requestId", requestId);
+        return postJsonWithResult("/api/library/requests/cancel", body.toString());
     }
 
     /** True when the bridge stored the transaction; the card has already applied it either way. */

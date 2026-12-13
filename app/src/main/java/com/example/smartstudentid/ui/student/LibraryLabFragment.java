@@ -33,6 +33,9 @@ import com.example.smartstudentid.apdu.ApduClient;
 import com.example.smartstudentid.apdu.ApduCommands;
 import com.example.smartstudentid.apdu.CardResponse;
 import com.example.smartstudentid.model.BookLoanRecord;
+import com.example.smartstudentid.model.LibraryQuota;
+import com.example.smartstudentid.model.LibraryRequestRecord;
+import com.example.smartstudentid.model.LibraryTitleRecord;
 import com.example.smartstudentid.model.OnCardActivityLog;
 import com.example.smartstudentid.model.StudentCardRecord;
 import com.example.smartstudentid.optimization.ApduThreadPool;
@@ -44,8 +47,10 @@ import com.google.android.material.card.MaterialCardView;
 import java.text.SimpleDateFormat;
 import java.util.ArrayList;
 import java.util.Date;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
+import java.util.Set;
 
 /**
  * Tab 3 Fragment: Library Companion View.
@@ -73,6 +78,17 @@ public class LibraryLabFragment extends Fragment {
     private final List<BookLoanRecord> bookList = new ArrayList<>();
     private final List<BookLoanRecord> myBorrowedList = new ArrayList<>();
     private BookLoanAdapter bookAdapter;
+    /** Catalog titles shown in the grid; the copies (bookList) give the student's own loans. */
+    private final List<LibraryTitleRecord> titleList = new ArrayList<>();
+    /** Title codes picked for the next request, in the order picked. */
+    private final Set<Integer> selectedTitleCodes = new LinkedHashSet<>();
+    @Nullable private LibraryRequestRecord latestRequest;
+    private long dismissedRequestId = 0L;
+    private boolean isRequestInFlight = false;
+    private MaterialCardView cardLibraryRequest;
+    private TextView tvRequestTitle;
+    private TextView tvRequestDetail;
+    private MaterialButton btnRequestAction;
 
     private final Handler pollHandler = new Handler(Looper.getMainLooper());
     private int lastChipBorrowedCount = -1;
@@ -112,6 +128,10 @@ public class LibraryLabFragment extends Fragment {
         llActivityLogList = view.findViewById(R.id.llActivityLogList);
         cardLibraryOffline = view.findViewById(R.id.cardLibraryOffline);
         rvLibraryBooks = view.findViewById(R.id.rvLibraryBooks);
+        cardLibraryRequest = view.findViewById(R.id.cardLibraryRequest);
+        tvRequestTitle = view.findViewById(R.id.tvRequestTitle);
+        tvRequestDetail = view.findViewById(R.id.tvRequestDetail);
+        btnRequestAction = view.findViewById(R.id.btnRequestAction);
 
         MaterialButton btnRetryLibrarySync = view.findViewById(R.id.btnRetryLibrarySync);
         MaterialButton btnReadOnCardLogs = view.findViewById(R.id.btnReadOnCardLogs);
@@ -154,12 +174,17 @@ public class LibraryLabFragment extends Fragment {
         isSyncInFlight = true;
 
         ApduThreadPool.getInstance().execute(
-                () -> ApduClient.getInstance().fetchBooksFromServerDb(),
-                (remoteBooks, mainBlockedMs, totalMs) -> {
+                () -> {
+                    ApduClient client = ApduClient.getInstance();
+                    return new LibrarySnapshot(client.fetchBooksFromServerDb(), client.fetchLibraryCatalog(),
+                            client.fetchMyLibraryRequests());
+                },
+                (snapshot, mainBlockedMs, totalMs) -> {
                     isSyncInFlight = false;
                     if (!isAdded()) return;
 
-                    if (remoteBooks == null) {
+                    List<BookLoanRecord> remoteBooks = snapshot.books;
+                    if (remoteBooks == null || snapshot.titles == null) {
                         cardLibraryOffline.setVisibility(View.VISIBLE);
                         tvLibrarySyncPill.setText("Ngoại tuyến");
                         tvLibrarySyncPill.setBackgroundResource(R.drawable.bg_pill_amber);
@@ -183,9 +208,16 @@ public class LibraryLabFragment extends Fragment {
                         }
                     }
 
+                    titleList.clear();
+                    titleList.addAll(snapshot.titles);
+                    latestRequest = (snapshot.requests != null && !snapshot.requests.isEmpty())
+                            ? snapshot.requests.get(0) : null;
+                    dropUnavailableSelections();
+
                     bookAdapter.notifyDataSetChanged();
                     renderMyBorrowedBooks();
                     updateQuotaHeader(myBorrowedList.size());
+                    renderRequestCard();
                     // The chip log is re-read only when the card is tapped again (Làm mới)
                     showCachedChipState();
                 }
@@ -196,7 +228,7 @@ public class LibraryLabFragment extends Fragment {
         int displayCount = Math.max(0, Math.min(5, dbBorrowedCount));
         tvBorrowedQuota.setText(displayCount + " / 5 cuốn");
         pbBorrowQuota.setProgress(displayCount);
-        tvBookCount.setText(bookList.size() + " đầu sách");
+        tvBookCount.setText(titleList.size() + " đầu sách");
     }
 
     private void renderMyBorrowedBooks() {
@@ -579,19 +611,166 @@ public class LibraryLabFragment extends Fragment {
         dialog.show();
     }
 
-    private void showKioskBorrowHint(BookLoanRecord book) {
-        if (!isAdded()) return;
-        Dialog dialog = buildBookCardDialog(
-                book,
-                "Có sẵn tại quầy",
-                R.drawable.bg_pill_green,
-                R.color.emerald_700,
-                "MƯỢN SÁCH TẠI QUẦY",
-                "Để mượn cuốn sách này, vui lòng đặt thẻ sinh viên lên Đầu đọc tại Quầy Thủ thư trên máy tính và chọn \"Quẹt thẻ mượn\". Phiếu mượn sẽ tự động đồng bộ lên ứng dụng.",
-                "Đã hiểu",
-                false
-        );
-        dialog.show();
+    /** What the three background reads returned; any of them is null when the bridge did not answer. */
+    private static final class LibrarySnapshot {
+        @Nullable final List<BookLoanRecord> books;
+        @Nullable final List<LibraryTitleRecord> titles;
+        @Nullable final List<LibraryRequestRecord> requests;
+
+        LibrarySnapshot(@Nullable List<BookLoanRecord> books, @Nullable List<LibraryTitleRecord> titles,
+                        @Nullable List<LibraryRequestRecord> requests) {
+            this.books = books;
+            this.titles = titles;
+            this.requests = requests;
+        }
+    }
+
+    private boolean hasPendingRequest() {
+        return latestRequest != null && latestRequest.isPending();
+    }
+
+    private int heldForMeCount() {
+        int held = 0;
+        for (LibraryTitleRecord t : titleList) if (t.isHeldForMe()) held++;
+        return held;
+    }
+
+    /** Picked titles that went out of stock, or that the student now has, are unpicked. */
+    private void dropUnavailableSelections() {
+        Set<Integer> keep = new LinkedHashSet<>();
+        for (LibraryTitleRecord t : titleList) {
+            if (selectedTitleCodes.contains(t.getTitleCode()) && t.getAvailable() > 0
+                    && !t.isBorrowedByMe() && !t.isHeldForMe()) {
+                keep.add(t.getTitleCode());
+            }
+        }
+        if (hasPendingRequest()) keep.clear();
+        selectedTitleCodes.retainAll(keep);
+    }
+
+    private void toggleSelection(LibraryTitleRecord title) {
+        if (selectedTitleCodes.remove(title.getTitleCode())) {
+            bookAdapter.notifyDataSetChanged();
+            renderRequestCard();
+            return;
+        }
+        if (!LibraryQuota.canPickMore(myBorrowedList.size(), heldForMeCount(), selectedTitleCodes.size())) {
+            android.widget.Toast.makeText(requireContext(), "Mỗi thẻ mượn tối đa " + LibraryQuota.MAX_BOOKS
+                    + " cuốn, kể cả sách bạn đang mượn.", android.widget.Toast.LENGTH_LONG).show();
+            return;
+        }
+        selectedTitleCodes.add(title.getTitleCode());
+        bookAdapter.notifyDataSetChanged();
+        renderRequestCard();
+    }
+
+    @Nullable
+    private LibraryTitleRecord titleByCode(int code) {
+        for (LibraryTitleRecord t : titleList) if (t.getTitleCode() == code) return t;
+        return null;
+    }
+
+    /** The request waiting at the counter, the books picked for a new one, or the last refusal. */
+    private void renderRequestCard() {
+        if (!isAdded() || cardLibraryRequest == null) return;
+        SimpleDateFormat timeFmt = new SimpleDateFormat("HH:mm dd/MM", Locale.getDefault());
+        LibraryRequestRecord req = latestRequest;
+        if (req != null && req.isPending()) {
+            StringBuilder books = new StringBuilder();
+            for (LibraryRequestRecord.Item item : req.getItems()) books.append("• ").append(item.getBookTitle()).append('\n');
+            tvRequestTitle.setText("Yêu cầu #" + req.getRequestId() + " đang chờ quầy duyệt");
+            tvRequestDetail.setText(books + "Sách được giữ cho bạn tới " + timeFmt.format(new Date(req.getExpiresAt() * 1000L))
+                    + ". Đến quầy thư viện và đặt thẻ lên đầu đọc để nhận sách, không cần nhập mã PIN.");
+            btnRequestAction.setText("Huỷ yêu cầu");
+            btnRequestAction.setEnabled(!isRequestInFlight);
+            btnRequestAction.setOnClickListener(v -> cancelRequest(req.getRequestId()));
+            cardLibraryRequest.setVisibility(View.VISIBLE);
+            return;
+        }
+        if (!selectedTitleCodes.isEmpty()) {
+            StringBuilder books = new StringBuilder();
+            for (Integer code : selectedTitleCodes) {
+                LibraryTitleRecord t = titleByCode(code);
+                if (t != null) books.append("• ").append(t.getBookTitle()).append('\n');
+            }
+            int left = LibraryQuota.remaining(myBorrowedList.size(), heldForMeCount(), selectedTitleCodes.size());
+            tvRequestTitle.setText("Đã chọn " + selectedTitleCodes.size() + " cuốn");
+            tvRequestDetail.setText(books + "Còn chọn được " + left + " cuốn. Sau khi gửi, sách được giữ tới cuối ngày.");
+            btnRequestAction.setText("Gửi yêu cầu mượn");
+            btnRequestAction.setEnabled(!isRequestInFlight);
+            btnRequestAction.setOnClickListener(v -> sendRequest());
+            cardLibraryRequest.setVisibility(View.VISIBLE);
+            return;
+        }
+        boolean refused = req != null && req.getRequestId() != dismissedRequestId
+                && (LibraryRequestRecord.REJECTED.equals(req.getStatus()) || LibraryRequestRecord.EXPIRED.equals(req.getStatus()));
+        if (refused) {
+            boolean rejected = LibraryRequestRecord.REJECTED.equals(req.getStatus());
+            tvRequestTitle.setText("Yêu cầu #" + req.getRequestId() + (rejected ? " bị từ chối" : " đã hết hạn giữ sách"));
+            tvRequestDetail.setText(rejected
+                    ? ("Lý do: " + (req.getNote().isEmpty() ? "không ghi" : req.getNote()))
+                    : "Bạn chưa đến quầy nhận sách kịp. Hãy chọn sách và gửi lại yêu cầu.");
+            btnRequestAction.setText("Đã hiểu");
+            btnRequestAction.setEnabled(true);
+            btnRequestAction.setOnClickListener(v -> {
+                dismissedRequestId = req.getRequestId();
+                renderRequestCard();
+            });
+            cardLibraryRequest.setVisibility(View.VISIBLE);
+            return;
+        }
+        cardLibraryRequest.setVisibility(View.GONE);
+    }
+
+    private void sendRequest() {
+        if (isRequestInFlight || selectedTitleCodes.isEmpty()) return;
+        isRequestInFlight = true;
+        renderRequestCard();
+        List<Integer> codes = new ArrayList<>(selectedTitleCodes);
+        ApduThreadPool.getInstance().execute(
+                () -> ApduClient.getInstance().createLibraryRequest(codes),
+                (result, mainBlockedMs, totalMs) -> {
+                    isRequestInFlight = false;
+                    if (!isAdded()) return;
+                    if (result != null && result.isOk()) {
+                        selectedTitleCodes.clear();
+                        android.widget.Toast.makeText(requireContext(),
+                                "Đã gửi yêu cầu. Đến quầy, đặt thẻ lên đầu đọc để nhận sách.", android.widget.Toast.LENGTH_LONG).show();
+                    } else {
+                        android.widget.Toast.makeText(requireContext(), result != null
+                                ? result.extractMessage("Không gửi được yêu cầu mượn.") : "Không gửi được yêu cầu mượn.",
+                                android.widget.Toast.LENGTH_LONG).show();
+                    }
+                    renderRequestCard();
+                    syncLibraryState(false);
+                });
+    }
+
+    private void cancelRequest(long requestId) {
+        if (isRequestInFlight) return;
+        isRequestInFlight = true;
+        renderRequestCard();
+        ApduThreadPool.getInstance().execute(
+                () -> ApduClient.getInstance().cancelLibraryRequest(requestId),
+                (result, mainBlockedMs, totalMs) -> {
+                    isRequestInFlight = false;
+                    if (!isAdded()) return;
+                    if (result == null || !result.isOk()) {
+                        android.widget.Toast.makeText(requireContext(), result != null
+                                ? result.extractMessage("Không huỷ được yêu cầu.") : "Không huỷ được yêu cầu.",
+                                android.widget.Toast.LENGTH_LONG).show();
+                    } else {
+                        dismissedRequestId = requestId;
+                    }
+                    renderRequestCard();
+                    syncLibraryState(false);
+                });
+    }
+
+    @Nullable
+    private BookLoanRecord myCopyOf(LibraryTitleRecord title) {
+        for (BookLoanRecord b : myBorrowedList) if (title.isSameTitle(b)) return b;
+        return null;
     }
 
     private class BookLoanAdapter extends RecyclerView.Adapter<BookLoanAdapter.BookViewHolder> {
@@ -610,49 +789,56 @@ public class LibraryLabFragment extends Fragment {
 
         @Override
         public void onBindViewHolder(@NonNull BookViewHolder holder, int position) {
-            BookLoanRecord item = bookList.get(position);
-            String currentId = getCurrentStudentId();
-            boolean isMine = item.isBorrowed() && currentId.equalsIgnoreCase(item.getStudentId());
+            LibraryTitleRecord item = titleList.get(position);
+            boolean selected = selectedTitleCodes.contains(item.getTitleCode());
+            BookLoanRecord myCopy = item.isBorrowedByMe() ? myCopyOf(item) : null;
 
-            holder.tvCodeBadge.setText(item.getBookCodeHex());
+            holder.tvCodeBadge.setText(LibraryQuota.availabilityLabel(item.getAvailable(), item.getTotal()));
             holder.tvTitle.setText(item.getBookTitle());
             holder.tvSubtitle.setText(item.getAuthor());
             holder.bookCover.setBackgroundTintList(
                     ColorStateList.valueOf(coverColors[Math.abs(position) % coverColors.length]));
 
-            if (isMine) {
-                holder.tvStatus.setText("Bạn đang mượn");
-                holder.tvStatus.setTextColor(Color.parseColor("#2563EB"));
-                holder.tvStatus.setBackgroundResource(R.drawable.bg_pill_blue);
-                holder.btnAction.setEnabled(true);
-                holder.btnAction.setText("Xem phiếu mượn");
-                holder.btnAction.setBackgroundTintList(ColorStateList.valueOf(Color.parseColor("#EFF6FF")));
-                holder.btnAction.setTextColor(Color.parseColor("#2563EB"));
-                holder.btnAction.setOnClickListener(v -> showBookReceiptDialog(item));
-            } else if (item.isBorrowed()) {
-                holder.tvStatus.setText("SV khác mượn");
-                holder.tvStatus.setTextColor(Color.parseColor("#64748B"));
-                holder.tvStatus.setBackgroundResource(R.drawable.bg_pill_slate);
-                holder.btnAction.setEnabled(false);
-                holder.btnAction.setText("Đã cho mượn");
-                holder.btnAction.setBackgroundTintList(ColorStateList.valueOf(Color.parseColor("#F1F5F9")));
-                holder.btnAction.setTextColor(Color.parseColor("#94A3B8"));
-                holder.btnAction.setOnClickListener(null);
+            if (item.isBorrowedByMe()) {
+                setStatus(holder, "Bạn đang mượn", "#2563EB", R.drawable.bg_pill_blue);
+                setAction(holder, "Xem phiếu mượn", true, "#EFF6FF", "#2563EB",
+                        myCopy != null ? v -> showBookReceiptDialog(myCopy) : null);
+            } else if (item.isHeldForMe()) {
+                setStatus(holder, "Đang giữ cho bạn", "#D97706", R.drawable.bg_pill_amber);
+                setAction(holder, "Chờ quầy duyệt", false, "#F1F5F9", "#94A3B8", null);
+            } else if (selected) {
+                setStatus(holder, "Đã chọn", "#2563EB", R.drawable.bg_pill_blue);
+                setAction(holder, "Bỏ chọn", true, "#2563EB", "#FFFFFF", v -> toggleSelection(item));
+            } else if (item.getAvailable() <= 0) {
+                setStatus(holder, "Hết sách", "#64748B", R.drawable.bg_pill_slate);
+                setAction(holder, "Hết sách", false, "#F1F5F9", "#94A3B8", null);
+            } else if (hasPendingRequest()) {
+                setStatus(holder, "Có sẵn", "#059669", R.drawable.bg_pill_green);
+                setAction(holder, "Đang có yêu cầu", false, "#F1F5F9", "#94A3B8", null);
             } else {
-                holder.tvStatus.setText("Có sẵn tại quầy");
-                holder.tvStatus.setTextColor(Color.parseColor("#059669"));
-                holder.tvStatus.setBackgroundResource(R.drawable.bg_pill_green);
-                holder.btnAction.setEnabled(true);
-                holder.btnAction.setText("Quẹt tại quầy");
-                holder.btnAction.setBackgroundTintList(ColorStateList.valueOf(Color.parseColor("#EFF6FF")));
-                holder.btnAction.setTextColor(Color.parseColor("#2563EB"));
-                holder.btnAction.setOnClickListener(v -> showKioskBorrowHint(item));
+                setStatus(holder, "Có sẵn", "#059669", R.drawable.bg_pill_green);
+                setAction(holder, "Chọn mượn", true, "#EFF6FF", "#2563EB", v -> toggleSelection(item));
             }
+        }
+
+        private void setStatus(BookViewHolder holder, String text, String color, int background) {
+            holder.tvStatus.setText(text);
+            holder.tvStatus.setTextColor(Color.parseColor(color));
+            holder.tvStatus.setBackgroundResource(background);
+        }
+
+        private void setAction(BookViewHolder holder, String text, boolean enabled, String background, String color,
+                               @Nullable View.OnClickListener onClick) {
+            holder.btnAction.setText(text);
+            holder.btnAction.setEnabled(enabled);
+            holder.btnAction.setBackgroundTintList(ColorStateList.valueOf(Color.parseColor(background)));
+            holder.btnAction.setTextColor(Color.parseColor(color));
+            holder.btnAction.setOnClickListener(onClick);
         }
 
         @Override
         public int getItemCount() {
-            return bookList.size();
+            return titleList.size();
         }
 
         class BookViewHolder extends RecyclerView.ViewHolder {

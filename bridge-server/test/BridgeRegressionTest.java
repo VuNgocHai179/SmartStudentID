@@ -764,8 +764,8 @@ public class BridgeRegressionTest {
             assertHas(http("POST", "/api/card-wait", "{\"slot\":\"DESK\",\"action\":\"START\"}", null), "400|", "BAD_SLOT");
             assertHas(http("POST", "/api/card-wait", "{\"slot\":\"PHONE\",\"action\":\"JUMP\"}", null), "400|", "BAD_ACTION");
             assertHas(http("POST", "/api/simulator/tap", "{\"studentId\":\"" + SID + "\",\"slot\":\"DESK\"}", null), "400|", "BAD_SLOT");
-            // The counter no longer uses a default PIN: the student types it
-            assertHas(http("POST", "/api/library/kiosk-transact", "{\"action\":\"BORROW\",\"bookCode\":4097,\"pin\":\"\"}", admin),
+            // A return at the counter still needs the PIN the student types; there is no default PIN
+            assertHas(http("POST", "/api/library/kiosk-transact", "{\"action\":\"RETURN\",\"bookCode\":4097,\"pin\":\"\"}", admin),
                     "400|", "PIN");
             // A PC/SC card answers both sides
             insertChip(0);
@@ -2236,6 +2236,102 @@ public class BridgeRegressionTest {
             assertEquals("null", String.valueOf(BridgeServer.bookReceiptRejection(now, now, now - 1)));
             assertEquals("REPLAYED_RECEIPT", BridgeServer.bookReceiptRejection(now, now, now));
             assertEquals("STALE_RECEIPT", BridgeServer.bookReceiptRejection(now - 301, now, 0));
+        });
+        check("a student asks for several books on the phone and the counter lends them after a card tap", () -> {
+            newCard("123456", false);
+            mount(SID, INFO);
+            exec("DELETE FROM library_request_items");
+            exec("DELETE FROM library_requests");
+            exec("UPDATE book_loans SET borrowed = 0, student_id = NULL WHERE student_id = '" + SID + "'");
+            exec("DELETE FROM book_loans WHERE book_code IN (2817, 6913, 2818, 2819, 6914)");
+            exec("INSERT INTO book_loans (book_code, book_title, author, borrowed) VALUES (2817, 'Sach thu A', 'Tac gia A', 0)");
+            exec("INSERT INTO book_loans (book_code, book_title, author, borrowed) VALUES (6913, 'Sach thu A', 'Tac gia A', 0)");
+            exec("INSERT INTO book_loans (book_code, book_title, author, borrowed) VALUES (2818, 'Sach thu B', 'Tac gia B', 0)");
+            exec("INSERT INTO book_loans (book_code, book_title, author, borrowed) VALUES (2819, 'Sach thu C', 'Tac gia C', 0)");
+            String own = "Bearer " + BridgeServer.newStudentSession(SID);
+            String admin = pukAdminToken();
+            // Copies of one title are counted together, and the seeded titles have more than one copy
+            String catalog = http("GET", "/api/library/catalog", null, own);
+            assertHas(catalog, "200|", "\"titleCode\":2817,\"bookTitle\":\"Sach thu A\",\"author\":\"Tac gia A\",\"total\":2,\"available\":2",
+                    "\"bookTitle\":\"Java Card Technology for Smart Cards\",\"author\":\"Zhiqun Chen\",\"total\":3");
+            assertHas(http("GET", "/api/library/catalog", null, null), "401|");
+            // The phone asks without a card; one free copy of each title is held for the student
+            String made = http("POST", "/api/library/requests", "{\"bookCodes\":[2817,2818]}", own);
+            assertHas(made, "200|", "\"status\":\"PENDING\"");
+            long requestId = Long.parseLong(made.replaceAll("(?s).*\"requestId\":(\\d+).*", "$1"));
+            assertHas(http("GET", "/api/library/catalog", null, own), "\"titleCode\":2817,\"bookTitle\":\"Sach thu A\",\"author\":\"Tac gia A\",\"total\":2,\"available\":1,\"mineBorrowed\":0,\"mineHeld\":1",
+                    "\"titleCode\":2818,\"bookTitle\":\"Sach thu B\",\"author\":\"Tac gia B\",\"total\":1,\"available\":0");
+            assertHas(http("POST", "/api/library/requests", "{\"bookCodes\":[6913]}", own), "409|", "REQUEST_PENDING");
+            assertHas(http("POST", "/api/library/requests", "{\"bookCodes\":[6913]}", admin), "403|");
+            assertHas(http("GET", "/api/library/requests", null, admin), "200|", "\"requestId\":" + requestId, "\"studentId\":\"" + SID + "\"", "Sach thu B");
+            // A held copy is not lent to anyone at the counter outside the request
+            assertHas(http("POST", "/api/library/kiosk-transact", "{\"action\":\"BORROW\",\"bookCode\":2818,\"pin\":\"123456\"}", admin),
+                    "\"success\":false", "yêu cầu mượn");
+            // The counter approves with the student's card alone, no PIN; no card or a locked card changes nothing
+            assertHas(http("POST", "/api/library/requests/approve", "{\"requestId\":" + requestId + "}", own), "401|");
+            field("virtualCardInserted").set(null, false);
+            assertHas(http("POST", "/api/library/requests/approve", "{\"requestId\":" + requestId + "}", admin),
+                    "200|", "\"success\":false", "Chưa có thẻ");
+            field("virtualCardInserted").set(null, true);
+            card.pinTriesRemaining = 0;
+            assertHas(http("POST", "/api/library/requests/approve", "{\"requestId\":" + requestId + "}", admin),
+                    "200|", "\"success\":false", "\"swHex\":\"6983\"");
+            card.pinTriesRemaining = 3;
+            assertHas(http("GET", "/api/library/requests", null, own), "\"status\":\"PENDING\"");
+            card.pinValidated = false;
+            String approved = http("POST", "/api/library/requests/approve", "{\"requestId\":" + requestId + "}", admin);
+            assertHas(approved, "200|", "\"success\":true", "\"borrowed\":[2817,2818]", "\"chipBorrowedCount\":2");
+            assertHas(http("GET", "/api/books", null, own), "\"bookCode\":2817,\"studentId\":\"" + SID + "\"", "\"bookCode\":2818,\"studentId\":\"" + SID + "\"");
+            assertHas(http("GET", "/api/library/requests", null, own), "\"requestId\":" + requestId + ",", "\"status\":\"APPROVED\"");
+            assertHas(http("POST", "/api/library/requests/approve", "{\"requestId\":" + requestId + "}", admin), "409|", "REQUEST_NOT_PENDING");
+            // Nothing out of stock, nothing borrowed twice, and never past five books with the ones held
+            assertHas(http("POST", "/api/library/requests", "{\"bookCodes\":[2818]}", own), "409|", "ALREADY_BORROWED");
+            assertHas(http("POST", "/api/library/requests", "{\"bookCodes\":[6913,258,517,777,1042]}", own), "409|", "LIMIT_REACHED");
+            assertHas(http("POST", "/api/library/requests", "{\"bookCodes\":[]}", own), "400|", "EMPTY_REQUEST");
+            // Cancelled, rejected and expired requests let the copy go
+            String second = http("POST", "/api/library/requests", "{\"bookCodes\":[2819]}", own);
+            long secondId = Long.parseLong(second.replaceAll("(?s).*\"requestId\":(\\d+).*", "$1"));
+            assertHas(http("POST", "/api/library/requests/cancel", "{\"requestId\":" + secondId + "}", own), "200|", "\"status\":\"CANCELLED\"");
+            assertHas(http("GET", "/api/library/catalog", null, own), "\"titleCode\":2819,\"bookTitle\":\"Sach thu C\",\"author\":\"Tac gia C\",\"total\":1,\"available\":1");
+            String third = http("POST", "/api/library/requests", "{\"bookCodes\":[2819]}", own);
+            long thirdId = Long.parseLong(third.replaceAll("(?s).*\"requestId\":(\\d+).*", "$1"));
+            assertHas(http("POST", "/api/library/requests/reject", "{\"requestId\":" + thirdId + ",\"reason\":\"Sach dang sua\"}", admin), "200|", "\"status\":\"REJECTED\"");
+            assertHas(http("GET", "/api/library/requests", null, own), "\"status\":\"REJECTED\"", "Sach dang sua");
+            String fourth = http("POST", "/api/library/requests", "{\"bookCodes\":[2819]}", own);
+            assertHas(fourth, "200|");
+            exec("UPDATE library_requests SET expires_at = 1 WHERE status = 'PENDING'");
+            assertHas(http("GET", "/api/library/catalog", null, own), "\"titleCode\":2817,\"bookTitle\":\"Sach thu A\",\"author\":\"Tac gia A\",\"total\":2,\"available\":1,\"mineBorrowed\":1,\"mineHeld\":0", "\"titleCode\":2819,\"bookTitle\":\"Sach thu C\",\"author\":\"Tac gia C\",\"total\":1,\"available\":1");
+            assertHas(http("GET", "/api/library/requests", null, own), "\"status\":\"EXPIRED\"");
+            // Edge: staff add a copy of a title, the copy gets its own code, and students cannot add copies
+            assertHas(http("POST", "/api/library/copies", "{\"bookCode\":2818}", own), "401|");
+            assertHas(http("POST", "/api/library/copies", "{\"bookCode\":2818}", admin), "200|", "\"bookCode\":6914");
+            assertHas(http("GET", "/api/library/catalog", null, own), "\"titleCode\":2818,\"bookTitle\":\"Sach thu B\",\"author\":\"Tac gia B\",\"total\":2,\"available\":1");
+            Method page = BridgeServer.class.getDeclaredMethod("buildPcLoaderHtml");
+            page.setAccessible(true);
+            assertHas((String) page.invoke(null), "Yêu cầu mượn", "id='kioskRequestsBody'", "/api/library/requests/approve", "/api/library/requests/reject");
+        });
+        check("the card signs a book loan without its PIN but still needs the PIN for a return and attendance", () -> {
+            newCard("123456", false);
+            mount(SID, INFO);
+            card.pinValidated = false;
+            assertSw("9000", apdu(SELECT_CAMPUS));
+            String loan = apdu("80310200060B0300000001" + "00");
+            assertSw("9000", loan);
+            assertTrue("the loan is signed", loan.length() > 4 + 2 * 64);
+            assertSw("6982", apdu("80320100060B0300000002" + "00"));
+            assertSw("6982", apdu("80310100060B0300000003" + "00"));
+            assertSw("6982", apdu("8030000000"));
+            // Edge: a card locked by wrong PINs or by the counter lends nothing
+            card.pinTriesRemaining = 0;
+            assertSw("6983", apdu("80310200060B0400000004" + "00"));
+            card.pinTriesRemaining = 3;
+            card.adminLocked = true;
+            assertSw("6983", apdu("80310200060B0400000005" + "00"));
+            card.adminLocked = false;
+            // The counter page asks the PIN only for a return
+            Method page = BridgeServer.class.getDeclaredMethod("buildPcLoaderHtml");
+            page.setAccessible(true);
+            assertHas((String) page.invoke(null), "function kioskNeedsPin(p){return p.action==='RETURN';}");
         });
         check("a student session cannot write to a blank card on the reader", () -> {
             newCard("123456", false);
