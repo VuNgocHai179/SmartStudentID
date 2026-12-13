@@ -222,6 +222,7 @@ public class DatabaseManager {
             ensureBookLoanColumnsExists(conn);
             seedDefaultDataIfEmpty(conn);
             ensureCardLifecycleColumnsExists(conn);
+            ensurePinResetColumnsExist(conn);
             ensureStaffAccountsSeeded(conn);
             ensureExtraLibraryBooksSeeded(conn);
             seedCoursesAndEnrollmentsIfEmpty(conn);
@@ -1035,14 +1036,17 @@ public class DatabaseManager {
                 + "COALESCE(issued_at, 0) AS issued_at, "
                 + "COALESCE(expires_at, 0) AS expires_at, "
                 + "COALESCE(revoke_reason, '') AS revoke_reason, "
-                + "COALESCE(must_change_pin, 0) AS must_change_pin "
+                + "COALESCE(must_change_pin, 0) AS must_change_pin, "
+                + "COALESCE(email, '') AS email "
                 + "FROM cards WHERE LOWER(student_id) = LOWER(?)";
         try (Connection conn = getConnection();
              PreparedStatement ps = conn.prepareStatement(sql)) {
             ps.setString(1, studentId.trim());
             try (ResultSet rs = ps.executeQuery()) {
                 if (rs.next()) {
-                    return formatCardRowJson(rs, nowSec);
+                    String row = formatCardRowJson(rs, nowSec);
+                    return row.substring(0, row.lastIndexOf('}'))
+                            + ",\"email\":\"" + esc(rs.getString("email")) + "\"}";
                 }
             }
         } catch (Exception e) {
@@ -1350,8 +1354,8 @@ public class DatabaseManager {
 
     public static synchronized void updateCardUnblockFromApdu(String studentId) {
         if (studentId == null || studentId.trim().isEmpty()) return;
-        String sql = "UPDATE cards SET card_locked = 0, card_status = 'ACTIVE', default_pin = '123456', "
-                + "must_change_pin = 1, updated_at = CURRENT_TIMESTAMP "
+        // Unblocking keeps the student's own PIN, so the PIN fields stay as they are
+        String sql = "UPDATE cards SET card_locked = 0, card_status = 'ACTIVE', updated_at = CURRENT_TIMESTAMP "
                 + "WHERE LOWER(student_id) = LOWER(?) AND COALESCE(card_status, 'ACTIVE') != 'REVOKED'";
         try (Connection conn = getConnection();
              PreparedStatement ps = conn.prepareStatement(sql)) {
@@ -1396,8 +1400,8 @@ public class DatabaseManager {
             return false;
         }
         String sid = studentId.trim();
-        String sql = "UPDATE cards SET card_locked = 0, card_status = 'ACTIVE', default_pin = '123456', "
-                + "must_change_pin = 1, updated_at = CURRENT_TIMESTAMP "
+        // Unblocking keeps the student's own PIN, so the PIN fields stay as they are
+        String sql = "UPDATE cards SET card_locked = 0, card_status = 'ACTIVE', updated_at = CURRENT_TIMESTAMP "
                 + "WHERE LOWER(student_id) = LOWER(?) AND COALESCE(card_status, 'ACTIVE') != 'REVOKED'";
         try (Connection conn = getConnection()) {
             conn.setAutoCommit(false);
@@ -2456,6 +2460,103 @@ public class DatabaseManager {
             conn.commit();
             return updated > 0;
         } catch (Exception e) {
+            return false;
+        }
+    }
+
+    // ===== Forgotten PIN: the student's email for the reset code =====
+
+    private static void ensurePinResetColumnsExist(Connection conn) throws SQLException {
+        boolean hasEmail = false;
+        try (Statement stmt = conn.createStatement();
+             ResultSet rs = stmt.executeQuery("PRAGMA table_info(cards)")) {
+            while (rs.next()) {
+                String col = rs.getString("name");
+                if ("email".equalsIgnoreCase(col)) hasEmail = true;
+            }
+        }
+        if (!hasEmail) {
+            try (Statement stmt = conn.createStatement()) {
+                stmt.execute("ALTER TABLE cards ADD COLUMN email TEXT DEFAULT ''");
+            }
+        }
+    }
+
+    /** Lower-case email of the student, or "" when none is on file. */
+    public static synchronized String getCardEmail(String studentId) {
+        if (studentId == null || studentId.trim().isEmpty()) return "";
+        try (Connection conn = getConnection();
+             PreparedStatement ps = conn.prepareStatement(
+                     "SELECT COALESCE(email, '') FROM cards WHERE LOWER(student_id) = LOWER(?)")) {
+            ps.setString(1, studentId.trim());
+            try (ResultSet rs = ps.executeQuery()) {
+                return rs.next() ? rs.getString(1) : "";
+            }
+        } catch (Exception e) {
+            return "";
+        }
+    }
+
+    /** Stores the email (lower case; "" removes it). The caller checks the format. */
+    public static synchronized boolean setCardEmail(String studentId, String email) {
+        if (studentId == null || studentId.trim().isEmpty()) return false;
+        String clean = email == null ? "" : email.trim().toLowerCase(java.util.Locale.ROOT);
+        try (Connection conn = getConnection();
+             PreparedStatement ps = conn.prepareStatement(
+                     "UPDATE cards SET email = ?, updated_at = CURRENT_TIMESTAMP WHERE LOWER(student_id) = LOWER(?)")) {
+            ps.setString(1, clean);
+            ps.setString(2, studentId.trim());
+            return ps.executeUpdate() > 0;
+        } catch (Exception e) {
+            return false;
+        }
+    }
+
+    /** Admin audit rows of this action for the student since an epoch second. */
+    public static synchronized int countStudentAuditSince(String studentId, String actionType, long sinceSec) {
+        try (Connection conn = getConnection();
+             PreparedStatement ps = conn.prepareStatement("SELECT COUNT(*) FROM admin_audit_logs "
+                     + "WHERE LOWER(target_student_id) = LOWER(?) AND action_type = ? AND timestamp_seconds >= ?")) {
+            ps.setString(1, studentId == null ? "" : studentId.trim());
+            ps.setString(2, actionType);
+            ps.setLong(3, sinceSec);
+            try (ResultSet rs = ps.executeQuery()) {
+                return rs.next() ? rs.getInt(1) : 0;
+            }
+        } catch (Exception e) {
+            return Integer.MAX_VALUE;
+        }
+    }
+
+    /**
+     * Records a PIN the student reset with the card and an email code: a campus reset clears the PIN lock and the
+     * forced change (the new PIN is the student's own). The email code already proved the owner, so the wallet is
+     * not held afterwards.
+     */
+    public static synchronized boolean completePinReset(String studentId, boolean wallet) {
+        if (studentId == null || studentId.trim().isEmpty()) return false;
+        String sid = studentId.trim();
+        String sql = wallet
+                ? "UPDATE cards SET updated_at = CURRENT_TIMESTAMP WHERE LOWER(student_id) = LOWER(?)"
+                : "UPDATE cards SET must_change_pin = 0, card_locked = 0, "
+                + "card_status = CASE WHEN COALESCE(card_status, 'ACTIVE') = 'PIN_LOCKED' THEN 'ACTIVE' ELSE card_status END, "
+                + "updated_at = CURRENT_TIMESTAMP WHERE LOWER(student_id) = LOWER(?)";
+        try (Connection conn = getConnection()) {
+            conn.setAutoCommit(false);
+            int updated;
+            try (PreparedStatement ps = conn.prepareStatement(sql)) {
+                ps.setString(1, sid);
+                updated = ps.executeUpdate();
+            }
+            if (updated > 0) {
+                insertAdminAuditLogInternal(conn, sid, "STUDENT", wallet ? "WALLET_PIN_RESET_BY_OTP" : "PIN_RESET_BY_OTP",
+                        sid, (wallet ? "Sinh viên đặt lại PIN Ví" : "Sinh viên đặt lại PIN Thẻ SV")
+                                + " bằng thẻ + mã OTP email");
+            }
+            conn.commit();
+            return updated > 0;
+        } catch (Exception e) {
+            System.err.println("[SQLite DB] Error storing PIN reset of " + sid + ": " + e.getMessage());
             return false;
         }
     }

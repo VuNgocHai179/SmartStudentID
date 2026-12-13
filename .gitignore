@@ -23,3 +23,4 @@ local.properties
 /bridge-server/data/payment-gateway.properties
 /bridge-server/data/issuer-rsa.properties
 /bridge-server/data/card-secret.properties
+/bridge-server/data/mail.properties

@@ -1158,7 +1158,7 @@ public class BridgeRegressionTest {
             assertSw("9000", hex(restarted.processApdu(bytes("8010000006323436383130"))));
             assertEquals(walletMod, hex(restarted.processApdu(bytes("8013010000"))));
         });
-        check("PUK unblock resets persisted virtual EEPROM PIN back to 123456 across restart", () -> {
+        check("PUK unblock keeps the student's own PIN in the persisted virtual EEPROM across restart", () -> {
             newCard("123456", false);
             mount(SID, INFO);
             assertSw("9000", apdu(SELECT_CAMPUS));
@@ -1169,8 +1169,8 @@ public class BridgeRegressionTest {
             BridgeServer.VirtualSmartCardEmulator restarted = new BridgeServer.VirtualSmartCardEmulator(true);
             restarted.loadSnapshot(SID, INFO, "");
             assertSw("9000", hex(restarted.processApdu(bytes(SELECT_CAMPUS))));
-            assertSw("63C2", hex(restarted.processApdu(bytes("8010000006383839393030"))));
-            assertSw("9000", hex(restarted.processApdu(bytes("8010000006313233343536"))));
+            assertSw("63C2", hex(restarted.processApdu(bytes("8010000006313233343536"))));
+            assertSw("9000", hex(restarted.processApdu(bytes("8010000006383839393030"))));
             String decryptedHex = hex(restarted.processApdu(bytes("8021000000")));
             assertSw("9000", decryptedHex);
             assertEquals(INFO, new String(bytes(decryptedHex.substring(0, decryptedHex.length() - 4)), StandardCharsets.UTF_8));
@@ -1392,7 +1392,7 @@ public class BridgeRegressionTest {
             assertTrue("campus PIN refused", !apdu("8010000006313233343536").endsWith("9000"));
             assertSw("9000", apdu(SELECT_WALLET));
             assertTrue("wallet PIN refused", !apdu("8010000006313233343536").endsWith("9000"));
-            assertHas(puk(cardPuk(), "UNBLOCK"), "200|", "123456");
+            assertHas(puk(cardPuk(), "UNBLOCK"), "200|", "PIN hiện tại");
             assertEquals("123456|77|3|0|ACTIVE", row());
             assertSw("9000", apdu(SELECT_CAMPUS));
             assertSw("9000", apdu("8010000006313233343536"));
@@ -1437,7 +1437,7 @@ public class BridgeRegressionTest {
                         + "\",\"action\":\"UNBLOCK\",\"adminPassword\":\"sai\"}", token), "403|");
             }
             assertHas(http("POST", "/api/admin/cards/puk", "{\"studentId\":\"" + SID
-                    + "\",\"action\":\"UNBLOCK\",\"adminPassword\":\"Puk-Admin-1\"}", token), "200|", "123456");
+                    + "\",\"action\":\"UNBLOCK\",\"adminPassword\":\"Puk-Admin-1\"}", token), "200|", "PIN hiện tại");
             assertEquals("123456|77|3|0|ACTIVE", row());
             assertHas(http("POST", "/api/admin/cards/update", "{\"studentId\":\"" + SID + "\",\"fullName\":\"Đỗ Văn Dũng\",\"dob\":\"01/01/2003\","
                     + "\"className\":\"CT7D\",\"department\":\"CNTT\",\"trainingScore\":80,\"adminPassword\":\"Puk-Admin-1\"}", token), "200|");
@@ -1602,12 +1602,246 @@ public class BridgeRegressionTest {
             assertSw("9000", apdu(SELECT_WALLET));
             for (int i = 0; i < 3; i++) apdu("8010000006303030303030");
             assertTrue("wallet locked", !apdu("8010000006313233343536").endsWith("9000"));
-            assertHas(puk(cardPuk(), "UNLOCK_WALLET"), "200|", "PIN Ví về 123456");
+            assertHas(puk(cardPuk(), "UNLOCK_WALLET"), "200|", "giữ nguyên");
             assertSw("9000", apdu(SELECT_WALLET));
             assertSw("9000", apdu("8010000006313233343536"));
             assertSw("9000", apdu(SELECT_CAMPUS));
             assertSw("9000", apdu("8010000006363534333231"));
             assertEquals("123456|77|3|0|ACTIVE", row());
+        });
+        check("admin unblock keeps the student's own PINs and does not force a PIN change", () -> {
+            newCard("123456", false);
+            mount(SID, INFO);
+            assertSw("9000", apdu(SELECT_CAMPUS));
+            assertSw("9000", apdu("8010000006313233343536"));
+            assertSw("9000", apdu("801100000E0631323334353606323436383130"));
+            assertSw("9000", apdu(SELECT_WALLET));
+            assertSw("9000", apdu("8010000006313233343536"));
+            assertSw("9000", apdu("801100000E0631323334353606313335373930"));
+            assertTrue("PIN marked changed", DatabaseManager.markPinChanged(SID));
+            assertSw("9000", apdu(SELECT_CAMPUS));
+            for (int i = 0; i < 3; i++) apdu("8010000006303030303030");
+            assertEquals("PIN_LOCKED", DatabaseManager.getCardStatus(SID));
+            assertHas(puk(cardPuk(), "UNBLOCK"), "200|", "PIN hiện tại");
+            assertEquals("ACTIVE", DatabaseManager.getCardStatus(SID));
+            assertHas(DatabaseManager.getCardPinStatusJson(SID), "\"mustChangePin\":false");
+            assertSw("9000", apdu(SELECT_CAMPUS));
+            assertTrue("default PIN no longer opens the card", !apdu("8010000006313233343536").endsWith("9000"));
+            assertSw("9000", apdu("8010000006323436383130"));
+            assertEquals(INFO, text(apdu("8021000000")));
+            assertSw("9000", apdu(SELECT_WALLET));
+            assertSw("9000", apdu("8010000006313335373930"));
+            // Edge: the PC station unblock keeps the PIN too and does not need to know it
+            assertSw("9000", apdu(SELECT_CAMPUS));
+            for (int i = 0; i < 3; i++) apdu("8010000006303030303030");
+            assertHas(reader("UNBLOCK", "", "", cardPuk()), "\"success\":true", "PIN hiện tại", "\"triesLeft\":3");
+            assertHas(reader("READ", "246810", "", ""), "\"success\":true", "\"fullName\":\"Test Student\"");
+        });
+        check("a forgotten PIN is reset with the card on the reader and the OTP sent to the student's email", () -> {
+            newCard("123456", false);
+            mount(SID, INFO);
+            clearAudit();
+            assertTrue("email stored", DatabaseManager.setCardEmail(SID, "sinhvien.test@example.com"));
+            java.util.List<String[]> mails = captureMail();
+            try {
+                assertSw("9000", apdu(SELECT_CAMPUS));
+                assertSw("9000", apdu("8010000006313233343536"));
+                assertSw("9000", apdu("801100000E0631323334353606323436383130"));
+                for (int i = 0; i < 3; i++) apdu("8010000006303030303030");
+                assertEquals("PIN_LOCKED", DatabaseManager.getCardStatus(SID));
+
+                String start = resetStart(SID, "CARD");
+                assertHas(start, "200|", "\"ok\":true", "\"maskedEmail\":\"s***@example.com\"");
+                assertEquals("1", String.valueOf(mails.size()));
+                assertEquals("sinhvien.test@example.com", mails.get(0)[0]);
+                String otp = otpOf(mails.get(0)[2]);
+                String resetId = jsonText(start.substring(4), "resetId");
+                assertTrue("the start answer never carries the OTP", !start.contains(otp));
+
+                // A weak PIN is refused before the OTP is checked, so it does not use up a try
+                assertHas(resetConfirm(resetId, otp, "123456"), "400|", "WEAK_PIN");
+                assertHas(resetConfirm(resetId, otp, "12a456"), "400|", "INVALID_PIN");
+                String wrong = otp.equals("000000") ? "111111" : "000000";
+                assertHas(resetConfirm(resetId, wrong, "975310"), "400|", "OTP_INVALID", "\"triesLeft\":2");
+                assertHas(resetConfirm(resetId, otp, "975310"), "200|", "\"ok\":true");
+
+                assertEquals("ACTIVE", DatabaseManager.getCardStatus(SID));
+                assertHas(DatabaseManager.getCardPinStatusJson(SID), "\"mustChangePin\":false");
+                assertSw("9000", apdu(SELECT_CAMPUS));
+                assertSw("9000", apdu("8010000006393735333130"));
+                assertEquals(INFO, text(apdu("8021000000")));
+                assertEquals("2", String.valueOf(mails.size()));
+                assertHas(mails.get(1)[2], "đặt lại");
+                assertEquals("1", query("SELECT COUNT(*) FROM admin_audit_logs WHERE action_type = 'PIN_RESET_BY_OTP' AND target_student_id = '" + SID + "'"));
+                // Edge: a used reset cannot be replayed
+                assertHas(resetConfirm(resetId, otp, "864200"), "410|", "RESET_EXPIRED");
+            } finally {
+                restoreMail();
+            }
+        });
+        check("a forgotten wallet PIN is reset alone and the campus PIN stays", () -> {
+            newCard("123456", false);
+            mount(SID, INFO);
+            DatabaseManager.setCardEmail(SID, "ab@example.com");
+            java.util.List<String[]> mails = captureMail();
+            try {
+                assertSw("9000", apdu(SELECT_WALLET));
+                for (int i = 0; i < 3; i++) apdu("8010000006303030303030");
+                String start = resetStart(SID, "WALLET");
+                assertHas(start, "200|", "\"maskedEmail\":\"a***@example.com\"");
+                assertHas(resetConfirm(jsonText(start.substring(4), "resetId"), otpOf(mails.get(0)[2]), "246813"), "200|");
+                assertSw("9000", apdu(SELECT_WALLET));
+                assertSw("9000", apdu("8010000006323436383133"));
+                assertSw("9000", apdu(SELECT_CAMPUS));
+                assertSw("9000", apdu("8010000006313233343536"));
+                // The email code proved the owner, so the next payment goes to the card at once (no hold)
+                String session = "Bearer " + BridgeServer.newStudentSession(SID);
+                assertHas(http("POST", "/api/apdu", "{\"apdu\":\"" + SELECT_WALLET + "\"}", session), "200|", "9000");
+                assertHas(http("POST", "/api/apdu", "{\"apdu\":\"8010000006323436383133\"}", session), "200|", "9000");
+                String debit = http("POST", "/api/apdu", "{\"apdu\":\"80410000080000271000000001\"}", session);
+                assertTrue("debit reaches the card: " + debit, debit.startsWith("200|") && !debit.contains("WALLET_HOLD"));
+                // Edge: the notice mail no longer announces a payment hold
+                assertTrue("no hold in the notice", !mails.get(mails.size() - 1)[2].contains("tạm khóa"));
+            } finally {
+                restoreMail();
+            }
+        });
+        check("a logged-in student changes the reset email with the card PIN and a code sent to the new address", () -> {
+            newCard("123456", false);
+            mount(SID, INFO);
+            clearAudit();
+            DatabaseManager.setCardEmail(SID, "cu@example.com");
+            java.util.List<String[]> mails = captureMail();
+            try {
+                String session = "Bearer " + BridgeServer.newStudentSession(SID);
+                assertHas(http("GET", "/api/student/email", null, session), "200|", "\"email\":\"cu@example.com\"");
+                // No student session, another student's session, or a staff token cannot start it
+                assertHas(emailStart(SID, "123456", "moi@example.com", null), "401|");
+                assertHas(emailStart(SID, "123456", "moi@example.com", "Bearer " + BridgeServer.newStudentSession("OTHER01")), "403|");
+                assertHas(emailStart(SID, "123456", "moi@example.com", pukAdminToken()), "403|", "STUDENT_ONLY");
+                // A wrong PIN costs a try on the card and sends nothing
+                assertHas(emailStart(SID, "000000", "moi@example.com", session), "403|", "PIN_WRONG", "\"triesLeft\":2");
+                assertEquals("0", String.valueOf(mails.size()));
+
+                String start = emailStart(SID, "123456", "Moi@Example.com", session);
+                assertHas(start, "200|", "\"maskedEmail\":\"m***@example.com\"");
+                assertEquals("1", String.valueOf(mails.size()));
+                assertEquals("moi@example.com", mails.get(0)[0]);
+                String otp = otpOf(mails.get(0)[2]);
+                String changeId = jsonText(start.substring(4), "changeId");
+                assertTrue("the start answer never carries the code", !start.contains(otp));
+                assertEquals("cu@example.com", DatabaseManager.getCardEmail(SID));
+
+                String wrong = otp.equals("000000") ? "111111" : "000000";
+                assertHas(emailConfirm(changeId, wrong, session), "400|", "OTP_INVALID", "\"triesLeft\":2");
+                assertHas(emailConfirm(changeId, otp, "Bearer " + BridgeServer.newStudentSession("OTHER01")), "403|");
+                assertHas(emailConfirm(changeId, otp, session), "200|", "\"ok\":true");
+                assertEquals("moi@example.com", DatabaseManager.getCardEmail(SID));
+                // The old address is told, without the full new one
+                assertEquals("2", String.valueOf(mails.size()));
+                assertEquals("cu@example.com", mails.get(1)[0]);
+                assertHas(mails.get(1)[2], "m***@example.com");
+                assertTrue("full new address not in the notice", !mails.get(1)[2].contains("moi@example.com"));
+                assertEquals("1", query("SELECT COUNT(*) FROM admin_audit_logs WHERE action_type = 'EMAIL_CHANGED' AND target_student_id = '" + SID + "'"));
+                // A used code cannot be replayed, and the next forgotten-PIN code goes to the new address
+                assertHas(emailConfirm(changeId, otp, session), "410|", "CHANGE_EXPIRED");
+                assertHas(resetStart(SID, "CARD"), "200|", "\"maskedEmail\":\"m***@example.com\"");
+                assertEquals("moi@example.com", mails.get(2)[0]);
+            } finally {
+                restoreMail();
+            }
+        });
+        check("an email change refuses a bad or unchanged address, too many codes and a dead code; a first email needs no notice", () -> {
+            newCard("123456", false);
+            mount(SID, INFO);
+            DatabaseManager.setCardEmail(SID, "");
+            java.util.List<String[]> mails = captureMail();
+            try {
+                String session = "Bearer " + BridgeServer.newStudentSession(SID);
+                assertHas(emailStart(SID, "123456", "khong-hop-le", session), "400|", "INVALID_EMAIL");
+                assertHas(emailStart(SID, "12345", "a@example.com", session), "400|", "INVALID_PIN");
+                // Edge: the first email has no old address to tell
+                String first = emailStart(SID, "123456", "dau@example.com", session);
+                assertHas(emailConfirm(jsonText(first.substring(4), "changeId"), otpOf(mails.get(0)[2]), session), "200|");
+                assertEquals("1", String.valueOf(mails.size()));
+                assertHas(emailStart(SID, "123456", "DAU@example.com", session), "400|", "SAME_EMAIL");
+                // Three wrong codes kill it; an expired one is refused
+                String s2 = emailStart(SID, "123456", "hai@example.com", session);
+                String id2 = jsonText(s2.substring(4), "changeId");
+                String otp2 = otpOf(mails.get(1)[2]);
+                String wrong = otp2.equals("000000") ? "111111" : "000000";
+                emailConfirm(id2, wrong, session);
+                emailConfirm(id2, wrong, session);
+                assertHas(emailConfirm(id2, wrong, session), "429|", "OTP_LOCKED");
+                assertHas(emailConfirm(id2, otp2, session), "410|");
+                String s3 = emailStart(SID, "123456", "ba@example.com", session);
+                String id3 = jsonText(s3.substring(4), "changeId");
+                BridgeServer.pendingEmailChanges.get(id3).expiresAtMs = 0L;
+                assertHas(emailConfirm(id3, otpOf(mails.get(2)[2]), session), "410|", "CHANGE_EXPIRED");
+                // At most 3 codes a day
+                assertHas(emailStart(SID, "123456", "bon@example.com", session), "429|", "TOO_MANY_CHANGES");
+                assertEquals("dau@example.com", DatabaseManager.getCardEmail(SID));
+            } finally {
+                restoreMail();
+            }
+        });
+        check("a PIN reset is refused without the right card, an email, a mail server or for an admin-locked card", () -> {
+            newCard("123456", false);
+            mount(SID, INFO);
+            // No email on file
+            assertHas(resetStart(SID, "CARD"), "409|", "NO_EMAIL");
+            DatabaseManager.setCardEmail(SID, "sv@example.com");
+            // The mail server is not configured in the test folder: nothing is sent and no try is counted
+            assertHas(resetStart(SID, "CARD"), "503|", "MAIL_NOT_CONFIGURED");
+            java.util.List<String[]> mails = captureMail();
+            try {
+                // Another student's card is on the reader
+                DatabaseManager.upsertCardAtomic("VICTIM", "Nạn Nhân", "01/01/2003", "CT7C", "CNTT", "123456",
+                        false, 77, 3, "", "", "", true);
+                DatabaseManager.setCardEmail("VICTIM", "victim@example.com");
+                assertHas(resetStart("VICTIM", "CARD"), "409|", "CARD_MISMATCH");
+                assertHas(resetStart(SID, "BOTH"), "400|");
+                // The OTP dies after 3 wrong tries
+                String start = resetStart(SID, "CARD");
+                String resetId = jsonText(start.substring(4), "resetId");
+                String otp = otpOf(mails.get(0)[2]);
+                String wrong = otp.equals("000000") ? "111111" : "000000";
+                resetConfirm(resetId, wrong, "975310");
+                resetConfirm(resetId, wrong, "975310");
+                assertHas(resetConfirm(resetId, wrong, "975310"), "429|", "OTP_LOCKED");
+                assertHas(resetConfirm(resetId, otp, "975310"), "410|");
+                // An expired OTP is refused
+                String late = resetStart(SID, "CARD");
+                String lateId = jsonText(late.substring(4), "resetId");
+                BridgeServer.pendingPinResets.get(lateId).expiresAtMs = 0L;
+                assertHas(resetConfirm(lateId, otpOf(mails.get(1)[2]), "975310"), "410|", "RESET_EXPIRED");
+                // At most 3 codes a day
+                assertHas(resetStart(SID, "CARD"), "200|");
+                assertHas(resetStart(SID, "CARD"), "429|", "TOO_MANY_RESETS");
+                assertSw("9000", apdu(SELECT_CAMPUS));
+                assertSw("9000", apdu("8010000006313233343536"));
+                // Edge: a card the counter locked is sent back to the counter and no mail goes out
+                exec("DELETE FROM admin_audit_logs WHERE target_student_id = '" + SID + "'");
+                assertHas(puk(cardPuk(), "LOCK"), "200|");
+                int before = mails.size();
+                assertHas(resetStart(SID, "CARD"), "403|", "CARD_ADMIN_LOCKED");
+                assertEquals(String.valueOf(before), String.valueOf(mails.size()));
+            } finally {
+                restoreMail();
+            }
+        });
+        check("the web console stores a valid student email and refuses a malformed one", () -> {
+            newCard("123456", false);
+            mount(SID, INFO);
+            String token = pukAdminToken();
+            String body = "{\"studentId\":\"" + SID + "\",\"fullName\":\"Test Student\",\"dob\":\"01/01/2003\","
+                    + "\"className\":\"CT7C\",\"department\":\"CNTT\",\"trainingScore\":77,\"adminPassword\":\"Puk-Admin-1\",\"email\":\"";
+            assertHas(http("POST", "/api/admin/cards/update", body + "khong-hop-le\"}", token), "400|", "Email");
+            assertEquals("", DatabaseManager.getCardEmail(SID));
+            assertHas(http("POST", "/api/admin/cards/update", body + "SV.Moi@Example.com\"}", token), "200|");
+            assertEquals("sv.moi@example.com", DatabaseManager.getCardEmail(SID));
+            assertHas(http("GET", "/api/cards/detail?studentId=" + SID, null, token), "\"email\":\"sv.moi@example.com\"");
+            exec("DELETE FROM admin_accounts WHERE username = 'puk_adm'");
         });
         check("the web console reissues a virtual card with new keys and refuses an unknown student", () -> {
             newCard("123456", false);
@@ -1676,13 +1910,21 @@ public class BridgeRegressionTest {
             assertTrue("key stored", DatabaseManager.updateCardPublicKey(SID, modulus, "010001"));
             assertTrue("registered key accepted", verify(SID, sign(reader.chip.rsaKeyPair)));
         });
-        check("a PIN-locked virtual card does not sign a login challenge", () -> {
+        check("a PIN-locked card still proves itself but cannot log in; a counter-locked card does not sign", () -> {
             newCard("123456", false);
             mount(SID, INFO);
             assertSw("9000", apdu(SELECT_CAMPUS));
             String challenge = "80140000" + "10" + "00112233445566778899AABBCCDDEEFF";
             assertSw("9000", apdu(challenge));
             for (int i = 0; i < 3; i++) apdu("8010000006303030303030");
+            // The forgotten-PIN flow needs the PIN-locked card to sign; login is refused by the card status
+            assertSw("9000", apdu(challenge));
+            assertTrue("card is PIN_LOCKED", row().endsWith("|PIN_LOCKED"));
+            assertHas(http("POST", "/api/auth/challenge", "{\"studentId\":\"" + SID + "\"}", null), "403|", "CARD_PIN_LOCKED");
+            assertSw("6983", apdu("8010000006313233343536"));
+            // Edge: a card the counter locked refuses to sign at all
+            assertHas(puk(cardPuk(), "LOCK"), "200|");
+            assertSw("9000", apdu(SELECT_CAMPUS));
             assertSw("6983", apdu(challenge));
         });
         check("changing or unblocking the virtual card PIN keeps the profile ciphertext", () -> {
@@ -1695,11 +1937,12 @@ public class BridgeRegressionTest {
             assertSw("9000", apdu("801100000E0631323334353606363534333231"));
             assertEquals(c0, apdu("8021010000"));
             assertEquals(INFO, text(apdu("8021000000")));
-            // Edge: lock the new PIN, unblock with the PUK, and the default PIN opens the same ciphertext
+            // Edge: lock the new PIN, unblock with the PUK, and the student's PIN 654321 opens the same ciphertext
             assertSw("9000", apdu(SELECT_CAMPUS));
             for (int i = 0; i < 3; i++) apdu("8010000006303030303030");
             assertSw("9000", apdu("8012000008" + hex(cardPuk().getBytes(StandardCharsets.UTF_8))));
-            assertSw("9000", apdu("8010000006313233343536"));
+            assertSw("63C2", apdu("8010000006313233343536"));
+            assertSw("9000", apdu("8010000006363534333231"));
             assertEquals(c0, apdu("8021010000"));
             assertEquals(INFO, text(apdu("8021000000")));
         });
@@ -2175,6 +2418,54 @@ public class BridgeRegressionTest {
 
         System.out.println("total=" + (passed + failed) + " passed=" + passed + " failed=" + failed);
         System.exit(failed == 0 ? 0 : 1);
+    }
+
+
+    private static java.util.List<String[]> capturedMail;
+
+    /** Sends the bridge's mail to a list instead of the mail server. */
+    private static java.util.List<String[]> captureMail() {
+        capturedMail = new java.util.ArrayList<>();
+        java.util.List<String[]> box = capturedMail;
+        BridgeServer.mailTransport = (to, subject, body) -> box.add(new String[]{to, subject, body});
+        exec0("DELETE FROM admin_audit_logs WHERE action_type IN ('PIN_RESET_OTP_SENT', 'EMAIL_CHANGE_OTP_SENT')");
+        return box;
+    }
+
+    private static void restoreMail() {
+        BridgeServer.mailTransport = BridgeServer.DEFAULT_MAIL_TRANSPORT;
+    }
+
+    private static void exec0(String sql) {
+        try {
+            exec(sql);
+        } catch (Exception e) {
+            throw new IllegalStateException(e);
+        }
+    }
+
+    private static String otpOf(String mailBody) {
+        java.util.regex.Matcher m = java.util.regex.Pattern.compile("\\b(\\d{6})\\b").matcher(mailBody);
+        assertTrue("mail carries a 6-digit code", m.find());
+        return m.group(1);
+    }
+
+    private static String resetStart(String sid, String scope) throws Exception {
+        return http("POST", "/api/student/pin-reset/start", "{\"studentId\":\"" + sid + "\",\"scope\":\"" + scope + "\"}", null);
+    }
+
+    private static String emailStart(String sid, String pin, String email, String auth) throws Exception {
+        return http("POST", "/api/student/email/start", "{\"studentId\":\"" + sid + "\",\"pin\":\"" + pin
+                + "\",\"email\":\"" + email + "\"}", auth);
+    }
+
+    private static String emailConfirm(String changeId, String otp, String auth) throws Exception {
+        return http("POST", "/api/student/email/confirm", "{\"changeId\":\"" + changeId + "\",\"otp\":\"" + otp + "\"}", auth);
+    }
+
+    private static String resetConfirm(String resetId, String otp, String newPin) throws Exception {
+        return http("POST", "/api/student/pin-reset/confirm", "{\"resetId\":\"" + resetId + "\",\"otp\":\"" + otp
+                + "\",\"newPin\":\"" + newPin + "\"}", null);
     }
 
     private static void check(String name, Check body) throws Exception {

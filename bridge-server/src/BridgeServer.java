@@ -183,6 +183,7 @@ public class BridgeServer {
 
         checkReader();
         startJcideMonitorThread();
+        MailSender.writeTemplateIfMissing();
 
         HttpServer server = HttpServer.create(new InetSocketAddress("0.0.0.0", PORT), 0);
         registerEndpoints(server);
@@ -576,6 +577,14 @@ public class BridgeServer {
                     return;
                 }
             }
+            boolean issueOrUpdate = "/api/admin/cards/issue".equals(path) || "/api/admin/cards/update".equals(path);
+            boolean emailSent = body.contains("\"email\"");
+            String email = extractJsonString(body, "email").trim();
+            if (issueOrUpdate && !email.isEmpty() && !MailSender.isPlainAddress(email)) {
+                sendJson(exchange, 400, adminCardResult(400,
+                        "Email không hợp lệ. Nhập dạng ten@truong.edu.vn, dùng để gửi mã đặt lại PIN.").getValue());
+                return;
+            }
             Map.Entry<Integer, String> result;
             switch (path) {
                 case "/api/admin/cards/issue":
@@ -600,6 +609,9 @@ public class BridgeServer {
                 }
                 default:
                     result = Map.entry(404, "{\"error\":\"Endpoint not found\"}");
+            }
+            if (issueOrUpdate && emailSent && result.getKey() == 200) {
+                DatabaseManager.setCardEmail(sid, email);
             }
             sendJson(exchange, result.getKey(), result.getValue());
         });
@@ -831,6 +843,107 @@ public class BridgeServer {
             }
             sendJson(exchange, 200, "{\"updated\":true,\"mustChangePin\":false,\"studentId\":\""
                     + escapeJson(studentId) + "\"}");
+        });
+
+        // Forgotten PIN: the student proves the card on the reader and a code sent to their email
+        server.createContext("/api/student/pin-reset/start", exchange -> {
+            if (handleCorsAndPreflight(exchange)) return;
+            if (!"/api/student/pin-reset/start".equals(exchange.getRequestURI().getPath())) {
+                sendJson(exchange, 404, "{\"error\":\"Endpoint not found\"}");
+                return;
+            }
+            if (!"POST".equalsIgnoreCase(exchange.getRequestMethod())) {
+                sendJson(exchange, 405, "{\"error\":\"Method Not Allowed\"}");
+                return;
+            }
+            String body = readBody(exchange);
+            Map.Entry<Integer, String> r = startPinReset(extractJsonString(body, "studentId").trim(),
+                    extractJsonString(body, "scope").trim().toUpperCase(Locale.ROOT));
+            sendJson(exchange, r.getKey(), r.getValue());
+        });
+
+        server.createContext("/api/student/pin-reset/confirm", exchange -> {
+            if (handleCorsAndPreflight(exchange)) return;
+            if (!"/api/student/pin-reset/confirm".equals(exchange.getRequestURI().getPath())) {
+                sendJson(exchange, 404, "{\"error\":\"Endpoint not found\"}");
+                return;
+            }
+            if (!"POST".equalsIgnoreCase(exchange.getRequestMethod())) {
+                sendJson(exchange, 405, "{\"error\":\"Method Not Allowed\"}");
+                return;
+            }
+            String body = readBody(exchange);
+            Map.Entry<Integer, String> r = confirmPinReset(extractJsonString(body, "resetId").trim(),
+                    extractJsonString(body, "otp").trim(), extractJsonString(body, "newPin").trim());
+            sendJson(exchange, r.getKey(), r.getValue());
+        });
+
+        // The logged-in student's email for the reset code: read it, then change it with the PIN and a code
+        server.createContext("/api/student/email", exchange -> {
+            if (handleCorsAndPreflight(exchange)) return;
+            if (!"/api/student/email".equals(exchange.getRequestURI().getPath())) {
+                sendJson(exchange, 404, "{\"error\":\"Endpoint not found\"}");
+                return;
+            }
+            if (!"GET".equalsIgnoreCase(exchange.getRequestMethod())) {
+                sendJson(exchange, 405, "{\"error\":\"Method Not Allowed\"}");
+                return;
+            }
+            String requested = getQueryParam(exchange.getRequestURI().getQuery(), "studentId").trim();
+            String viewer = requireViewer(exchange, requested);
+            if (viewer == null) return;
+            String sid = viewer.isEmpty() ? requested : viewer;
+            if (sid.isEmpty()) {
+                sendJson(exchange, 400, "{\"ok\":false,\"errorCode\":\"MISSING_STUDENT_ID\",\"message\":\"Thiếu mã sinh viên.\"}");
+                return;
+            }
+            String canonical = DatabaseManager.resolveCanonicalStudentId(sid);
+            if (canonical == null || canonical.isEmpty()) canonical = sid;
+            sendJson(exchange, 200, "{\"ok\":true,\"email\":\"" + escapeJson(DatabaseManager.getCardEmail(canonical)) + "\"}");
+        });
+
+        server.createContext("/api/student/email/start", exchange -> {
+            if (handleCorsAndPreflight(exchange)) return;
+            if (!"/api/student/email/start".equals(exchange.getRequestURI().getPath())) {
+                sendJson(exchange, 404, "{\"error\":\"Endpoint not found\"}");
+                return;
+            }
+            if (!"POST".equalsIgnoreCase(exchange.getRequestMethod())) {
+                sendJson(exchange, 405, "{\"error\":\"Method Not Allowed\"}");
+                return;
+            }
+            String body = readBody(exchange);
+            String viewer = requireViewer(exchange, extractJsonString(body, "studentId").trim());
+            if (viewer == null) return;
+            if (viewer.isEmpty()) {
+                sendJson(exchange, 403, "{\"ok\":false,\"errorCode\":\"STUDENT_ONLY\",\"message\":\"Chỉ sinh viên đăng nhập bằng thẻ mới tự đổi email được.\"}");
+                return;
+            }
+            Map.Entry<Integer, String> r = startEmailChange(viewer, extractJsonString(body, "pin").trim(),
+                    extractJsonString(body, "email"));
+            sendJson(exchange, r.getKey(), r.getValue());
+        });
+
+        server.createContext("/api/student/email/confirm", exchange -> {
+            if (handleCorsAndPreflight(exchange)) return;
+            if (!"/api/student/email/confirm".equals(exchange.getRequestURI().getPath())) {
+                sendJson(exchange, 404, "{\"error\":\"Endpoint not found\"}");
+                return;
+            }
+            if (!"POST".equalsIgnoreCase(exchange.getRequestMethod())) {
+                sendJson(exchange, 405, "{\"error\":\"Method Not Allowed\"}");
+                return;
+            }
+            String body = readBody(exchange);
+            String viewer = requireViewer(exchange, "");
+            if (viewer == null) return;
+            if (viewer.isEmpty()) {
+                sendJson(exchange, 403, "{\"ok\":false,\"errorCode\":\"STUDENT_ONLY\",\"message\":\"Chỉ sinh viên đăng nhập bằng thẻ mới tự đổi email được.\"}");
+                return;
+            }
+            Map.Entry<Integer, String> r = confirmEmailChange(viewer, extractJsonString(body, "changeId").trim(),
+                    extractJsonString(body, "otp").trim());
+            sendJson(exchange, r.getKey(), r.getValue());
         });
 
         // 6. Endpoint for Attendance History in SQLite (`attendance_logs` table)
@@ -3302,7 +3415,7 @@ public class BridgeServer {
                 }
                 int sw = extractSw(cardCommand(0x12, 0x00, pukBytes));
                 if (sw != 0x9000) return adminCardResult(403, pukFailureMessage(sw));
-                return adminCardResult(200, "Đã mở khóa Ví riêng cho " + sid + " (PIN Ví về 123456; PIN Thẻ SV giữ nguyên).");
+                return adminCardResult(200, "Đã mở khóa Ví riêng cho " + sid + " (PIN Ví và PIN Thẻ SV giữ nguyên).");
             }
             if (extractSw(transmitAndTraceInspect(hexToBytes(SELECT_CAMPUS_HEX))) != 0x9000) {
                 return adminCardResult(502, "Không chọn được SmartCampusApplet trên thẻ.");
@@ -3324,7 +3437,7 @@ public class BridgeServer {
             if (walletError != null) return adminCardResult(502, walletError);
             if (!stored) return adminCardResult(500, done + " và ví nhưng chưa lưu được trạng thái vào máy chủ.");
             return adminCardResult(200, (lock ? "Đã khóa thẻ " : "Đã mở thẻ ") + sid + " bằng PUK quản trị."
-                    + (lock ? "" : " PIN được khôi phục về 123456."));
+                    + (lock ? "" : " Sinh viên tiếp tục dùng mã PIN hiện tại."));
         } catch (Exception e) {
             if (physical) dropPcscReader();
             return adminCardResult(502, "Mất kết nối với thẻ. Hãy đặt lại thẻ và kiểm tra trạng thái.");
@@ -3345,6 +3458,381 @@ public class BridgeServer {
         }
         if (ok) virtualCard.syncCardLockStateFromServer(sid, lock, false);
         return ok;
+    }
+
+
+    // ===== Forgotten PIN: the card on the reader + a one-time code sent to the student's email =====
+
+    /** Sends one email; tests swap it for a list. */
+    interface MailTransport {
+        void send(String to, String subject, String body) throws IOException;
+    }
+
+    static final MailTransport DEFAULT_MAIL_TRANSPORT = MailSender::sendConfigured;
+    static volatile MailTransport mailTransport = DEFAULT_MAIL_TRANSPORT;
+
+    private static final long PIN_RESET_OTP_TTL_MS = 5L * 60L * 1000L;
+    private static final int PIN_RESET_OTP_TRIES = 3;
+    private static final int PIN_RESET_MAX_PER_DAY = 3;
+
+    /** A code that was sent and not used yet. Only its salted hash is kept. */
+    static final class PinReset {
+        final String studentId;
+        final boolean wallet;
+        final byte[] salt;
+        final byte[] otpHash;
+        volatile long expiresAtMs;
+        int triesLeft = PIN_RESET_OTP_TRIES;
+
+        PinReset(String studentId, boolean wallet, byte[] salt, byte[] otpHash, long expiresAtMs) {
+            this.studentId = studentId;
+            this.wallet = wallet;
+            this.salt = salt;
+            this.otpHash = otpHash;
+            this.expiresAtMs = expiresAtMs;
+        }
+    }
+
+    static final Map<String, PinReset> pendingPinResets = new ConcurrentHashMap<>();
+
+    private static Map.Entry<Integer, String> resetResult(int status, String errorCode, String message) {
+        return Map.entry(status, "{\"ok\":false,\"errorCode\":\"" + errorCode + "\",\"message\":\""
+                + escapeJson(message) + "\"}");
+    }
+
+    private static byte[] otpHash(byte[] salt, String otp) {
+        try {
+            MessageDigest md = MessageDigest.getInstance("SHA-256");
+            md.update(salt);
+            md.update(otp.getBytes(StandardCharsets.UTF_8));
+            return md.digest();
+        } catch (Exception e) {
+            throw new IllegalStateException(e);
+        }
+    }
+
+    static String maskEmail(String email) {
+        int at = email.indexOf('@');
+        if (at <= 0) return "***";
+        return email.charAt(0) + "***" + email.substring(at);
+    }
+
+    /**
+     * Null when the card on the reader is the registered card of sid: it signs a fresh challenge with the key on
+     * file. Otherwise the refusal. A card the counter locked does not sign, so it is sent back to the counter.
+     */
+    private static Map.Entry<Integer, String> pinResetCardError(String sid) {
+        return cardProofError(sid, WALLET_COUNTER_LOCK_MESSAGE);
+    }
+
+    /** As pinResetCardError, with the refusal to show for a card the counter locked. */
+    private static Map.Entry<Integer, String> cardProofError(String sid, String counterLockMessage) {
+        if (!isCardOnReader()) return resetResult(409, "NO_CARD", "Hãy đặt thẻ sinh viên của bạn lên đầu đọc rồi thử lại.");
+        if (!sid.equalsIgnoreCase(readerStudentId())) {
+            return resetResult(409, "CARD_MISMATCH", "Thẻ trên đầu đọc không phải thẻ của " + sid + ". Hãy đặt đúng thẻ của bạn.");
+        }
+        if (extractSw(transmitAndTraceInspect(hexToBytes(SELECT_CAMPUS_HEX))) != 0x9000) {
+            return resetResult(502, "CARD_ERROR", "Không đọc được thẻ. Hãy đặt lại thẻ và thử lại.");
+        }
+        byte[] challenge = new byte[16];
+        SECURE_RANDOM.nextBytes(challenge);
+        byte[] resp = transmitAndTraceInspect(new CommandAPDU(0x80, 0x14, 0, 0, challenge, 256).getBytes());
+        int sw = extractSw(resp);
+        if (sw == 0x6983) {
+            return resetResult(403, "CARD_ADMIN_LOCKED", counterLockMessage);
+        }
+        if (sw != 0x9000 || !verifyIdentityQrSignature(sid, challenge, Arrays.copyOf(resp, resp.length - 2))) {
+            return resetResult(403, "CARD_PROOF_FAILED", "Thẻ trên đầu đọc không khớp với thẻ đã đăng ký.");
+        }
+        return null;
+    }
+
+    private static final String WALLET_COUNTER_LOCK_MESSAGE =
+            "Thẻ đang bị khóa tại quầy nên không tự đặt lại PIN được. Hãy mang thẻ đến quầy Tài vụ để cán bộ mở khóa.";
+
+    /** Checks the card and sends a 6-digit code to the student's email. scope is CARD or WALLET. */
+    static synchronized Map.Entry<Integer, String> startPinReset(String sid, String scope) {
+        if (sid.isEmpty()) return resetResult(400, "MISSING_STUDENT_ID", "Thiếu mã sinh viên.");
+        if (!"CARD".equals(scope) && !"WALLET".equals(scope)) {
+            return resetResult(400, "INVALID_SCOPE", "Chỉ đặt lại được PIN Thẻ SV hoặc PIN Ví.");
+        }
+        String status = DatabaseManager.getCardStatus(sid);
+        if (status == null) return resetResult(404, "CARD_NOT_FOUND", "Không tìm thấy thẻ sinh viên " + sid + ".");
+        if ("REVOKED".equals(status) || "EXPIRED".equals(status)) {
+            return resetResult(403, "CARD_" + status, blockedCardMessage(status));
+        }
+        String canonical = DatabaseManager.resolveCanonicalStudentId(sid);
+        if (canonical == null || canonical.isEmpty()) canonical = sid;
+        String email = DatabaseManager.getCardEmail(canonical);
+        if (email.isEmpty()) {
+            return resetResult(409, "NO_EMAIL", "Thẻ chưa đăng ký email nhận mã. Hãy đến quầy Tài vụ để cập nhật email.");
+        }
+        long nowSec = System.currentTimeMillis() / 1000L;
+        if (DatabaseManager.countStudentAuditSince(canonical, "PIN_RESET_OTP_SENT", nowSec - 86400L) >= PIN_RESET_MAX_PER_DAY) {
+            return resetResult(429, "TOO_MANY_RESETS", "Đã gửi " + PIN_RESET_MAX_PER_DAY
+                    + " mã trong 24 giờ qua. Hãy thử lại sau hoặc đến quầy Tài vụ.");
+        }
+        boolean physical = cardReader.isAttached();
+        try {
+            Map.Entry<Integer, String> cardError = pinResetCardError(canonical);
+            if (cardError != null) return cardError;
+        } finally {
+            endCardSession(physical);
+        }
+
+        String otp = String.format("%06d", SECURE_RANDOM.nextInt(1_000_000));
+        byte[] salt = new byte[16];
+        SECURE_RANDOM.nextBytes(salt);
+        boolean wallet = "WALLET".equals(scope);
+        String what = wallet ? "PIN Ví" : "PIN Thẻ SV";
+        String info = DatabaseManager.findCardInfoByStudentId(canonical);
+        String name = info.contains("|") ? info.split("\\|", -1)[1].trim() : "";
+        String body = "Mã xác minh: " + otp + "\n\n"
+                + "Xin chào " + (name.isEmpty() ? canonical : name) + ",\n\n"
+                + "Bạn vừa yêu cầu đặt lại mã " + what + " của thẻ sinh viên " + canonical + ".\n"
+                + "Mã có hiệu lực 5 phút, nhập sai 3 lần sẽ bị hủy.\n\n"
+                + "Không đưa mã này cho bất kỳ ai, kể cả cán bộ nhà trường.\n"
+                + "Nếu không phải bạn yêu cầu, hãy bỏ qua email này và báo ngay cho quầy Tài vụ.\n";
+        try {
+            mailTransport.send(email, "Mã xác minh đặt lại " + what + " - Smart Student ID", body);
+        } catch (MailSender.NotConfiguredException e) {
+            return resetResult(503, "MAIL_NOT_CONFIGURED", "Máy chủ chưa cấu hình gửi email. Hãy báo quầy Tài vụ.");
+        } catch (Exception e) {
+            System.err.println("[PIN reset] Mail to " + maskEmail(email) + " failed: " + e.getMessage());
+            return resetResult(502, "MAIL_FAILED", "Chưa gửi được email. Hãy thử lại sau ít phút.");
+        }
+        byte[] idBytes = new byte[16];
+        SECURE_RANDOM.nextBytes(idBytes);
+        String resetId = bytesToHex(idBytes);
+        long nowMs = System.currentTimeMillis();
+        pendingPinResets.entrySet().removeIf(e -> nowMs > e.getValue().expiresAtMs
+                || e.getValue().studentId.equalsIgnoreCase(sid));
+        pendingPinResets.put(resetId, new PinReset(canonical, wallet, salt, otpHash(salt, otp), nowMs + PIN_RESET_OTP_TTL_MS));
+        DatabaseManager.insertAdminAuditLog(canonical, "STUDENT", "PIN_RESET_OTP_SENT", canonical,
+                "Gửi mã đặt lại " + what + " tới " + maskEmail(email));
+        return Map.entry(200, "{\"ok\":true,\"resetId\":\"" + resetId + "\",\"maskedEmail\":\""
+                + escapeJson(maskEmail(email)) + "\",\"expiresInSeconds\":" + (PIN_RESET_OTP_TTL_MS / 1000L)
+                + ",\"message\":\"" + escapeJson("Đã gửi mã 6 số tới " + maskEmail(email) + ".") + "\"}");
+    }
+
+    /** Checks the code and sets the new PIN on the card with the card's PUK, which stays on the server. */
+    static synchronized Map.Entry<Integer, String> confirmPinReset(String resetId, String otp, String newPin) {
+        PinReset reset = resetId.isEmpty() ? null : pendingPinResets.get(resetId);
+        if (reset == null || System.currentTimeMillis() > reset.expiresAtMs) {
+            if (reset != null) pendingPinResets.remove(resetId);
+            return resetResult(410, "RESET_EXPIRED", "Mã đã hết hạn hoặc đã dùng. Hãy yêu cầu mã mới.");
+        }
+        if (!newPin.matches(CARD_PIN_PATTERN)) return resetResult(400, "INVALID_PIN", "Mã PIN mới phải gồm đúng 6 chữ số.");
+        if (DEFAULT_PIN.equals(newPin)) {
+            return resetResult(400, "WEAK_PIN", "Không dùng lại mã PIN mặc định 123456. Hãy chọn mã PIN khác.");
+        }
+        if (!otp.matches("[0-9]{6}") || !MessageDigest.isEqual(reset.otpHash, otpHash(reset.salt, otp))) {
+            reset.triesLeft--;
+            if (reset.triesLeft <= 0) {
+                pendingPinResets.remove(resetId);
+                return resetResult(429, "OTP_LOCKED", "Nhập sai mã quá 3 lần. Hãy yêu cầu mã mới.");
+            }
+            return Map.entry(400, "{\"ok\":false,\"errorCode\":\"OTP_INVALID\",\"triesLeft\":" + reset.triesLeft
+                    + ",\"message\":\"" + escapeJson("Mã xác minh không đúng, còn " + reset.triesLeft + " lần thử.") + "\"}");
+        }
+        String sid = reset.studentId;
+        String status = DatabaseManager.getCardStatus(sid);
+        if ("REVOKED".equals(status) || "EXPIRED".equals(status)) {
+            pendingPinResets.remove(resetId);
+            return resetResult(403, "CARD_" + status, blockedCardMessage(status));
+        }
+        String puk = issuerPukOf(sid);
+        if (!puk.matches("[0-9]{8}")) {
+            return resetResult(409, "NO_PUK", "Máy chủ không có mã PUK của thẻ này. Hãy đến quầy Tài vụ để cấp lại thẻ.");
+        }
+        boolean physical = cardReader.isAttached();
+        int sw;
+        try {
+            Map.Entry<Integer, String> cardError = pinResetCardError(sid);
+            if (cardError != null) return cardError;
+            if (reset.wallet && extractSw(transmitAndTraceInspect(hexToBytes(SELECT_WALLET_HEX))) != 0x9000) {
+                return resetResult(502, "CARD_ERROR", "Không đọc được ví trên thẻ. Hãy đặt lại thẻ và thử lại.");
+            }
+            byte[] data = (puk + newPin).getBytes(StandardCharsets.UTF_8);
+            sw = extractSw(cardCommand(0x12, 0x03, data));
+            Arrays.fill(data, (byte) 0);
+        } finally {
+            endCardSession(physical);
+        }
+        if (sw == 0x6985) {
+            pendingPinResets.remove(resetId);
+            return resetResult(403, "CARD_ADMIN_LOCKED", WALLET_COUNTER_LOCK_MESSAGE);
+        }
+        if (sw != 0x9000) {
+            return resetResult(502, "CARD_REFUSED", "Thẻ chưa đặt được PIN mới (" + String.format("%04X", sw)
+                    + "). Hãy đến quầy Tài vụ.");
+        }
+        // The code is used up only now, so a lost connection to the card can be tried again with it
+        pendingPinResets.remove(resetId);
+        boolean stored = DatabaseManager.completePinReset(sid, reset.wallet);
+        String what = reset.wallet ? "PIN Ví" : "PIN Thẻ SV";
+        String email = DatabaseManager.getCardEmail(sid);
+        try {
+            mailTransport.send(email, "Mã " + what + " vừa được đặt lại - Smart Student ID",
+                    "Mã " + what + " của thẻ sinh viên " + sid + " vừa được đặt lại lúc "
+                            + new java.text.SimpleDateFormat("HH:mm dd/MM/yyyy").format(new java.util.Date()) + ".\n\n"
+                            + "Nếu không phải bạn, hãy mang giấy tờ đến quầy Tài vụ ngay để khóa thẻ.\n");
+        } catch (Exception e) {
+            System.err.println("[PIN reset] Notice to " + maskEmail(email) + " failed: " + e.getMessage());
+        }
+        return Map.entry(200, "{\"ok\":true,\"dbUpdated\":" + stored
+                + ",\"message\":\"" + escapeJson("Đã đặt " + what + " mới. Hãy dùng mã này từ lần sau.") + "\"}");
+    }
+
+
+    // ===== Email for the reset code: the logged-in student proves the card, the PIN and the new address =====
+
+    private static final int EMAIL_CHANGE_MAX_PER_DAY = 3;
+
+    /** A new address waiting for the code sent to it. Only the code's salted hash is kept. */
+    static final class EmailChange {
+        final String studentId;
+        final String newEmail;
+        final byte[] salt;
+        final byte[] otpHash;
+        volatile long expiresAtMs;
+        int triesLeft = PIN_RESET_OTP_TRIES;
+
+        EmailChange(String studentId, String newEmail, byte[] salt, byte[] otpHash, long expiresAtMs) {
+            this.studentId = studentId;
+            this.newEmail = newEmail;
+            this.salt = salt;
+            this.otpHash = otpHash;
+            this.expiresAtMs = expiresAtMs;
+        }
+    }
+
+    static final Map<String, EmailChange> pendingEmailChanges = new ConcurrentHashMap<>();
+
+    /**
+     * Checks the student's card and PIN on the reader, then sends a code to the new address. The email is the way
+     * back into a forgotten PIN, so an unlocked phone alone is not enough to change it.
+     */
+    static synchronized Map.Entry<Integer, String> startEmailChange(String sid, String pin, String newEmail) {
+        if (sid.isEmpty()) return resetResult(400, "MISSING_STUDENT_ID", "Thiếu mã sinh viên.");
+        String clean = newEmail == null ? "" : newEmail.trim().toLowerCase(Locale.ROOT);
+        if (clean.length() > 120 || !MailSender.isPlainAddress(clean)) {
+            return resetResult(400, "INVALID_EMAIL", "Email không hợp lệ. Hãy nhập dạng ten@gmail.com.");
+        }
+        if (!pin.matches(CARD_PIN_PATTERN)) return resetResult(400, "INVALID_PIN", "Mã PIN Thẻ SV gồm đúng 6 chữ số.");
+        String status = DatabaseManager.getCardStatus(sid);
+        if (status == null) return resetResult(404, "CARD_NOT_FOUND", "Không tìm thấy thẻ sinh viên " + sid + ".");
+        if ("REVOKED".equals(status) || "EXPIRED".equals(status)) {
+            return resetResult(403, "CARD_" + status, blockedCardMessage(status));
+        }
+        if ("PIN_LOCKED".equals(status)) {
+            return resetResult(403, "CARD_PIN_LOCKED", "Thẻ đang bị khóa PIN. Hãy dùng \"Quên mã PIN?\" để mở lại trước.");
+        }
+        String canonical = DatabaseManager.resolveCanonicalStudentId(sid);
+        if (canonical == null || canonical.isEmpty()) canonical = sid;
+        if (clean.equals(DatabaseManager.getCardEmail(canonical))) {
+            return resetResult(400, "SAME_EMAIL", "Đây đã là email nhận mã của bạn.");
+        }
+        long nowSec = System.currentTimeMillis() / 1000L;
+        if (DatabaseManager.countStudentAuditSince(canonical, "EMAIL_CHANGE_OTP_SENT", nowSec - 86400L) >= EMAIL_CHANGE_MAX_PER_DAY) {
+            return resetResult(429, "TOO_MANY_CHANGES", "Đã gửi " + EMAIL_CHANGE_MAX_PER_DAY
+                    + " mã đổi email trong 24 giờ qua. Hãy thử lại sau.");
+        }
+        boolean physical = cardReader.isAttached();
+        try {
+            Map.Entry<Integer, String> cardError = cardProofError(canonical,
+                    "Thẻ đang bị khóa tại quầy nên không đổi email được. Hãy đến quầy Tài vụ.");
+            if (cardError != null) return cardError;
+            byte[] pinBytes = pin.getBytes(StandardCharsets.UTF_8);
+            int sw = extractSw(cardCommand(0x10, 0x00, pinBytes));
+            Arrays.fill(pinBytes, (byte) 0);
+            if ((sw & 0xFFF0) == 0x63C0) {
+                return Map.entry(403, "{\"ok\":false,\"errorCode\":\"PIN_WRONG\",\"triesLeft\":" + (sw & 0x0F)
+                        + ",\"message\":\"" + escapeJson("Mã PIN Thẻ SV không đúng, còn " + (sw & 0x0F) + " lần thử.") + "\"}");
+            }
+            if (sw == 0x6983) {
+                if ("ACTIVE".equals(DatabaseManager.getCardStatus(canonical))) DatabaseManager.updateCardLockState(canonical, true);
+                return resetResult(403, "CARD_PIN_LOCKED", "Thẻ đã bị khóa PIN. Hãy dùng \"Quên mã PIN?\" để mở lại.");
+            }
+            if (sw != 0x9000) return resetResult(502, "CARD_ERROR", "Không kiểm tra được mã PIN trên thẻ. Hãy thử lại.");
+        } finally {
+            endCardSession(physical);
+        }
+
+        String otp = String.format("%06d", SECURE_RANDOM.nextInt(1_000_000));
+        byte[] salt = new byte[16];
+        SECURE_RANDOM.nextBytes(salt);
+        String info = DatabaseManager.findCardInfoByStudentId(canonical);
+        String name = info.contains("|") ? info.split("\\|", -1)[1].trim() : "";
+        String body = "Mã xác minh: " + otp + "\n\n"
+                + "Xin chào " + (name.isEmpty() ? canonical : name) + ",\n\n"
+                + "Bạn vừa yêu cầu dùng email này để nhận mã đặt lại PIN của thẻ sinh viên " + canonical + ".\n"
+                + "Mã có hiệu lực 5 phút, nhập sai 3 lần sẽ bị hủy.\n\n"
+                + "Không đưa mã này cho bất kỳ ai. Nếu không phải bạn yêu cầu, hãy bỏ qua email này.\n";
+        try {
+            mailTransport.send(clean, "Mã xác minh đổi email - Smart Student ID", body);
+        } catch (MailSender.NotConfiguredException e) {
+            return resetResult(503, "MAIL_NOT_CONFIGURED", "Máy chủ chưa cấu hình gửi email. Hãy báo quầy Tài vụ.");
+        } catch (Exception e) {
+            System.err.println("[Email change] Mail to " + maskEmail(clean) + " failed: " + e.getMessage());
+            return resetResult(502, "MAIL_FAILED", "Chưa gửi được email tới địa chỉ này. Hãy kiểm tra lại email.");
+        }
+        byte[] idBytes = new byte[16];
+        SECURE_RANDOM.nextBytes(idBytes);
+        String changeId = bytesToHex(idBytes);
+        long nowMs = System.currentTimeMillis();
+        String owner = canonical;
+        pendingEmailChanges.entrySet().removeIf(e -> nowMs > e.getValue().expiresAtMs
+                || e.getValue().studentId.equalsIgnoreCase(owner));
+        pendingEmailChanges.put(changeId, new EmailChange(canonical, clean, salt, otpHash(salt, otp), nowMs + PIN_RESET_OTP_TTL_MS));
+        DatabaseManager.insertAdminAuditLog(canonical, "STUDENT", "EMAIL_CHANGE_OTP_SENT", canonical,
+                "Gửi mã xác minh tới email mới " + maskEmail(clean));
+        return Map.entry(200, "{\"ok\":true,\"changeId\":\"" + changeId + "\",\"maskedEmail\":\""
+                + escapeJson(maskEmail(clean)) + "\",\"expiresInSeconds\":" + (PIN_RESET_OTP_TTL_MS / 1000L)
+                + ",\"message\":\"" + escapeJson("Đã gửi mã 6 số tới " + maskEmail(clean) + ".") + "\"}");
+    }
+
+    /** Stores the new address once its code is right, and tells the old address. sessionSid is the token's student. */
+    static synchronized Map.Entry<Integer, String> confirmEmailChange(String sessionSid, String changeId, String otp) {
+        EmailChange change = changeId.isEmpty() ? null : pendingEmailChanges.get(changeId);
+        if (change == null || System.currentTimeMillis() > change.expiresAtMs) {
+            if (change != null) pendingEmailChanges.remove(changeId);
+            return resetResult(410, "CHANGE_EXPIRED", "Mã đã hết hạn hoặc đã dùng. Hãy gửi mã mới.");
+        }
+        if (!change.studentId.equalsIgnoreCase(sessionSid)) {
+            return resetResult(403, "FORBIDDEN", "Chỉ đổi được email của chính mình.");
+        }
+        if (!otp.matches("[0-9]{6}") || !MessageDigest.isEqual(change.otpHash, otpHash(change.salt, otp))) {
+            change.triesLeft--;
+            if (change.triesLeft <= 0) {
+                pendingEmailChanges.remove(changeId);
+                return resetResult(429, "OTP_LOCKED", "Nhập sai mã quá 3 lần. Hãy gửi mã mới.");
+            }
+            return Map.entry(400, "{\"ok\":false,\"errorCode\":\"OTP_INVALID\",\"triesLeft\":" + change.triesLeft
+                    + ",\"message\":\"" + escapeJson("Mã xác minh không đúng, còn " + change.triesLeft + " lần thử.") + "\"}");
+        }
+        pendingEmailChanges.remove(changeId);
+        String sid = change.studentId;
+        String oldEmail = DatabaseManager.getCardEmail(sid);
+        if (!DatabaseManager.setCardEmail(sid, change.newEmail)) {
+            return resetResult(500, "DB_ERROR", "Chưa lưu được email. Hãy thử lại.");
+        }
+        DatabaseManager.insertAdminAuditLog(sid, "STUDENT", "EMAIL_CHANGED", sid, "Sinh viên đổi email nhận mã "
+                + (oldEmail.isEmpty() ? "(chưa có)" : maskEmail(oldEmail)) + " sang " + maskEmail(change.newEmail));
+        if (!oldEmail.isEmpty()) {
+            try {
+                mailTransport.send(oldEmail, "Email nhận mã vừa được đổi - Smart Student ID",
+                        "Email nhận mã đặt lại PIN của thẻ sinh viên " + sid + " vừa được đổi sang "
+                                + maskEmail(change.newEmail) + " lúc "
+                                + new java.text.SimpleDateFormat("HH:mm dd/MM/yyyy").format(new java.util.Date()) + ".\n\n"
+                                + "Từ nay mã đặt lại PIN sẽ gửi tới email mới, không gửi về địa chỉ này nữa.\n"
+                                + "Nếu không phải bạn đổi, hãy mang giấy tờ đến quầy Tài vụ ngay để khóa thẻ.\n");
+            } catch (Exception e) {
+                System.err.println("[Email change] Notice to " + maskEmail(oldEmail) + " failed: " + e.getMessage());
+            }
+        }
+        return Map.entry(200, "{\"ok\":true,\"email\":\"" + escapeJson(change.newEmail) + "\",\"message\":\""
+                + escapeJson("Đã đổi email nhận mã thành " + change.newEmail + ".") + "\"}");
     }
 
     /** Re-issues the student onto a blank card: the PC/SC one on the reader, or else a new virtual card. */
@@ -3594,12 +4082,12 @@ public class BridgeServer {
                     break work;
                 }
                 ok = true;
-                message = "Đã mở khóa thẻ. PIN trở về mặc định 123456, hãy đổi PIN mới.";
-                // The default PIN is valid again, so the card can tell whose it is.
-                pin = "123456";
+                message = "Đã mở khóa thẻ. Sinh viên tiếp tục dùng mã PIN hiện tại.";
             }
 
-            int pinSw = extractSw(cardCommand(0x10, 0x00, pin.getBytes(StandardCharsets.UTF_8)));
+            // Unblocking keeps the student's PIN, which the counter does not know, so the profile is not read
+            int pinSw = "UNBLOCK".equals(action) ? 0x9000
+                    : extractSw(cardCommand(0x10, 0x00, pin.getBytes(StandardCharsets.UTF_8)));
             if (pinSw != 0x9000) {
                 sw = pinSw;
                 ok = false;
@@ -3607,7 +4095,7 @@ public class BridgeServer {
                         : sw == 0x6983 ? "Thẻ đang bị khóa PIN. Hãy mở khóa bằng PUK." : readerSwMessage(sw);
                 break work;
             }
-            if (hasProfile) {
+            if (hasProfile && !"UNBLOCK".equals(action)) {
                 byte[] resp = cardCommand(0x21, 0x00, new byte[0]);
                 if (extractSw(resp) != 0x9000) {
                     sw = extractSw(resp);
@@ -4161,7 +4649,7 @@ public class BridgeServer {
                 + "        <button class='btn-primary chip-btn' onclick=\"chipAction('CHANGE_PIN')\">Đổi PIN</button>"
                 + "      </div>"
                 + "      <div class='panel-card'>"
-                + "        <div class='panel-head'><div><h2 class='panel-title'>Mở khóa thẻ</h2><div class='panel-sub'>Nhập sai PIN 3 lần thì thẻ bị khóa. Xác nhận bằng mật khẩu quản trị, máy chủ dùng mã PUK riêng của thẻ. PIN trở về 123456</div></div></div>"
+                + "        <div class='panel-head'><div><h2 class='panel-title'>Mở khóa thẻ</h2><div class='panel-sub'>Nhập sai PIN 3 lần thì thẻ bị khóa. Xác nhận bằng mật khẩu quản trị, máy chủ dùng mã PUK riêng của thẻ. Mã PIN của sinh viên giữ nguyên</div></div></div>"
                 + "        <div class='toolbar'><label class='field grow'>Mật khẩu quản trị của bạn (xác nhận)<input id='chipAdminPass' class='ctl' type='password' autocomplete='current-password'/></label></div>"
                 + "        <button class='btn-soft chip-btn' onclick=\"chipAction('UNBLOCK')\">Mở khóa thẻ</button>"
                 + "      </div>"
@@ -5780,6 +6268,7 @@ public class BridgeServer {
                       <label class='field'>Họ và tên<input id='admIssueName' class='ctl' maxlength='60' oninput='admIssuePlaceholder()'/></label>
                       <label class='field'>Ngày sinh<input id='admIssueDob' class='ctl' type='date'/></label>
                       <label class='field'>Lớp<input id='admIssueClass' class='ctl' maxlength='30' placeholder='CT6A'/></label>
+                      <label class='field'>Email nhận mã đặt lại PIN<input id='admIssueEmail' class='ctl' type='email' maxlength='120' placeholder='ten@gmail.com'/></label>
                       <label class='field'>Khoa<select id='admIssueDept' class='ctl'></select></label>
                       <label class='field'>Số dư ban đầu (đ)<input id='admIssueBalance' class='ctl' type='number' min='0' max='50000000' step='1000' value='0'/></label>
                     </div>
@@ -5822,7 +6311,7 @@ public class BridgeServer {
             const ADM_DEPTS=['An toàn thông tin','Công nghệ thông tin','Điện tử viễn thông','Kỹ thuật phần mềm','Khoa học máy tính'];
             const ADM_REASONS=['Mất thẻ','Hỏng chip vật lý','Thôi học / Tốt nghiệp','Nghi ngờ giả mạo / Khác'];
             const ADM_STATUS={ACTIVE:['Hoạt động','adm-st-ok'],PIN_LOCKED:['Khóa PIN','adm-st-warn'],REVOKED:['Thu hồi','adm-st-bad'],EXPIRED:['Hết hạn','adm-st-wait']};
-            const ADM_ACTIONS={ADMIN_LOGIN:'Đăng nhập quản trị',ADMIN_LOGOUT:'Đăng xuất quản trị',CHANGE_ADMIN_PASSWORD:'Đổi mật khẩu quản trị',CREATE_ADMIN_ACCOUNT:'Tạo tài khoản cán bộ',ISSUE_CARD:'Phát hành thẻ',UPDATE_CARD:'Cập nhật thông tin thẻ',UPSERT_CARD:'Cập nhật thông tin thẻ',RSA_AUTH_FAILED:'Đăng nhập thẻ thất bại',REISSUE_CARD:'Cấp lại thẻ',REISSUE:'Cấp lại thẻ',REVOKE_CARD:'Thu hồi thẻ',LOCK_BY_PUK:'Khóa thẻ bằng PUK',ADMIN_REAUTH_FAILED:'Xác nhận mật khẩu quản trị thất bại',UNBLOCK_BY_PUK:'Mở khóa bằng PUK',STUDENT_PIN_CHANGED:'Sinh viên đổi PIN',VERIFY_IDENTITY_QR:'Xác thực QR định danh',ADMIN_TOPUP:'Nạp tiền tại quầy',WALLET_CREDIT:'Nạp tiền vào ví',WALLET_DEBIT:'Thanh toán bằng ví',BORROW_BOOK:'Mượn sách',RETURN_BOOK:'Trả sách',OPEN_ATT_SESSION:'Mở phiên điểm danh',CLOSE_ATT_SESSION:'Đóng phiên điểm danh'};
+            const ADM_ACTIONS={ADMIN_LOGIN:'Đăng nhập quản trị',ADMIN_LOGOUT:'Đăng xuất quản trị',CHANGE_ADMIN_PASSWORD:'Đổi mật khẩu quản trị',CREATE_ADMIN_ACCOUNT:'Tạo tài khoản cán bộ',ISSUE_CARD:'Phát hành thẻ',UPDATE_CARD:'Cập nhật thông tin thẻ',UPSERT_CARD:'Cập nhật thông tin thẻ',RSA_AUTH_FAILED:'Đăng nhập thẻ thất bại',REISSUE_CARD:'Cấp lại thẻ',REISSUE:'Cấp lại thẻ',REVOKE_CARD:'Thu hồi thẻ',LOCK_BY_PUK:'Khóa thẻ bằng PUK',ADMIN_REAUTH_FAILED:'Xác nhận mật khẩu quản trị thất bại',UNBLOCK_BY_PUK:'Mở khóa bằng PUK',STUDENT_PIN_CHANGED:'Sinh viên đổi PIN',VERIFY_IDENTITY_QR:'Xác thực QR định danh',ADMIN_TOPUP:'Nạp tiền tại quầy',WALLET_CREDIT:'Nạp tiền vào ví',WALLET_DEBIT:'Thanh toán bằng ví',BORROW_BOOK:'Mượn sách',RETURN_BOOK:'Trả sách',OPEN_ATT_SESSION:'Mở phiên điểm danh',CLOSE_ATT_SESSION:'Đóng phiên điểm danh',PIN_RESET_OTP_SENT:'Gửi mã OTP đặt lại PIN',PIN_RESET_BY_OTP:'Sinh viên đặt lại PIN Thẻ SV (OTP)',WALLET_PIN_RESET_BY_OTP:'Sinh viên đặt lại PIN Ví (OTP)',EMAIL_CHANGE_OTP_SENT:'Gửi mã xác minh email mới',EMAIL_CHANGED:'Sinh viên đổi email nhận mã'};
             const ADM_MAX_BALANCE=50000000;
             let admCards=[]; let admDetail=null; let admIssueAvatarB64=''; let admIssueHasPhoto=false; let admEditAvatarB64='';
             function admMoney(n){return Number(n||0).toLocaleString('vi-VN')+' đ';}
@@ -5943,6 +6432,7 @@ public class BridgeServer {
               <div class='adm-grid' style='margin-top:12px;'><label class='field'>Họ và tên<input id='admEditName' class='ctl' maxlength='60' value='${escHtml(c.fullName)}'/></label>
               <label class='field'>Ngày sinh<input id='admEditDob' class='ctl' ${admDobAttrs()} value='${admDobToIso(c.dob)}'/></label>
               <label class='field'>Lớp<input id='admEditClass' class='ctl' maxlength='30' value='${escHtml(c.className)}'/></label>
+              <label class='field'>Email nhận mã đặt lại PIN<input id='admEditEmail' class='ctl' type='email' maxlength='120' value='${escHtml(c.email||'')}'/></label>
               <label class='field'>Khoa<select id='admEditDept' class='ctl'>${admDeptOptions(c.department)}</select></label>
               <label class='field'>Điểm rèn luyện (0-100)<input id='admEditScore' class='ctl' type='number' min='0' max='100' value='${Number(c.trainingScore||0)}'/></label>
               <label class='field'>Mật khẩu quản trị của bạn (xác nhận)<input id='admEditPass' class='ctl' type='password' autocomplete='current-password'/></label>
@@ -5961,12 +6451,12 @@ public class BridgeServer {
               const dobErr=admDobError(dobIso);if(dobErr)return admActionMsg(dobErr,false);const dob=admIsoToDob(dobIso);
               if(!(Number.isInteger(score)&&score>=0&&score<=100))return admActionMsg('Điểm rèn luyện phải từ 0 đến 100.',false);
               if(!pass)return admActionMsg('Nhập mật khẩu quản trị để xác nhận.',false);
-              const res=await admBusy(btn,()=>admPost('/api/admin/cards/update',{studentId:c.studentId,fullName:name,dob:dob,className:admVal('admEditClass'),department:admVal('admEditDept'),trainingScore:score,avatarBase64:admEditAvatarB64,adminPassword:pass}));
+              const res=await admBusy(btn,()=>admPost('/api/admin/cards/update',{studentId:c.studentId,fullName:name,dob:dob,className:admVal('admEditClass'),department:admVal('admEditDept'),trainingScore:score,email:admVal('admEditEmail'),avatarBase64:admEditAvatarB64,adminPassword:pass}));
               await admAfter(res,'Đã cập nhật thông tin thẻ '+c.studentId+'.');
             }
             function admShowPuk(){
               const c=admDetail.card;const expired=c.cardStatus==='EXPIRED';
-              admSetAction(`<h4>Khóa / mở khóa bằng PUK</h4><div class='panel-sub'>Mở khóa thẻ đưa PIN Thẻ SV và PIN Ví về 123456. "Mở khóa riêng ví" chỉ mở ví, giữ nguyên PIN Thẻ SV. Máy chủ tự dùng PUK riêng của thẻ; bạn chỉ cần nhập lại mật khẩu quản trị.</div>
+              admSetAction(`<h4>Khóa / mở khóa bằng PUK</h4><div class='panel-sub'>Mở khóa thẻ giữ nguyên PIN Thẻ SV và PIN Ví của sinh viên. "Mở khóa riêng ví" chỉ mở ví. Sinh viên quên PIN tự đặt lại trên app bằng thẻ + mã OTP gửi về email. Máy chủ tự dùng PUK riêng của thẻ; bạn chỉ cần nhập lại mật khẩu quản trị.</div>
               <div class='adm-grid' style='margin-top:12px;'><label class='field'>Mật khẩu quản trị của bạn (xác nhận)<input id='admPukPass' class='ctl' type='password' autocomplete='current-password'/></label></div>
               <div class='adm-act-row'><button class='btn-danger' onclick="admDoPuk(this,'LOCK')">Khóa thẻ</button><button class='btn-primary' onclick="admDoPuk(this,'UNBLOCK')">Mở khóa thẻ</button>${expired?'':`<button class='btn-soft' onclick="admDoPuk(this,'UNLOCK_WALLET')">Mở khóa riêng ví</button>`}</div><div id='admActionMsg'></div>`);
             }
@@ -6078,7 +6568,7 @@ public class BridgeServer {
               catch(e){admIssueHasPhoto=false;input.value='';hint.textContent='Không đọc được ảnh, đang dùng ảnh chữ cái tên.';admIssuePlaceholder();}
             }
             function admResetIssue(){
-              ['admIssueSid','admIssueName','admIssueDob','admIssueClass'].forEach(id=>{document.getElementById(id).value='';});
+              ['admIssueSid','admIssueName','admIssueDob','admIssueClass','admIssueEmail'].forEach(id=>{document.getElementById(id).value='';});
               document.getElementById('admIssueBalance').value='0';document.getElementById('admIssueFile').value='';
               document.getElementById('admIssueResult').innerHTML='';admIssueHasPhoto=false;admIssuePlaceholder();
             }
@@ -6093,7 +6583,7 @@ public class BridgeServer {
               if(!(Number.isInteger(bal)&&bal>=0&&bal<=ADM_MAX_BALANCE&&bal%1000===0))return bad('Số dư ban đầu từ 0 đến 50.000.000 đ và là bội số của 1.000.');
               if(!admIssueAvatarB64)await admIssuePlaceholder();
               out.innerHTML=admNote('Đang ghi thẻ, vui lòng giữ thẻ trên đầu đọc...','info');
-              const res=await admBusy(btn,()=>admPost('/api/admin/cards/issue',{studentId:sid,fullName:name,dob:dob,className:cls,department:admVal('admIssueDept'),initialBalance:bal,avatarBase64:admIssueAvatarB64}));
+              const res=await admBusy(btn,()=>admPost('/api/admin/cards/issue',{studentId:sid,fullName:name,dob:dob,className:cls,department:admVal('admIssueDept'),initialBalance:bal,email:admVal('admIssueEmail'),avatarBase64:admIssueAvatarB64}));
               if(!admSucceeded(res))return bad(admMsg(res,'Phát hành thẻ thất bại.'));
               out.innerHTML=admNote(admMsg(res,'Đã phát hành thẻ '+sid+'. PIN mặc định 123456, sinh viên phải đổi PIN ở lần đăng nhập đầu.'),'ok');
               admToast('Đã phát hành thẻ '+sid+'.',true);admLoadCards();
@@ -7958,48 +8448,35 @@ public class BridgeServer {
             saveCurrentCardRuntimeState();
         }
 
+        /**
+         * The database has one lock flag for a PIN blocked by wrong tries and for a counter lock. The card's own
+         * state tells them apart; a card it knows nothing about counts as counter-locked, the safe side.
+         */
+        private boolean counterLocked(String key, boolean lockedInDb) {
+            return lockedInDb && perCardAdminLocked.getOrDefault(key, true);
+        }
+
         void syncCardLockStateFromServer(String studentId, boolean locked, boolean includeWallet) {
             if (studentId == null || studentId.trim().isEmpty()) return;
             String key = studentId.trim().toUpperCase(Locale.ROOT);
             loadCardEepromFromDiskIfPresent(key);
             perCardAdminLocked.put(key, locked);
             perCardPinTries.put(key, locked ? 0 : 3);
-            if (!locked) {
-                byte[] cSalt = perCardPinSalts.computeIfAbsent(key, k -> {
-                    byte[] s = new byte[16];
-                    SECURE_RANDOM.nextBytes(s);
-                    return s;
-                });
-                perCardPinHashes.put(key, hashScopedPin(cSalt, "CAMPUS_PIN:", "123456"));
-            }
+            // Unlocking keeps the student's own PINs, like the applet
             if (includeWallet) {
                 perCardWalletAdminLocked.put(key, locked);
                 perCardWalletPinTries.put(key, locked ? 0 : 3);
-                if (!locked) {
-                    byte[] wSalt = perCardWalletPinSalts.computeIfAbsent(key, k -> {
-                        byte[] s = new byte[16];
-                        SECURE_RANDOM.nextBytes(s);
-                        return s;
-                    });
-                    perCardWalletPinHashes.put(key, hashScopedPin(wSalt, "WALLET_PIN:", "123456"));
-                }
             }
             if (studentId.equalsIgnoreCase(activeCardId)) {
                 this.adminLocked = locked;
                 this.pinValidated = false;
                 this.adminSessionValidated = false;
                 this.pinTriesRemaining = locked ? 0 : 3;
-                if (!locked) {
-                    setActiveCampusPin("123456");
-                }
                 if (includeWallet) {
                     this.walletAdminLocked = locked;
                     this.walletPinValidated = false;
                     this.walletAdminSessionValidated = false;
                     this.walletPinTries = locked ? 0 : 3;
-                    if (!locked) {
-                        setActiveWalletPin("123456");
-                    }
                 }
                 saveCurrentCardRuntimeState();
             } else {
@@ -8099,7 +8576,7 @@ public class BridgeServer {
                     this.activeWalletPinHash = perCardWalletPinHashes.get(key);
                 }
                 if (lockedInDb) {
-                    this.adminLocked = true;
+                    this.adminLocked = counterLocked(key, true);
                     this.pinTriesRemaining = 0;
                 }
             } else {
@@ -8122,10 +8599,10 @@ public class BridgeServer {
                     setActiveWalletPin(fallbackPin);
                 }
                 this.pukTriesRemaining = perCardPukTries.getOrDefault(key, 5);
-                this.adminLocked = dbInitialized ? lockedInDb : perCardAdminLocked.getOrDefault(key, false);
-                this.pinTriesRemaining = this.adminLocked ? 0 : perCardPinTries.getOrDefault(key, 3);
+                this.adminLocked = dbInitialized ? counterLocked(key, lockedInDb) : perCardAdminLocked.getOrDefault(key, false);
+                this.pinTriesRemaining = (this.adminLocked || lockedInDb) ? 0 : perCardPinTries.getOrDefault(key, 3);
                 this.walletPukTries = perCardWalletPukTries.getOrDefault(key, 5);
-                this.walletAdminLocked = lockedInDb || perCardWalletAdminLocked.getOrDefault(key, false);
+                this.walletAdminLocked = counterLocked(key, lockedInDb) || perCardWalletAdminLocked.getOrDefault(key, false);
                 this.walletPinTries = this.walletAdminLocked ? 0 : perCardWalletPinTries.getOrDefault(key, 3);
                 saveCurrentCardRuntimeState();
             }
@@ -8265,7 +8742,7 @@ public class BridgeServer {
          * Restores the persistent PUK lock state when a card is mounted on the virtual reader.
          */
         void applyLockState(boolean locked) {
-            this.adminLocked = locked;
+            this.adminLocked = counterLocked(activeCardId == null ? "" : activeCardId.trim().toUpperCase(Locale.ROOT), locked);
             this.pinValidated = false;
             if (locked) {
                 this.pinTriesRemaining = 0;
@@ -8367,9 +8844,7 @@ public class BridgeServer {
                     } else {
                         walletPinTries--;
                         walletPinValidated = false;
-                        if (walletPinTries == 0) {
-                            walletAdminLocked = true;
-                        }
+                        // Like the applet: wrong PINs block the wallet PIN only; the counter lock stays off
                         saveCurrentCardRuntimeState();
                         return swOnly(walletPinTries == 0 ? 0x6983 : (0x63C0 | walletPinTries));
                     }
@@ -8396,7 +8871,7 @@ public class BridgeServer {
                     return swOnly(0x9000);
                 }
                 case 0x12: {
-                    if (p1 != 0x00 && p1 != 0x01) {
+                    if (p1 != 0x00 && p1 != 0x01 && p1 != 0x03) {
                         return swOnly(0x6A86);
                     }
                     if (walletPukTries <= 0) {
@@ -8405,8 +8880,11 @@ public class BridgeServer {
                     }
                     byte[] walletPukRecord = pukRecordOfActiveCard(perCardWalletPuk, "WALLET_PUK:");
                     if (walletPukRecord == null) return swOnly(0x6985);
-                    String puk = new String(cdata, StandardCharsets.UTF_8);
-                    if (cdata.length != 8 || !pukMatches(walletPukRecord, "WALLET_PUK:", puk)) {
+                    // Like the applet: a wallet the counter locked cannot be reset by the student
+                    if (p1 == 0x03 && walletAdminLocked) return swOnly(0x6985);
+                    int walletPukLen = p1 == 0x03 ? 14 : 8;
+                    String puk = new String(cdata, 0, Math.min(8, cdata.length), StandardCharsets.UTF_8);
+                    if (cdata.length != walletPukLen || !pukMatches(walletPukRecord, "WALLET_PUK:", puk)) {
                         walletAdminSessionValidated = false;
                         walletPukTries = Math.max(0, walletPukTries - 1);
                         saveCurrentCardRuntimeState();
@@ -8423,9 +8901,13 @@ public class BridgeServer {
                         if ("REVOKED".equals(curStatus)) {
                             return swOnly(0x6985);
                         }
-                        walletAdminLocked = false;
+                        if (p1 == 0x03) {
+                            setActiveWalletPin(new String(cdata, 8, 6, StandardCharsets.UTF_8));
+                        } else {
+                            // Unblock keeps the student's own wallet PIN
+                            walletAdminLocked = false;
+                        }
                         walletPinTries = 3;
-                        setActiveWalletPin("123456");
                         walletPinValidated = false;
                     }
                     saveCurrentCardRuntimeState();
@@ -8524,7 +9006,7 @@ public class BridgeServer {
                             pinTriesRemaining--;
                             pinValidated = false;
                             if (pinTriesRemaining == 0) {
-                                adminLocked = true;
+                                // Like the applet: wrong PINs block the PIN only; the counter lock stays off
                                 DatabaseManager.updateCardLockState(activeCardId, true);
                             }
                             saveCurrentCardRuntimeState();
@@ -8544,7 +9026,6 @@ public class BridgeServer {
                             pinValidated = false;
                             pinTriesRemaining = Math.max(0, pinTriesRemaining - 1);
                             if (pinTriesRemaining == 0) {
-                                adminLocked = true;
                                 DatabaseManager.updateCardLockState(activeCardId, true);
                             }
                             saveCurrentCardRuntimeState();
@@ -8556,7 +9037,7 @@ public class BridgeServer {
                         return swOnly(0x9000);
                     }
                     case 0x12: {
-                        if (p1 != 0x00 && p1 != 0x01 && p1 != 0x02) {
+                        if (p1 != 0x00 && p1 != 0x01 && p1 != 0x02 && p1 != 0x03) {
                             return swOnly(0x6A86);
                         }
                         if (pukTriesRemaining <= 0) {
@@ -8565,8 +9046,11 @@ public class BridgeServer {
                         }
                         byte[] campusPukRecord = pukRecordOfActiveCard(perCardCampusPuk, "CAMPUS_PUK:");
                         if (campusPukRecord == null) return swOnly(0x6985);
-                        String puk = new String(cdata, StandardCharsets.UTF_8);
-                        if (cdata.length != 8 || !pukMatches(campusPukRecord, "CAMPUS_PUK:", puk)) {
+                        // Like the applet: a card the counter locked cannot be reset by the student
+                        if (p1 == 0x03 && adminLocked) return swOnly(0x6985);
+                        int campusPukLen = p1 == 0x03 ? 14 : 8;
+                        String puk = new String(cdata, 0, Math.min(8, cdata.length), StandardCharsets.UTF_8);
+                        if (cdata.length != campusPukLen || !pukMatches(campusPukRecord, "CAMPUS_PUK:", puk)) {
                             adminSessionValidated = false;
                             pukTriesRemaining = Math.max(0, pukTriesRemaining - 1);
                             saveCurrentCardRuntimeState();
@@ -8593,11 +9077,15 @@ public class BridgeServer {
                             if ("REVOKED".equals(curStatus)) {
                                 return swOnly(0x6985);
                             }
-                            adminLocked = false;
                             pinTriesRemaining = 3;
-                            setActiveCampusPin("123456");
                             pinValidated = false;
-                            DatabaseManager.updateCardUnblockFromApdu(activeCardId);
+                            if (p1 == 0x03) {
+                                setActiveCampusPin(new String(cdata, 8, 6, StandardCharsets.UTF_8));
+                            } else {
+                                // Unblock keeps the student's own PIN
+                                adminLocked = false;
+                                DatabaseManager.updateCardUnblockFromApdu(activeCardId);
+                            }
                         }
                         saveCurrentCardRuntimeState();
                         return swOnly(0x9000);
@@ -8630,8 +9118,9 @@ public class BridgeServer {
                         return withSw(extractRsaModulusBytes(pub), 0x9000);
                     }
                     case 0x14: {
-                        // Like the applet: a locked card does not sign, so it cannot be used to log in
-                        if (adminLocked || pinTriesRemaining == 0) return swOnly(0x6983);
+                        // Like the applet: a card the counter locked does not sign. A card locked by wrong PINs still
+                        // proves itself for the forgotten-PIN flow; the server refuses its login by its status.
+                        if (adminLocked) return swOnly(0x6983);
                         if (cdata.length < 16) return swOnly(0x6700);
                         if (cdata.length > 16 && !pinValidated) return swOnly(0x6982);
                         Signature sig = Signature.getInstance("SHA1withRSA");
