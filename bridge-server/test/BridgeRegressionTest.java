@@ -1407,6 +1407,39 @@ public class BridgeRegressionTest {
             assertTrue("wrong after move", DatabaseManager.authenticateAdmin("legacy_adm", "Old#Pass2") == null);
             exec("DELETE FROM admin_accounts WHERE username = 'legacy_adm'");
         });
+        check("issuing writes only where the admin chose: a blank PC/SC card or a new virtual card", () -> {
+            newCard("123456", false);
+            exec("DELETE FROM cards WHERE student_id = '" + SID + "'");
+            String mounted = card.activeCardId;
+            assertHas(issueTo("", "Nguyễn Văn An", "15/08/2003", 0, ""), "400|", "Hãy chọn nơi ghi thẻ");
+            assertHas(issueTo("NFC", "Nguyễn Văn An", "15/08/2003", 0, ""), "400|", "Hãy chọn nơi ghi thẻ");
+            String noTarget = http("POST", "/api/admin/cards/issue", "{\"studentId\":\"" + SID
+                    + "\",\"fullName\":\"Nguyễn Văn An\",\"dob\":\"15/08/2003\",\"className\":\"CT7C\",\"department\":\"CNTT\"}",
+                    pukAdminToken());
+            assertHas(noTarget, "400|", "Hãy chọn nơi ghi thẻ");
+            // PC/SC chosen with no PC/SC reader: no virtual card is made in its place
+            assertHas(issueTo("PCSC", "Nguyễn Văn An", "15/08/2003", 0, ""), "409|", "Chưa có thẻ trắng trên đầu đọc PC/SC");
+            assertTrue("no DB row", !DatabaseManager.cardExists(SID));
+            assertEquals(mounted, card.activeCardId);
+            assertTrue("no blank virtual card", !card.ephemeralIssuance);
+            // a virtual card chosen while a PC/SC card is in: the chip is left alone
+            FakeReader r = insertChip(0);
+            String chipKey = r.chip.rsaKeyPair.getPublic().toString();
+            assertHas(issueTo("VIRTUAL", "Nguyễn Văn An", "15/08/2003", 0, ""), "409|", "Rút thẻ thật ra");
+            assertEquals(chipKey, r.chip.rsaKeyPair.getPublic().toString());
+            assertEquals(mounted, card.activeCardId);
+            // Edge: lower case still names a target, and a virtual card is made with no PC/SC reader
+            pcsc().detach();
+            field("virtualCardInserted").set(null, true);
+            exec("DELETE FROM cards WHERE student_id = '" + SID + "'");
+            assertHas(issueTo("virtual", "Nguyễn Văn An", "15/08/2003", 0, ""), "200|", "thẻ ảo mới");
+            assertEquals(SID, card.activeCardId);
+            assertTrue("issued card is not a blank any more", !card.ephemeralIssuance);
+            Method m = BridgeServer.class.getDeclaredMethod("buildPcLoaderHtml");
+            m.setAccessible(true);
+            assertHas((String) m.invoke(null), "name='admIssueTarget' value='PCSC'", "name='admIssueTarget' value='VIRTUAL'",
+                    "target:target");
+        });
         check("the web console refuses a bad or duplicate new card before it touches the reader", () -> {
             newCard("123456", false);
             String mounted = card.activeCardId;
@@ -3070,9 +3103,14 @@ public class BridgeRegressionTest {
 
     /** POST /api/admin/cards/issue for SID. */
     private static String issue(String name, String dob, long balance, String photo) throws Exception {
+        return issueTo(pcsc().isAttached() ? "PCSC" : "VIRTUAL", name, dob, balance, photo);
+    }
+
+    /** POST /api/admin/cards/issue for SID with the target the admin chose. */
+    private static String issueTo(String target, String name, String dob, long balance, String photo) throws Exception {
         return adminCard("issueCard", new Class<?>[]{String.class, String.class, String.class, String.class,
-                String.class, long.class, String.class, String.class, String.class},
-                SID, name, dob, "CT7C", "Công nghệ thông tin", balance, photo, "admin", "ADMIN");
+                String.class, long.class, String.class, String.class, String.class, String.class},
+                SID, name, dob, "CT7C", "Công nghệ thông tin", balance, photo, target, "admin", "ADMIN");
     }
 
     /** POST /api/admin/cards/update for SID. */

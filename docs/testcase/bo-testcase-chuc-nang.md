@@ -23,7 +23,7 @@ Ngày chạy: 10/12/2026. Người chạy: Claude Code (tự chạy, không có 
 
 | Tổng | PASS | FAIL | NOT RUN |
 |---|---|---|---|
-| 106 | 85 | 0 | 21 (5 NOT RUN + 16 chưa chạy / chưa chạy lại thủ công sau thay đổi 13/12/2026) |
+| 107 | 86 | 0 | 21 (5 NOT RUN + 16 chưa chạy / chưa chạy lại thủ công sau thay đổi 13/12/2026) |
 
 ## A. Web Console – quản trị viên
 
@@ -40,6 +40,7 @@ Ngày chạy: 10/12/2026. Người chạy: Claude Code (tự chạy, không có 
 | WC-10 | Ví – quầy tài vụ | Nạp 50.000 đ tại quầy | HTTP 200, số dư 150.000 | 200 {"ok":true,"studentId":"CT990001","balanceBefore":100000,"balanceAfter":150000,"txRef":"FT457028118442","message":"Nạp tiền tại quầy thành công!"} | **PASS** |
 | WC-11 | Ví – quầy tài vụ | Nạp số tiền không hợp lệ (1.500 đ) | HTTP 400, số dư không đổi | Sau sửa: 400 INVALID_AMOUNT "Số tiền nạp phải là bội số của 1.000 đ…", số dư không đổi; 999 đ bị từ chối, 1.000 đ được nhận; nhánh đầu đọc thật cũng từ chối 1.500 đ (BridgeRegressionTest "WC-11"; chạy lại qua HTTP: 1.500 đ và 999 đ → 400, 1.000 đ → 200, số dư 152.000 → 153.000). Lần chạy đầu: 200, nhận 1.500 đ | **PASS** |
 | WC-05 | Phát hành thẻ | Phát hành thẻ mới (họ tên tiếng Việt có dấu), số dư đầu 100.000 đ | HTTP 200, có PIN mặc định; **không hiện mã PUK** (PUK riêng do máy chủ giữ); họ tên lưu đúng dấu | Chưa chạy lại thủ công sau thay đổi 13/12/2026; regression test tự động "issuing and reissuing never hand the card PUK to the web console": PASS | **CHƯA CHẠY LẠI** |
+| WC-05b | Phát hành thẻ | Chọn nơi ghi thẻ: "Thẻ trắng trên đầu đọc PC/SC" hoặc "Tạo thẻ ảo mới" | Không chọn / giá trị lạ → 400; chọn PC/SC khi không có đầu đọc → 409, không tạo thẻ ảo thay thế, không có dòng DB; chọn thẻ ảo khi đang có thẻ thật → 409, chip không bị đổi; chọn thẻ ảo khi không có đầu đọc → 200, thẻ mới đang được chạm trong Ví thẻ ảo | Regression test "issuing writes only where the admin chose...": PASS (13/12/2026). Chạy test với mã cũ chỉ FAIL vì sai chữ ký hàm (NoSuchMethodException), chưa so được hành vi. Giao diện chưa thử thủ công | **PASS** |
 | WC-12 | Quản lý thẻ | Trang quản trị không còn gắn thẻ ảo (đã chuyển sang Ví thẻ ảo) | Không còn nút "Đặt thẻ lên đầu đọc ảo", ô chọn thẻ ở Thư viện/EEPROM, nút "Nạp thẻ lên đầu đọc"; POST `/api/admin/cards/mount` và `/api/activate-card` → 404; nút "Ghi lên thẻ trắng" vẫn còn khi có thẻ trắng trên đầu đọc PC/SC | Regression test "the admin console no longer puts virtual cards on the reader": PASS (13/12/2026); với mã cũ test FAIL | **PASS** |
 | WC-13 | Quản lý thẻ | Sửa hồ sơ với mật khẩu xác nhận sai | HTTP 403, hồ sơ không đổi | 403 {"ok":false,"message":"Mật khẩu quản trị không đúng."} | **PASS** |
 | WC-14 | Quản lý thẻ | Sửa hồ sơ (tên, lớp, điểm RL) với mật khẩu đúng | HTTP 200; chi tiết có tên mới, lớp CT9B, điểm 90; mustChangePin vẫn true | 200 {"ok":true,"message":"Đã cập nhật hồ sơ thẻ CT990002."} | **PASS** |
@@ -167,7 +168,7 @@ Ngày chạy: 10/12/2026. Người chạy: Claude Code (tự chạy, không có 
 
 | ID | Nhóm | Chức năng / bước | Kết quả mong đợi | Kết quả thực tế | KQ |
 |---|---|---|---|---|---|
-| AUTO-01 | Kiểm thử tự động | Bộ hồi quy bridge (BridgeRegressionTest) | 0 failed | bridge-server\run-tests.bat → total=149 passed=149 failed=0 (13/12/2026, thêm test Quên PIN / mở khóa giữ PIN / sinh viên tự đổi email / gỡ QR định danh / Ví thẻ ảo; bỏ tạm khóa ví) | **PASS** |
+| AUTO-01 | Kiểm thử tự động | Bộ hồi quy bridge (BridgeRegressionTest) | 0 failed | bridge-server\run-tests.bat → total=150 passed=150 failed=0 (13/12/2026, thêm test Quên PIN / mở khóa giữ PIN / sinh viên tự đổi email / gỡ QR định danh / Ví thẻ ảo / chọn nơi phát hành thẻ; bỏ tạm khóa ví) | **PASS** |
 | AUTO-02 | Kiểm thử tự động | Unit test app Android | 0 failures | gradlew :app:testDebugUnitTest → BUILD SUCCESSFUL; 82 test, 0 failure, 0 error (13/12/2026) | **PASS** |
 | AUTO-03 | Kiểm thử tự động | Script kiểm thử applet trên JCIDE | Các APDU trả 9000 | NOT RUN: cần mở JCIDE (giao diện), không chạy được từ dòng lệnh | **NOT RUN** |
 

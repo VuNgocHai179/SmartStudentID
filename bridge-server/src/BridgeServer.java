@@ -633,7 +633,8 @@ public class BridgeServer {
             switch (path) {
                 case "/api/admin/cards/issue":
                     result = issueCard(sid, fullName, dob, className, department,
-                            extractJsonLong(body, "initialBalance", 0L), avatar, staff.username, staff.role);
+                            extractJsonLong(body, "initialBalance", 0L), avatar,
+                            extractJsonString(body, "target"), staff.username, staff.role);
                     break;
                 case "/api/admin/cards/update":
                     result = updateCardInfo(sid, fullName, dob, className, department,
@@ -3169,10 +3170,27 @@ public class BridgeServer {
         return mounted.getKey() == 200 ? null : extractJsonString(mounted.getValue(), "message");
     }
 
-    /** Issues a new student card: the blank card on the reader (virtual when there is no PC/SC card) and the DB row. */
+    /** Where a new card is written: a blank card on the PC/SC reader, or a new card in the virtual card wallet. */
+    static final String ISSUE_TARGET_PCSC = "PCSC";
+    static final String ISSUE_TARGET_VIRTUAL = "VIRTUAL";
+
+    /**
+     * Issues a new student card onto the target the admin chose, and the DB row. A target that is not there is
+     * refused rather than replaced by the other one, so a card never lands where the admin did not mean.
+     */
     static synchronized Map.Entry<Integer, String> issueCard(String sid, String fullName, String dob, String className,
                                                             String department, long initialBalance, String avatarBase64,
-                                                            String actor, String role) {
+                                                            String target, String actor, String role) {
+        String where = target == null ? "" : target.trim().toUpperCase(Locale.ROOT);
+        if (!ISSUE_TARGET_PCSC.equals(where) && !ISSUE_TARGET_VIRTUAL.equals(where)) {
+            return adminCardResult(400, "Hãy chọn nơi ghi thẻ: thẻ trắng trên đầu đọc PC/SC hoặc thẻ ảo mới.");
+        }
+        if (ISSUE_TARGET_PCSC.equals(where) && !cardReader.isAttached()) {
+            return adminCardResult(409, "Chưa có thẻ trắng trên đầu đọc PC/SC. Đặt thẻ trắng lên đầu đọc, hoặc chọn Tạo thẻ ảo mới.");
+        }
+        if (ISSUE_TARGET_VIRTUAL.equals(where) && cardReader.isAttached()) {
+            return adminCardResult(409, "Đầu đọc PC/SC đang có thẻ thật. Rút thẻ thật ra để tạo thẻ ảo, hoặc chọn Thẻ trắng trên đầu đọc PC/SC.");
+        }
         String error = cardProfileError(sid, fullName, dob, className, department);
         if (error != null) return adminCardResult(400, error);
         if (initialBalance < 0 || initialBalance > MAX_WALLET_BALANCE || initialBalance % 1000 != 0) {
@@ -3219,7 +3237,9 @@ public class BridgeServer {
         DatabaseManager.insertAdminAuditLog(actor, role, "ISSUE_CARD", sid,
                 "Phát hành thẻ mới: " + sid + " (" + fullName + ")");
         tapEventId = System.currentTimeMillis();
-        return adminCardResult(200, "Đã phát hành thẻ cho " + fullName + " (" + sid + "). PIN mặc định: " + DEFAULT_PIN + ", sinh viên phải đổi PIN ở lần đăng nhập đầu. Mã PUK riêng của thẻ do máy chủ giữ; khi thẻ bị khóa, mở khóa trong Quản lý thẻ bằng mật khẩu quản trị.");
+        return adminCardResult(200, "Đã phát hành thẻ cho " + fullName + " (" + sid + ")"
+                + (ISSUE_TARGET_VIRTUAL.equals(where) ? " lên thẻ ảo mới, thẻ đang được chạm vào điện thoại trong Ví thẻ ảo" : " lên thẻ trắng trên đầu đọc PC/SC")
+                + ". PIN mặc định: " + DEFAULT_PIN + ", sinh viên phải đổi PIN ở lần đăng nhập đầu. Mã PUK riêng của thẻ do máy chủ giữ; khi thẻ bị khóa, mở khóa trong Quản lý thẻ bằng mật khẩu quản trị.");
     }
 
     /**
@@ -5723,6 +5743,9 @@ public class BridgeServer {
             .adm-action{border:1px solid var(--line);background:var(--bg);border-radius:12px;padding:16px;margin-bottom:16px;}
             .adm-action h4{margin:0 0 10px;font-size:15px;}
             .adm-act-row{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-top:12px;}
+            .adm-target{border:1px solid var(--line,#e2e8f0);border-radius:10px;padding:8px 12px 10px;margin:12px 0 0;display:flex;flex-wrap:wrap;gap:6px 18px;}
+            .adm-target legend{font-size:13px;color:var(--muted,#64748b);padding:0 4px;}
+            .adm-target label{display:flex;align-items:center;gap:6px;cursor:pointer;}
             .adm-presets{display:flex;flex-wrap:wrap;gap:8px;margin:8px 0 12px;}
             .adm-note{font-size:13px;padding:9px 12px;border-radius:8px;margin-top:10px;}
             .adm-note.ok{background:var(--ok-50);color:var(--ok);}
@@ -6222,7 +6245,7 @@ public class BridgeServer {
             </section>
             <section id='tab-issue' class='tab-panel'>
               <div class='panel-card'>
-                <div class='panel-head'><div><h2 class='panel-title'>Phát hành thẻ mới</h2><div class='panel-sub'>Thẻ được ghi lên thẻ trắng trên đầu đọc PC/SC, hoặc lên thẻ ảo khi không có đầu đọc. PIN mặc định 123456.</div></div></div>
+                <div class='panel-head'><div><h2 class='panel-title'>Phát hành thẻ mới</h2><div class='panel-sub'>Chọn nơi ghi thẻ: thẻ trắng trên đầu đọc PC/SC, hoặc một thẻ ảo mới trong Ví thẻ ảo. PIN mặc định 123456.</div></div></div>
                 <div class='adm-issue'>
                   <div>
                     <div class='adm-grid'>
@@ -6234,6 +6257,10 @@ public class BridgeServer {
                       <label class='field'>Khoa<select id='admIssueDept' class='ctl'></select></label>
                       <label class='field'>Số dư ban đầu (đ)<input id='admIssueBalance' class='ctl' type='number' min='0' max='50000000' step='1000' value='0'/></label>
                     </div>
+                    <fieldset class='adm-target'><legend>Ghi thẻ lên</legend>
+                      <label><input type='radio' name='admIssueTarget' value='PCSC'/> Thẻ trắng trên đầu đọc PC/SC</label>
+                      <label><input type='radio' name='admIssueTarget' value='VIRTUAL'/> Tạo thẻ ảo mới (Ví thẻ ảo)</label>
+                    </fieldset>
                     <div class='adm-act-row'><button id='admIssueBtn' class='btn-primary' onclick='admDoIssue(this)'>Phát hành thẻ</button><button class='btn-soft' onclick='admResetIssue()'>Nhập lại</button></div>
                     <div id='admIssueResult'></div>
                   </div>
@@ -6514,7 +6541,8 @@ public class BridgeServer {
               document.getElementById('admIssueBalance').value='0';document.getElementById('admIssueFile').value='';
               document.getElementById('admIssueResult').innerHTML='';admIssueHasPhoto=false;admIssuePlaceholder();
             }
-            function admInitIssueForm(){const dobEl=document.getElementById('admIssueDob');if(dobEl){const b=admDobBounds();dobEl.min=b.min;dobEl.max=b.max;}const sel=document.getElementById('admIssueDept');if(sel&&!sel.options.length)sel.innerHTML=admDeptOptions('');if(!admIssueAvatarB64)admIssuePlaceholder();}
+            function admInitIssueForm(){const dobEl=document.getElementById('admIssueDob');if(dobEl){const b=admDobBounds();dobEl.min=b.min;dobEl.max=b.max;}const sel=document.getElementById('admIssueDept');if(sel&&!sel.options.length)sel.innerHTML=admDeptOptions('');if(!admIssueAvatarB64)admIssuePlaceholder();if(!document.querySelector("input[name='admIssueTarget']:checked"))admIssueTarget(blankChip?'PCSC':'VIRTUAL');}
+            function admIssueTarget(v){const el=document.querySelector("input[name='admIssueTarget'][value='"+v+"']");if(el)el.checked=true;}
             async function admDoIssue(btn){
               const out=document.getElementById('admIssueResult');const bad=t=>{out.innerHTML=admNote(t,'bad');};
               const sid=admVal('admIssueSid');const name=admVal('admIssueName');const dobIso=admVal('admIssueDob');const cls=admVal('admIssueClass');const bal=Number(admVal('admIssueBalance')||'0');
@@ -6523,9 +6551,10 @@ public class BridgeServer {
               const dobErr=admDobError(dobIso);if(dobErr)return bad(dobErr);const dob=admIsoToDob(dobIso);
               if(!cls)return bad('Vui lòng nhập lớp.');
               if(!(Number.isInteger(bal)&&bal>=0&&bal<=ADM_MAX_BALANCE&&bal%1000===0))return bad('Số dư ban đầu từ 0 đến 50.000.000 đ và là bội số của 1.000.');
+              const targetEl=document.querySelector("input[name='admIssueTarget']:checked");if(!targetEl)return bad('Hãy chọn nơi ghi thẻ: thẻ trắng trên đầu đọc PC/SC hoặc thẻ ảo mới.');const target=targetEl.value;
               if(!admIssueAvatarB64)await admIssuePlaceholder();
-              out.innerHTML=admNote('Đang ghi thẻ, vui lòng giữ thẻ trên đầu đọc...','info');
-              const res=await admBusy(btn,()=>admPost('/api/admin/cards/issue',{studentId:sid,fullName:name,dob:dob,className:cls,department:admVal('admIssueDept'),initialBalance:bal,email:admVal('admIssueEmail'),avatarBase64:admIssueAvatarB64}));
+              out.innerHTML=admNote(target==='PCSC'?'Đang ghi thẻ, vui lòng giữ thẻ trắng trên đầu đọc...':'Đang tạo thẻ ảo mới...','info');
+              const res=await admBusy(btn,()=>admPost('/api/admin/cards/issue',{studentId:sid,fullName:name,dob:dob,className:cls,department:admVal('admIssueDept'),initialBalance:bal,email:admVal('admIssueEmail'),avatarBase64:admIssueAvatarB64,target:target}));
               if(!admSucceeded(res))return bad(admMsg(res,'Phát hành thẻ thất bại.'));
               out.innerHTML=admNote(admMsg(res,'Đã phát hành thẻ '+sid+'. PIN mặc định 123456, sinh viên phải đổi PIN ở lần đăng nhập đầu.'),'ok');
               admToast('Đã phát hành thẻ '+sid+'.',true);admLoadCards();
