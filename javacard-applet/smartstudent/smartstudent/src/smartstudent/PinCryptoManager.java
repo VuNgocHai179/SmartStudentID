@@ -322,7 +322,8 @@ class PinCryptoManager {
         byte p1 = buffer[ISO7816.OFFSET_P1];
         if (p1 != ApduConstants.P1_PUK_UNBLOCK
                 && p1 != ApduConstants.P1_PUK_LOCK
-                && p1 != ApduConstants.P1_PUK_ADMIN_SESSION) {
+                && p1 != ApduConstants.P1_PUK_ADMIN_SESSION
+                && p1 != ApduConstants.P1_PUK_RESET_PIN) {
             ISOException.throwIt(ISO7816.SW_INCORRECT_P1P2);
         }
         try {
@@ -335,9 +336,17 @@ class PinCryptoManager {
             if (puk.getTriesRemaining() == (byte) 0) {
                 ISOException.throwIt(ApduConstants.SW_PUK_BLOCKED);
             }
+            // A card the counter locked stays locked: only staff can lift it, the student cannot reset past it
+            boolean resetPin = (p1 == ApduConstants.P1_PUK_RESET_PIN);
+            if (resetPin && adminLocked) {
+                ISOException.throwIt(ISO7816.SW_CONDITIONS_NOT_SATISFIED);
+            }
 
             // A wrong length is checked as an empty PUK, so it costs a try like a wrong value
-            byte checkLen = (len == ApduConstants.PUK_SIZE) ? ApduConstants.PUK_SIZE : (byte) 0;
+            short expectedLen = resetPin
+                    ? (short) (ApduConstants.PUK_SIZE + ApduConstants.PIN_SIZE)
+                    : (short) ApduConstants.PUK_SIZE;
+            byte checkLen = (len == expectedLen) ? ApduConstants.PUK_SIZE : (byte) 0;
             if (!puk.check(buffer, ISO7816.OFFSET_CDATA, checkLen)) {
                 byte triesLeft = puk.getTriesRemaining();
                 if (triesLeft == (byte) 0) {
@@ -356,6 +365,15 @@ class PinCryptoManager {
                 return;
             }
 
+            if (p1 == ApduConstants.P1_PUK_UNBLOCK) {
+                // Unblock keeps the student's own PIN: only the lock and the try counter are cleared
+                JCSystem.beginTransaction();
+                adminLocked = false;
+                pin.resetAndUnblock();
+                JCSystem.commitTransaction();
+                return;
+            }
+
             deriveKeyHash(PUK_KEY_DOMAIN, buffer, ISO7816.OFFSET_CDATA, ApduConstants.PUK_SIZE);
             unwrapDataKey(wrappedDekByPuk);
 
@@ -364,14 +382,14 @@ class PinCryptoManager {
                 return;
             }
 
-            // Unblock: the default PIN gets the same data key, so the profile stays readable
-            deriveKeyHash(null, defaultPin, (short) 0, (short) defaultPin.length);
+            // Reset PIN (forgotten PIN): the new PIN gets the same data key, so the profile stays readable
+            short newPinOffset = (short) (ISO7816.OFFSET_CDATA + ApduConstants.PUK_SIZE);
+            deriveKeyHash(null, buffer, newPinOffset, (short) ApduConstants.PIN_SIZE);
             wrapDataKey(null);
             JCSystem.beginTransaction();
             try {
-                adminLocked = false;
                 pin.resetAndUnblock();
-                pin.update(defaultPin, (short) 0, (byte) defaultPin.length);
+                pin.update(buffer, newPinOffset, ApduConstants.PIN_SIZE);
                 Util.arrayCopy(keyScratch, ApduConstants.AES_KEY_SIZE, wrappedDekByPin, (short) 0,
                         ApduConstants.AES_KEY_SIZE);
                 JCSystem.commitTransaction();
@@ -481,8 +499,9 @@ class PinCryptoManager {
      * Shorter data is refused: attendance (10 bytes) and library (6 bytes) receipts come only from INS 0x31/0x32.
      */
     void handleSignChallenge(APDU apdu) {
-        if (adminLocked || pin.getTriesRemaining() == (byte) 0) {
-            // A locked card proves nothing about its holder, so it does not sign a login challenge
+        if (adminLocked) {
+            // A card the counter locked does not sign. A card locked by wrong PINs still proves that it is the
+            // registered card, for the forgotten-PIN flow; the server refuses its login by the card status.
             ISOException.throwIt(ApduConstants.SW_AUTH_BLOCKED);
         }
         byte[] buffer = apdu.getBuffer();

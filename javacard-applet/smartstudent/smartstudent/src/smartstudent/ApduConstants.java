@@ -40,6 +40,8 @@ final class ApduConstants {
     static final byte P1_PUK_UNBLOCK = (byte) 0x00;
     static final byte P1_PUK_LOCK = (byte) 0x01;
     static final byte P1_PUK_ADMIN_SESSION = (byte) 0x02;
+    /** INS 0x12 P1=03: data = PUK(8) || new PIN(6); refused with 6985 while the card is admin-locked. */
+    static final byte P1_PUK_RESET_PIN = (byte) 0x03;
 
     static final byte P1_RSA_GEN_AND_GET_MOD = (byte) 0x00;
     static final byte P1_RSA_GET_MOD = (byte) 0x01;

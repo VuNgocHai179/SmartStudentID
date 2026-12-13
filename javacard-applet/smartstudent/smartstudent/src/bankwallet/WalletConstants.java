@@ -25,6 +25,8 @@ final class WalletConstants {
 
     static final byte P1_PUK_UNBLOCK = (byte) 0x00;
     static final byte P1_PUK_LOCK = (byte) 0x01;
+    /** INS 0x12 P1=03: data = PUK(8) || new PIN(6); refused with 6985 while the wallet is admin-locked. */
+    static final byte P1_PUK_RESET_PIN = (byte) 0x03;
 
     static final byte P1_SET_PUK = (byte) 0x00;
     static final byte P1_SET_ISSUER_MODULUS = (byte) 0x01;

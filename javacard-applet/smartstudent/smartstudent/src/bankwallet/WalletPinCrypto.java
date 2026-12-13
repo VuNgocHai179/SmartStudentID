@@ -193,7 +193,8 @@ class WalletPinCrypto {
     void handleUnblockByPuk(APDU apdu) {
         byte[] buffer = apdu.getBuffer();
         byte p1 = buffer[ISO7816.OFFSET_P1];
-        if (p1 != WalletConstants.P1_PUK_UNBLOCK && p1 != WalletConstants.P1_PUK_LOCK) {
+        if (p1 != WalletConstants.P1_PUK_UNBLOCK && p1 != WalletConstants.P1_PUK_LOCK
+                && p1 != WalletConstants.P1_PUK_RESET_PIN) {
             ISOException.throwIt(ISO7816.SW_INCORRECT_P1P2);
         }
         try {
@@ -205,9 +206,17 @@ class WalletPinCrypto {
             if (puk.getTriesRemaining() == (byte) 0) {
                 ISOException.throwIt(WalletConstants.SW_PUK_BLOCKED);
             }
+            // A wallet the counter locked stays locked: only staff can lift it
+            boolean resetPin = (p1 == WalletConstants.P1_PUK_RESET_PIN);
+            if (resetPin && adminLocked) {
+                ISOException.throwIt(ISO7816.SW_CONDITIONS_NOT_SATISFIED);
+            }
 
             // A wrong length is checked as an empty PUK, so it costs a try like a wrong value
-            byte checkLen = (len == WalletConstants.PUK_SIZE) ? WalletConstants.PUK_SIZE : (byte) 0;
+            short expectedLen = resetPin
+                    ? (short) (WalletConstants.PUK_SIZE + WalletConstants.PIN_SIZE)
+                    : (short) WalletConstants.PUK_SIZE;
+            byte checkLen = (len == expectedLen) ? WalletConstants.PUK_SIZE : (byte) 0;
             if (!puk.check(buffer, ISO7816.OFFSET_CDATA, checkLen)) {
                 byte triesLeft = puk.getTriesRemaining();
                 if (triesLeft == (byte) 0) {
@@ -221,10 +230,14 @@ class WalletPinCrypto {
             if (p1 == WalletConstants.P1_PUK_LOCK) {
                 adminLocked = true;
                 pin.reset();
+            } else if (resetPin) {
+                pin.resetAndUnblock();
+                pin.update(buffer, (short) (ISO7816.OFFSET_CDATA + WalletConstants.PUK_SIZE),
+                        WalletConstants.PIN_SIZE);
             } else {
+                // Unblock keeps the student's own wallet PIN
                 adminLocked = false;
                 pin.resetAndUnblock();
-                pin.update(defaultPin, (short) 0, (byte) defaultPin.length);
             }
             JCSystem.commitTransaction();
         } finally {
