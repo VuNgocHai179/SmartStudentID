@@ -294,6 +294,14 @@
                         app:icon="@drawable/ic_refresh" />
                 </LinearLayout>
 
+                <TextView
+                    android:id="@+id/tvActivityLogReadAt"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="6dp"
+                    android:text="Chưa đọc từ thẻ"
+                    android:textAppearance="@style/TextAppearance.SmartID.Caption" />
+
                 <LinearLayout
                     android:id="@+id/llActivityLogList"
                     android:layout_width="match_parent"

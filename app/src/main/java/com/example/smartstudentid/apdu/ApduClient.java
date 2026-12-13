@@ -1137,13 +1137,15 @@ public class ApduClient {
             JsonObject obj = JsonParser.parseString(respText).getAsJsonObject();
             long remoteTapId = obj.has("tapEventId") ? obj.get("tapEventId").getAsLong() : 0L;
             String studentInfo = obj.has("activeStudentInfo") ? obj.get("activeStudentInfo").getAsString() : "";
-            boolean cardPresent = !obj.has("cardPresent") || obj.get("cardPresent").getAsBoolean();
+            // A card tapped at the library counter is not on this phone
+            boolean cardPresent = (!obj.has("cardPresent") || obj.get("cardPresent").getAsBoolean())
+                    && !"COUNTER".equals(cardSlotOf(obj));
             boolean identified = cardPresent && studentInfo.contains("|");
             readerStudentInfo = identified ? studentInfo : "";
             readerProblem = identified ? null : cardPresent
                     ? "Thẻ trên đầu đọc chưa được cấp cho sinh viên nào." : CardResponse.NO_CARD_MESSAGE;
 
-            if (lastSeenTapEventId == -1L) {
+            if (lastSeenTapEventId == -1L || "COUNTER".equals(cardSlotOf(obj))) {
                 lastSeenTapEventId = remoteTapId;
                 return false;
             }
@@ -1154,5 +1156,58 @@ public class ApduClient {
         } catch (Exception ignored) {
         }
         return false;
+    }
+
+    /** Where the bridge says the card is: PHONE, COUNTER, PHYSICAL (a PC/SC card, for both), or "" for none. */
+    private static String cardSlotOf(JsonObject status) {
+        return status.has("cardSlot") && !status.get("cardSlot").isJsonNull() ? status.get("cardSlot").getAsString() : "";
+    }
+
+    /**
+     * Tells the bridge this phone waits for a card, so the virtual card wallet lights up its phone side and a card
+     * left there by the last action is taken off. Returns the tap event the new card must come after, or -1 when
+     * no bridge answers.
+     */
+    public long startPhoneCardWait(String purpose) {
+        HttpJsonResult res = postJsonWithResult("/api/card-wait", "{\"slot\":\"PHONE\",\"action\":\"START\",\"purpose\":\""
+                + escapeJsonString(purpose) + "\"}");
+        if (!res.isOk()) return -1L;
+        try {
+            JsonObject obj = JsonParser.parseString(res.body).getAsJsonObject();
+            return obj.has("tapEventId") ? obj.get("tapEventId").getAsLong() : 0L;
+        } catch (Exception e) {
+            return 0L;
+        }
+    }
+
+    /** Keeps the phone's wait alive on the wallet page; it never takes a card off. */
+    public void refreshPhoneCardWait(String purpose) {
+        postJsonSilently("/api/card-wait", "{\"slot\":\"PHONE\",\"action\":\"REFRESH\",\"purpose\":\""
+                + escapeJsonString(purpose) + "\"}");
+    }
+
+    /** Ends the phone's wait. When done, the virtual card on the phone is taken off as the student would. */
+    public void finishPhoneCardWait(boolean done) {
+        postJsonSilently("/api/card-wait", "{\"slot\":\"PHONE\",\"action\":\"" + (done ? "DONE" : "CANCEL") + "\"}");
+    }
+
+    /**
+     * True when a card is there for the phone: a PC/SC card, or a virtual card tapped on the phone after the given
+     * tap event. A card on the library counter does not count.
+     */
+    public boolean phoneCardTappedSince(long sinceTapEventId) {
+        String respText = getJsonSilently("/api/status");
+        if (respText == null || respText.isEmpty()) return false;
+        try {
+            JsonObject obj = JsonParser.parseString(respText).getAsJsonObject();
+            boolean cardPresent = !obj.has("cardPresent") || obj.get("cardPresent").getAsBoolean();
+            if (!cardPresent) return false;
+            String slot = cardSlotOf(obj);
+            if ("PHYSICAL".equals(slot)) return true;
+            long tapId = obj.has("tapEventId") ? obj.get("tapEventId").getAsLong() : 0L;
+            return "PHONE".equals(slot) && tapId > sinceTapEventId;
+        } catch (Exception e) {
+            return false;
+        }
     }
 }

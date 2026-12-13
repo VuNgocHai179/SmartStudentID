@@ -326,6 +326,51 @@ public class ApduClientTransportTest {
     }
 
     @Test
+    public void phoneWaitsForACardTappedOnThePhoneNotOnTheCounter() {
+        cardAnswers.put("\"action\":\"START\"", "{\"slot\":\"PHONE\",\"waiting\":true,\"tapEventId\":7}");
+        long since = client.startPhoneCardWait("Diem danh INT1");
+        assertEquals(7L, since);
+        assertTrue(requestLines.stream().anyMatch(l -> l.contains("POST /api/card-wait")));
+        assertTrue(requests.stream().anyMatch(r -> r.contains("\"slot\":\"PHONE\"") && r.contains("\"action\":\"START\"")
+                && r.contains("\"purpose\":\"Diem danh INT1\"")));
+
+        statusJson = "{\"tapEventId\":7,\"cardPresent\":true,\"cardSlot\":\"PHONE\"}";
+        assertFalse("the card from before is not a new tap", client.phoneCardTappedSince(since));
+        statusJson = "{\"tapEventId\":8,\"cardPresent\":true,\"cardSlot\":\"COUNTER\"}";
+        assertFalse("a card on the library counter is not on the phone", client.phoneCardTappedSince(since));
+        statusJson = "{\"tapEventId\":9,\"cardPresent\":true,\"cardSlot\":\"PHONE\"}";
+        assertTrue(client.phoneCardTappedSince(since));
+        statusJson = "{\"tapEventId\":3,\"cardPresent\":true,\"cardSlot\":\"PHYSICAL\"}";
+        assertTrue("a PC/SC card answers the phone at once", client.phoneCardTappedSince(since));
+
+        client.finishPhoneCardWait(true);
+        assertTrue(requests.stream().anyMatch(r -> r.contains("\"slot\":\"PHONE\"") && r.contains("\"action\":\"DONE\"")));
+        client.finishPhoneCardWait(false);
+        assertTrue(requests.stream().anyMatch(r -> r.contains("\"action\":\"CANCEL\"")));
+    }
+
+    @Test
+    public void noBridgeMeansNoWaitForACard() throws Exception {
+        server.close();
+        assertEquals(-1L, client.startPhoneCardWait("Vi"));
+        assertFalse(client.phoneCardTappedSince(0L));
+    }
+
+    @Test
+    public void loginPollIgnoresACardTappedAtTheCounter() {
+        String info = "CT070301|An|01/01/2003|CT7C|CNTT";
+        statusJson = "{\"tapEventId\":5,\"cardPresent\":true,\"cardSlot\":\"PHONE\",\"activeStudentInfo\":\"" + info + "\"}";
+        client.pollBridgeCardTapEvent();
+        statusJson = "{\"tapEventId\":6,\"cardPresent\":true,\"cardSlot\":\"COUNTER\",\"activeStudentInfo\":\"" + info + "\"}";
+        assertFalse(client.pollBridgeCardTapEvent());
+        assertEquals("", client.getReaderStudentInfo());
+        assertEquals(CardResponse.NO_CARD_MESSAGE, client.getReaderProblem());
+        statusJson = "{\"tapEventId\":7,\"cardPresent\":true,\"cardSlot\":\"PHONE\",\"activeStudentInfo\":\"" + info + "\"}";
+        assertTrue(client.pollBridgeCardTapEvent());
+        assertEquals(info, client.getReaderStudentInfo());
+    }
+
+    @Test
     public void pollNamesOnlyTheStudentWhoseCardIsOnTheReader() throws Exception {
         String info = "CT070301|An|01/01/2003|CT7C|CNTT";
         statusJson = "{\"tapEventId\":5,\"cardPresent\":true,\"activeStudentInfo\":\"" + info + "\"}";

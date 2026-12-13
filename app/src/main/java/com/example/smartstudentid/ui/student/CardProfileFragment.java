@@ -1,5 +1,6 @@
 package com.example.smartstudentid.ui.student;
 
+import com.example.smartstudentid.ui.CardTapPrompt;
 import android.app.Dialog;
 import android.content.Context;
 import android.graphics.Bitmap;
@@ -129,7 +130,8 @@ public class CardProfileFragment extends Fragment {
         View btnOpenEditProfileDialog = view.findViewById(R.id.btnOpenEditProfileDialog);
         View btnOpenChangePinDialog = view.findViewById(R.id.btnOpenChangePinDialog);
 
-        btnReloadFromChip.setOnClickListener(v -> reloadProfileAndAvatarFromCard());
+        btnReloadFromChip.setOnClickListener(v -> CardTapPrompt.require(requireContext(),
+                "Đọc lại thông tin thẻ", this::reloadProfileAndAvatarFromCard));
         if (btnOpenEditProfileDialog != null) {
             btnOpenEditProfileDialog.setVisibility(View.GONE);
             btnOpenEditProfileDialog.setClickable(false);
@@ -303,6 +305,11 @@ public class CardProfileFragment extends Fragment {
                     Toast.LENGTH_SHORT).show();
             return;
         }
+        CardTapPrompt.require(requireContext(), "Ghi ảnh chân dung lên thẻ", () -> uploadPickedAvatar(uri));
+    }
+
+    private void uploadPickedAvatar(Uri uri) {
+        if (!isAdded()) return;
         avatarUploadInProgress = true;
         tvProfileSyncStatus.setText("Đang cập nhật ảnh chân dung...");
         Context appContext = requireContext().getApplicationContext();
@@ -328,6 +335,7 @@ public class CardProfileFragment extends Fragment {
             return new AvatarUpdateResult(webpBytes, packets, null);
         }, (result, mainBlockedMs, totalMs) -> {
             avatarUploadInProgress = false;
+            CardTapPrompt.release();
             if (!isAdded()) return;
             if (result.webpBytes == null) {
                 tvProfileSyncStatus.setText("❌ Không đọc được ảnh đã chọn. Vui lòng thử ảnh khác.");
@@ -388,6 +396,7 @@ public class CardProfileFragment extends Fragment {
             encryptedCacheManager.saveAvatarBytes(downloadedAvatar);
             return new CardReloadPayload(res, downloadedAvatar);
         }, (payload, mainBlockedMs, totalMs) -> {
+            CardTapPrompt.release();
             if (!isAdded()) return;
             bindRecordToUi(payload.profileResult.getRecord());
             if (payload.avatarBytes == null) {
@@ -486,7 +495,8 @@ public class CardProfileFragment extends Fragment {
             if (etNewPin.getText() != null) etNewPin.getText().clear();
             if (etConfirmNewPin.getText() != null) etConfirmNewPin.getText().clear();
             dialog.dismiss();
-            executeChangePinOnCard(oldPin, newPin);
+            CardTapPrompt.require(requireContext(), "Đổi mã PIN thẻ sinh viên",
+                    () -> executeChangePinOnCard(oldPin, newPin));
         });
         dialog.setOnDismissListener(d -> {
             if (etOldPin.getText() != null) etOldPin.getText().clear();
@@ -509,6 +519,7 @@ public class CardProfileFragment extends Fragment {
             }
             return new Object[]{chgResp, serverRes};
         }, (arr, mainBlockedMs, totalMs) -> {
+            CardTapPrompt.release();
             if (!isAdded()) return;
             CardResponse resp = (CardResponse) arr[0];
             ApduClient.HttpJsonResult serverRes = (ApduClient.HttpJsonResult) arr[1];

@@ -1,5 +1,7 @@
 package com.example.smartstudentid.ui.auth;
 
+import android.content.Context;
+import com.example.smartstudentid.ui.CardSnapshot;
 import android.app.Dialog;
 import android.content.Intent;
 import android.graphics.Color;
@@ -70,7 +72,20 @@ public class LoginPinActivity extends BaseSecureActivity {
     private boolean isSubmittingPin = false;
     private final android.os.Handler nfcPollHandler = new android.os.Handler(android.os.Looper.getMainLooper());
     private boolean isPollingActive = false;
+    private boolean openingMainScreen = false;
     private boolean isForceChangePinDialogVisible = false;
+
+    private final Runnable loginCardWaitRunnable = new Runnable() {
+        @Override
+        public void run() {
+            if (!isPollingActive) return;
+            com.example.smartstudentid.optimization.ApduThreadPool.getInstance().executeAsyncOnPool(() -> {
+                ApduClient.getInstance().refreshPhoneCardWait("Đăng nhập");
+                return null;
+            }, null);
+            nfcPollHandler.postDelayed(this, 60_000L);
+        }
+    };
 
     private final Runnable nfcBridgePollRunnable = new Runnable() {
         @Override
@@ -131,6 +146,9 @@ public class LoginPinActivity extends BaseSecureActivity {
         isPollingActive = true;
         nfcPollHandler.removeCallbacks(nfcBridgePollRunnable);
         nfcPollHandler.postDelayed(nfcBridgePollRunnable, 500L);
+        // The phone side of the virtual card wallet lights up while this screen waits for a card
+        nfcPollHandler.removeCallbacks(loginCardWaitRunnable);
+        nfcPollHandler.post(loginCardWaitRunnable);
     }
 
     @Override
@@ -138,6 +156,11 @@ public class LoginPinActivity extends BaseSecureActivity {
         super.onPause();
         isPollingActive = false;
         nfcPollHandler.removeCallbacks(nfcBridgePollRunnable);
+        nfcPollHandler.removeCallbacks(loginCardWaitRunnable);
+        com.example.smartstudentid.optimization.ApduThreadPool.getInstance().executeAsyncOnPool(() -> {
+            ApduClient.getInstance().finishPhoneCardWait(false);
+            return null;
+        }, null);
     }
 
     private void bindViews() {
@@ -742,7 +765,20 @@ public class LoginPinActivity extends BaseSecureActivity {
 
     private void openStudentMainScreen() {
         rsaChallengePassed = false;
-        startActivity(new Intent(this, StudentMainActivity.class));
+        if (openingMainScreen) return;
+        openingMainScreen = true;
+        String pin = pinSessionManager.getTransientVerifiedPin();
+        Context appContext = getApplicationContext();
+        // A real card is only held to the phone for a moment: read what the screens show, then it comes off
+        ApduThreadPool.getInstance().execute(() -> {
+            CardSnapshot.readTappedCard(appContext, pin);
+            ApduClient.getInstance().finishPhoneCardWait(true);
+            return Boolean.TRUE;
+        }, (done, m, t) -> {
+            openingMainScreen = false;
+            if (isFinishing() || isDestroyed()) return;
+            startActivity(new Intent(this, StudentMainActivity.class));
+        });
     }
 
     private static class LoginAttemptOutcome {

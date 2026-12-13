@@ -1,5 +1,7 @@
 package com.example.smartstudentid.ui.student;
 
+import com.example.smartstudentid.ui.CardTapPrompt;
+import com.example.smartstudentid.ui.CardSnapshot;
 import android.app.Dialog;
 import android.content.res.ColorStateList;
 import android.graphics.Color;
@@ -60,6 +62,7 @@ public class LibraryLabFragment extends Fragment {
     private TextView tvMyBorrowedEmpty;
     private TextView tvBookCount;
     private TextView tvActivityLogEmpty;
+    private TextView tvActivityLogReadAt;
     private ProgressBar pbBorrowQuota;
     private LinearLayout llMyBorrowedBooks;
     private LinearLayout llActivityLogList;
@@ -72,9 +75,7 @@ public class LibraryLabFragment extends Fragment {
     private BookLoanAdapter bookAdapter;
 
     private final Handler pollHandler = new Handler(Looper.getMainLooper());
-    private String lastBorrowedStateKey = "";
     private int lastChipBorrowedCount = -1;
-    private boolean initialChipSynced = false;
     private boolean isSyncInFlight = false;
 
     private final Runnable libraryPollRunnable = new Runnable() {
@@ -122,11 +123,11 @@ public class LibraryLabFragment extends Fragment {
         rvLibraryBooks.setAdapter(bookAdapter);
 
         btnRetryLibrarySync.setOnClickListener(v -> syncLibraryState(true));
-        btnReadOnCardLogs.setOnClickListener(v -> {
-            readChipLibraryStatus();
-            readCircularLogsFromChip();
-        });
+        tvActivityLogReadAt = view.findViewById(R.id.tvActivityLogReadAt);
+        btnReadOnCardLogs.setOnClickListener(v -> CardTapPrompt.require(requireContext(),
+                "Đọc nhật ký thư viện trên thẻ", this::readLibraryFromCard));
 
+        showCachedChipState();
         syncLibraryState(true);
     }
 
@@ -163,11 +164,6 @@ public class LibraryLabFragment extends Fragment {
                         tvLibrarySyncPill.setText("Ngoại tuyến");
                         tvLibrarySyncPill.setBackgroundResource(R.drawable.bg_pill_amber);
                         tvLibrarySyncPill.setTextColor(ContextCompat.getColor(requireContext(), R.color.amber_600));
-                        if (forceChipRefresh || !initialChipSynced) {
-                            initialChipSynced = true;
-                            readChipLibraryStatus();
-                            readCircularLogsFromChip();
-                        }
                         return;
                     }
 
@@ -181,27 +177,17 @@ public class LibraryLabFragment extends Fragment {
 
                     String currentId = getCurrentStudentId();
                     myBorrowedList.clear();
-                    StringBuilder stateSig = new StringBuilder();
                     for (BookLoanRecord b : bookList) {
                         if (b.isBorrowed() && currentId.equalsIgnoreCase(b.getStudentId())) {
                             myBorrowedList.add(b);
-                            stateSig.append(b.getBookCode()).append(':').append(b.getTimestampSeconds()).append(';');
                         }
                     }
 
                     bookAdapter.notifyDataSetChanged();
                     renderMyBorrowedBooks();
                     updateQuotaHeader(myBorrowedList.size());
-
-                    String newSig = stateSig.toString();
-                    boolean stateChanged = !newSig.equals(lastBorrowedStateKey);
-                    lastBorrowedStateKey = newSig;
-
-                    if (forceChipRefresh || !initialChipSynced || stateChanged) {
-                        initialChipSynced = true;
-                        readChipLibraryStatus();
-                        readCircularLogsFromChip();
-                    }
+                    // The chip log is re-read only when the card is tapped again (Làm mới)
+                    showCachedChipState();
                 }
         );
     }
@@ -300,69 +286,43 @@ public class LibraryLabFragment extends Fragment {
         }
     }
 
-    /**
-     * Queries INS 0x30 quietly to sync the borrowed book count stored on the chip.
-     */
-    private void readChipLibraryStatus() {
-        String sessionPin = new PinSessionManager(requireContext()).getTransientVerifiedPin();
-        ApduThreadPool.getInstance().execute(() -> {
-            ApduClient.getInstance().ensureCampusAppletSelected(sessionPin);
-            CardResponse resp = ApduClient.getInstance().sendApdu(
-                    ApduCommands.CLA_SMART_STUDENT,
-                    ApduCommands.INS_GET_ACADEMIC_LIBRARY_STATUS,
-                    (byte) 0x00,
-                    (byte) 0x00,
-                    null
-            );
-            if (!resp.isSuccess() || resp.getData().length < 6) {
-                return -1;
-            }
-            return resp.getData()[5] & 0xFF;
-        }, (chipCount, mainBlockedMs, totalMs) -> {
-            if (!isAdded()) return;
-            if (chipCount != null && chipCount >= 0) {
-                lastChipBorrowedCount = chipCount;
-                int displayCount = myBorrowedList.isEmpty() && bookList.isEmpty()
-                        ? lastChipBorrowedCount : myBorrowedList.size();
-                updateQuotaHeader(displayCount);
-            }
-        });
+    /** The chip's library count and activity log as read at the last tap, and when that was. */
+    private void showCachedChipState() {
+        if (!isAdded()) return;
+        int chipCount = CardSnapshot.libraryBorrowedCount(requireContext());
+        if (chipCount >= 0) {
+            lastChipBorrowedCount = chipCount;
+            if (myBorrowedList.isEmpty() && bookList.isEmpty()) updateQuotaHeader(chipCount);
+        }
+        renderActivityLogs(CardSnapshot.libraryLog(requireContext()));
+        if (tvActivityLogReadAt != null) tvActivityLogReadAt.setText(CardSnapshot.libraryReadAt(requireContext()));
     }
 
-    /**
-     * Queries INS 0x33 to read recent card activity entries and render them visually.
-     */
-    private void readCircularLogsFromChip() {
+    /** With the card on the phone: reads the library status (INS 0x30) and activity log (INS 0x33). */
+    private void readLibraryFromCard() {
+        if (!isAdded()) return;
         String sessionPin = new PinSessionManager(requireContext()).getTransientVerifiedPin();
+        android.content.Context appContext = requireContext().getApplicationContext();
         ApduThreadPool.getInstance().execute(() -> {
-            ApduClient.getInstance().ensureCampusAppletSelected(sessionPin);
-            CardResponse resp = ApduClient.getInstance().sendApdu(
-                    ApduCommands.CLA_SMART_STUDENT,
-                    ApduCommands.INS_GET_ACTIVITY_LOG,
-                    (byte) 0x00,
-                    (byte) 0x00,
-                    null
-            );
-            byte[] raw = resp.getData();
-            List<OnCardActivityLog> parsed = new ArrayList<>();
-            if (raw.length >= 1) {
-                int count = raw[0] & 0xFF;
-                int offset = 1;
-                for (int i = 0; i < count && offset + 7 <= raw.length; i++) {
-                    int type = raw[offset] & 0xFF;
-                    int code = ((raw[offset + 1] & 0xFF) << 8) | (raw[offset + 2] & 0xFF);
-                    long ts = ((long) (raw[offset + 3] & 0xFF) << 24)
-                            | ((long) (raw[offset + 4] & 0xFF) << 16)
-                            | ((long) (raw[offset + 5] & 0xFF) << 8)
-                            | ((long) (raw[offset + 6] & 0xFF));
-                    parsed.add(new OnCardActivityLog(type, code, ts));
-                    offset += 7;
-                }
+            ApduClient client = ApduClient.getInstance();
+            client.ensureCampusAppletSelected(sessionPin);
+            CardResponse status = client.sendApdu(ApduCommands.CLA_SMART_STUDENT,
+                    ApduCommands.INS_GET_ACADEMIC_LIBRARY_STATUS, (byte) 0x00, (byte) 0x00, null);
+            CardResponse log = client.sendApdu(ApduCommands.CLA_SMART_STUDENT,
+                    ApduCommands.INS_GET_ACTIVITY_LOG, (byte) 0x00, (byte) 0x00, null);
+            if (!log.isSuccess()) {
+                return log.failureMessage("Không đọc được nhật ký trên thẻ.");
             }
-            return parsed;
-        }, (logs, mainBlockedMs, totalMs) -> {
+            CardSnapshot.saveLibrary(appContext, CardSnapshot.borrowedCountOf(status), log.getData());
+            return null;
+        }, (error, mainBlockedMs, totalMs) -> {
+            CardTapPrompt.release();
             if (!isAdded()) return;
-            renderActivityLogs(logs);
+            if (error != null) {
+                android.widget.Toast.makeText(requireContext(), error, android.widget.Toast.LENGTH_LONG).show();
+                return;
+            }
+            showCachedChipState();
         });
     }
 
