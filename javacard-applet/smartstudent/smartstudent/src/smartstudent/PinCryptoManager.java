@@ -176,6 +176,13 @@ class PinCryptoManager {
         }
     }
 
+    /** For what the card does without its PIN: refused (6983) once the PIN or the counter has locked the card. */
+    void requireCardUsable() {
+        if (adminLocked || pin.getTriesRemaining() == (byte) 0) {
+            ISOException.throwIt(ISO7816.SW_FILE_INVALID);
+        }
+    }
+
     void requirePinOrAdminSession() {
         if (!adminLocked && (pin.isValidated() || sessionFlags[SESSION_ADMIN])) {
             return;
