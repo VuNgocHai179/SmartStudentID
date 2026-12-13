@@ -723,7 +723,59 @@ public class BridgeRegressionTest {
                     "200|", "\"currentStudentId\":\"" + SID + "\"");
             assertSw("9000", phone(SELECT_CAMPUS));
             assertHas(http("GET", "/simulator", null, null), "200|", "Ví thẻ ảo", "/api/simulator/tap", "Chạm thẻ", "Rút thẻ",
-                    "class='idcard", "<use href='#i-chip'/>", "c.department", "quầy thư viện");
+                    "class='idcard", "<use href='#i-chip'/>", "c.department", "quầy thư viện",
+                    "id='zone-PHONE'", "id='zone-COUNTER'", "draggable='true'", "Áp vào điện thoại", "Đặt lên đầu đọc quầy", "Đang chờ thẻ");
+        });
+        check("cards are tapped into the phone or the library counter, and each side waits for its own card", () -> {
+            newCard("123456", false);
+            mount(SID, INFO);
+            http("POST", "/api/simulator/remove", "{}", null);
+            String admin = pukAdminToken();
+            // The app asks for a card: the wallet shows who waits, and a card tapped there fills the wait
+            assertHas(http("POST", "/api/card-wait", "{\"slot\":\"PHONE\",\"action\":\"START\",\"purpose\":\"Điểm danh <b>INT1</b>\"}", null),
+                    "200|", "\"waiting\":true");
+            String state = http("GET", "/api/simulator/cards", null, null);
+            assertHas(state, "\"slot\":\"\"", "\"waits\":{\"PHONE\":{\"purpose\":\"Điểm danh bINT1/b\"");
+            assertHas(http("POST", "/api/simulator/tap", "{\"studentId\":\"" + SID + "\",\"slot\":\"PHONE\"}", null),
+                    "200|", "\"slot\":\"PHONE\"", "\"waits\":{}");
+            assertHas(http("GET", "/api/status", null, null), "\"cardSlot\":\"PHONE\"");
+            assertSw("9000", phone(SELECT_CAMPUS));
+            // Keeping a wait alive never takes a card off, and a card already there needs no wait
+            assertHas(http("POST", "/api/card-wait", "{\"slot\":\"PHONE\",\"action\":\"REFRESH\",\"purpose\":\"Đăng nhập\"}", null), "200|", "\"waiting\":false");
+            assertSw("9000", phone(SELECT_CAMPUS));
+            // A new wait on the phone takes away the card left there by the last action
+            http("POST", "/api/card-wait", "{\"slot\":\"PHONE\",\"action\":\"START\",\"purpose\":\"Ví\"}", null);
+            assertEquals("NO_CARD", phone(SELECT_CAMPUS));
+            // The counter waits only for staff; its card is not the phone's card
+            assertHas(http("POST", "/api/card-wait", "{\"slot\":\"COUNTER\",\"action\":\"START\",\"purpose\":\"Mượn sách\"}", null), "401|");
+            assertHas(http("POST", "/api/card-wait", "{\"slot\":\"COUNTER\",\"action\":\"START\",\"purpose\":\"Mượn sách\"}", admin), "200|");
+            assertHas(http("POST", "/api/simulator/tap", "{\"studentId\":\"" + SID + "\",\"slot\":\"COUNTER\"}", null),
+                    "200|", "\"slot\":\"COUNTER\"", "\"waits\":{\"PHONE\":{\"purpose\":\"Ví\"");
+            assertHas(http("GET", "/api/status", null, null), "\"cardSlot\":\"COUNTER\"");
+            assertHas(http("GET", "/api/library/status", null, admin), "200|", "\"cardSlot\":\"COUNTER\"", "\"tapEventId\":");
+            // Edge: the phone finishing its action leaves the counter's card alone
+            assertHas(http("POST", "/api/card-wait", "{\"slot\":\"PHONE\",\"action\":\"DONE\"}", null), "200|");
+            assertEquals(SID, (String) call("readerStudentId"));
+            assertHas(http("POST", "/api/card-wait", "{\"slot\":\"COUNTER\",\"action\":\"DONE\"}", admin), "200|");
+            assertEquals("", (String) call("readerStudentId"));
+            assertHas(http("GET", "/api/simulator/cards", null, null), "\"currentStudentId\":\"\"", "\"slot\":\"\"", "\"waits\":{}");
+            assertHas(http("POST", "/api/card-wait", "{\"slot\":\"PHONE\",\"action\":\"REFRESH\",\"purpose\":\"Đăng nhập\"}", null), "200|", "\"waiting\":true");
+            assertHas(http("POST", "/api/card-wait", "{\"slot\":\"PHONE\",\"action\":\"CANCEL\"}", null), "200|", "\"waiting\":false");
+            assertHas(http("POST", "/api/card-wait", "{\"slot\":\"DESK\",\"action\":\"START\"}", null), "400|", "BAD_SLOT");
+            assertHas(http("POST", "/api/card-wait", "{\"slot\":\"PHONE\",\"action\":\"JUMP\"}", null), "400|", "BAD_ACTION");
+            assertHas(http("POST", "/api/simulator/tap", "{\"studentId\":\"" + SID + "\",\"slot\":\"DESK\"}", null), "400|", "BAD_SLOT");
+            // The counter no longer uses a default PIN: the student types it
+            assertHas(http("POST", "/api/library/kiosk-transact", "{\"action\":\"BORROW\",\"bookCode\":4097,\"pin\":\"\"}", admin),
+                    "400|", "PIN");
+            // A PC/SC card answers both sides
+            insertChip(0);
+            assertHas(http("GET", "/api/status", null, null), "\"cardSlot\":\"PHYSICAL\"");
+            Method page = BridgeServer.class.getDeclaredMethod("buildPcLoaderHtml");
+            page.setAccessible(true);
+            String html = (String) page.invoke(null);
+            assertHas(html, "id='kioskTapModal'", "/api/card-wait", "slot:'COUNTER',action:'START'", "slot:'COUNTER',action:'DONE'",
+                    "d.cardSlot==='COUNTER'&&d.tapEventId>p.since", "Mời đặt thẻ lên đầu đọc");
+            assertTrue("the counter still offers a default PIN", !html.contains("Để trống = PIN mặc định"));
         });
         check("the virtual card wallet answers only this PC and refuses unknown cards, form posts and a PC/SC card", () -> {
             Method local = BridgeServer.class.getDeclaredMethod("isSimulatorClient", java.net.InetAddress.class);

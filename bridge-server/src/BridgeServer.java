@@ -73,6 +73,13 @@ public class BridgeServer {
      * comes back only when staff mount a card, so it never answers for a card that was just taken out.
      */
     private static volatile boolean virtualCardInserted = false;
+    /** Where the virtual card was tapped: the phone, the library counter, or nowhere. The card itself is shared. */
+    static final String SLOT_PHONE = "PHONE";
+    static final String SLOT_COUNTER = "COUNTER";
+    private static volatile String virtualCardSlot = "";
+    /** Who waits for a card on each side, so the wallet page can show it: slot -> {purpose, since ms}. */
+    private static final Map<String, String[]> cardWaits = new java.util.concurrent.ConcurrentHashMap<>();
+    private static final long CARD_WAIT_TTL_MS = 120_000L;
 
     // Increments whenever a card file (.scr) is loaded or tapped from PC / JCIDE
     private static volatile long tapEventId = 0L;
@@ -253,8 +260,23 @@ public class BridgeServer {
             }
             String body = readBody(exchange);
             Map.Entry<Integer, String> result = "/api/simulator/tap".equals(path)
-                    ? simulatorTap(extractJsonString(body, "studentId"))
+                    ? simulatorTap(extractJsonString(body, "studentId"), extractJsonString(body, "slot"))
                     : Map.entry(200, simulatorRemove());
+            sendJson(exchange, result.getKey(), result.getValue());
+        });
+
+        // The app (phone side) or the library counter (staff only) waits for a card to be tapped on its side
+        server.createContext("/api/card-wait", exchange -> {
+            if (handleCorsAndPreflight(exchange)) return;
+            if (!"POST".equalsIgnoreCase(exchange.getRequestMethod())) {
+                sendJson(exchange, 405, "{\"error\":\"Method Not Allowed\"}");
+                return;
+            }
+            String body = readBody(exchange);
+            String slot = normalizeSlot(extractJsonString(body, "slot"));
+            if (SLOT_COUNTER.equals(slot) && requireAdmin(exchange) == null) return;
+            Map.Entry<Integer, String> result = cardWait(extractJsonString(body, "slot"),
+                    extractJsonString(body, "action"), extractJsonString(body, "purpose"));
             sendJson(exchange, result.getKey(), result.getValue());
         });
 
@@ -264,14 +286,15 @@ public class BridgeServer {
             String json = String.format(
                     "{\"status\":\"ONLINE\",\"apiVersion\":5,\"cardPresent\":%b,\"applets\":[\"SmartCampusApplet\",\"BankWalletApplet\"],"
                             + "\"dbEngine\":\"SQLite (smartcard.db)\",\"reader\":\"%s\","
-                            + "\"activeStudentId\":\"%s\",\"activeStudentInfo\":\"%s\",\"pinTries\":%d,\"tapEventId\":%d,\"libraryEventId\":%d}",
+                            + "\"activeStudentId\":\"%s\",\"activeStudentInfo\":\"%s\",\"pinTries\":%d,\"tapEventId\":%d,\"libraryEventId\":%d,\"cardSlot\":\"%s\"}",
                     isCardOnReader(),
                     escapeJson(readerName()),
                     escapeJson(readerStudentId()),
                     escapeJson(hasValidAdminSession(exchange) ? readerStudentInfo() : publicReaderStudentInfo(readerStudentInfo())),
                     isVirtualCardOnReader() ? virtualCard.pinTriesRemaining : -1,
                     tapEventId,
-                    libraryEventId
+                    libraryEventId,
+                    currentCardSlot()
             );
             sendJson(exchange, 200, json);
         });
@@ -1320,6 +1343,8 @@ public class BridgeServer {
                     + "\"cardPresent\":" + isCardOnReader() + ","
                     + "\"cardLocked\":" + locked + ","
                     + "\"libraryEventId\":" + libraryEventId + ","
+                    + "\"tapEventId\":" + tapEventId + ","
+                    + "\"cardSlot\":\"" + currentCardSlot() + "\","
                     + "\"books\":" + DatabaseManager.getAllBooksJson()
                     + "}";
             sendJson(exchange, 200, json);
@@ -1366,8 +1391,8 @@ public class BridgeServer {
             String action = extractJsonString(body, "action").trim().toUpperCase(java.util.Locale.US);
             int bookCode = extractJsonInt(body, "bookCode", 0);
             String pinInput = extractJsonString(body, "pin").trim();
-            if (!pinInput.isEmpty() && !pinInput.matches(CARD_PIN_PATTERN)) {
-                sendJson(exchange, 400, "{\"success\":false,\"message\":\"Mã PIN thẻ phải gồm đúng 6 chữ số.\"}");
+            if (!pinInput.matches(CARD_PIN_PATTERN)) {
+                sendJson(exchange, 400, "{\"success\":false,\"errorCode\":\"PIN_REQUIRED\",\"message\":\"Sinh viên cần nhập mã PIN thẻ gồm đúng 6 chữ số.\"}");
                 return;
             }
 
@@ -1408,10 +1433,6 @@ public class BridgeServer {
             }
 
             String pinToUse = pinInput;
-            if (pinToUse.isEmpty()) {
-                String dbPin = DatabaseManager.getCardDefaultPin(activeStudentId);
-                pinToUse = (dbPin != null && !dbPin.isEmpty()) ? dbPin : "123456";
-            }
 
             List<String> apduTrace = new ArrayList<>();
             long ts = System.currentTimeMillis() / 1000L;
@@ -2207,6 +2228,7 @@ public class BridgeServer {
         } else if (issuing) {
             virtualCard.loadBlankForIssuance(studentId, infoPlain, pin.isEmpty() ? "123456" : pin, !prepareNewCard);
             virtualCardInserted = true;
+            virtualCardSlot = SLOT_COUNTER;
         } else {
             virtualCard.ephemeralIssuance = false;
             virtualCard.loadSnapshot(studentId, infoPlain, pin);
@@ -2214,6 +2236,7 @@ public class BridgeServer {
                     || "EXPIRED".equalsIgnoreCase(DatabaseManager.getCardStatus(studentId)));
             syncActiveCardInfoToDatabase();
             virtualCardInserted = true;
+            virtualCardSlot = SLOT_COUNTER;
         }
         tapEventId = System.currentTimeMillis();
         return Map.entry(200, String.format("{\"activated\":true,%s\"studentId\":\"%s\",\"tapEventId\":%d}",
@@ -2252,11 +2275,76 @@ public class BridgeServer {
     private static synchronized String simulatorStateJson() {
         String current = isVirtualCardOnReader() && virtualCard.activeCardId != null ? virtualCard.activeCardId.trim() : "";
         return "{\"physicalReader\":" + cardReader.isAttached() + ",\"currentStudentId\":\"" + escapeJson(current)
-                + "\",\"cards\":" + DatabaseManager.getWalletCardsJson() + "}";
+                + "\",\"slot\":\"" + (current.isEmpty() ? "" : virtualCardSlot) + "\",\"waits\":" + cardWaitsJson()
+                + ",\"cards\":" + DatabaseManager.getWalletCardsJson() + "}";
+    }
+
+    /** PHYSICAL for a PC/SC card (it answers both sides), else where the virtual card was tapped, or "" for none. */
+    static String currentCardSlot() {
+        if (cardReader.isAttached()) return "PHYSICAL";
+        return virtualCardInserted ? virtualCardSlot : "";
+    }
+
+    private static String normalizeSlot(String slot) {
+        String s = slot == null ? "" : slot.trim().toUpperCase(Locale.ROOT);
+        return SLOT_PHONE.equals(s) || SLOT_COUNTER.equals(s) ? s : null;
+    }
+
+    private static String cardWaitsJson() {
+        long now = System.currentTimeMillis();
+        cardWaits.entrySet().removeIf(e -> now - Long.parseLong(e.getValue()[1]) > CARD_WAIT_TTL_MS);
+        StringBuilder sb = new StringBuilder("{");
+        for (String slot : new String[]{SLOT_PHONE, SLOT_COUNTER}) {
+            String[] w = cardWaits.get(slot);
+            if (w == null) continue;
+            if (sb.length() > 1) sb.append(',');
+            sb.append('"').append(slot).append("\":{\"purpose\":\"").append(escapeJson(w[0]))
+                    .append("\",\"since\":").append(w[1]).append('}');
+        }
+        return sb.append('}').toString();
+    }
+
+    /**
+     * The app or the counter starts waiting for a card, stops, or is done with it. Starting takes away a virtual
+     * card left on that side by the last action, so only a new tap goes on; done takes the card off that side.
+     */
+    static synchronized Map.Entry<Integer, String> cardWait(String slotText, String actionText, String purposeText) {
+        String slot = normalizeSlot(slotText);
+        if (slot == null) return Map.entry(400, "{\"errorCode\":\"BAD_SLOT\",\"message\":\"Chỉ có khe PHONE hoặc COUNTER.\"}");
+        String action = actionText == null ? "" : actionText.trim().toUpperCase(Locale.ROOT);
+        if ("START".equals(action)) {
+            takeVirtualCardFrom(slot);
+            cardWaits.put(slot, new String[]{cleanWaitPurpose(purposeText), String.valueOf(System.currentTimeMillis())});
+        } else if ("REFRESH".equals(action)) {
+            // Keeps a wait alive without taking a card off; a card already on that side needs no wait
+            if (isVirtualCardOnReader() && slot.equals(virtualCardSlot)) cardWaits.remove(slot);
+            else cardWaits.put(slot, new String[]{cleanWaitPurpose(purposeText), String.valueOf(System.currentTimeMillis())});
+        } else if ("CANCEL".equals(action)) {
+            cardWaits.remove(slot);
+        } else if ("DONE".equals(action)) {
+            cardWaits.remove(slot);
+            takeVirtualCardFrom(slot);
+        } else {
+            return Map.entry(400, "{\"errorCode\":\"BAD_ACTION\",\"message\":\"Hành động phải là START, CANCEL hoặc DONE.\"}");
+        }
+        return Map.entry(200, "{\"slot\":\"" + slot + "\",\"waiting\":" + cardWaits.containsKey(slot)
+                + ",\"cardSlot\":\"" + currentCardSlot() + "\",\"tapEventId\":" + tapEventId + "}");
+    }
+
+    /** The purpose is shown on the wallet page, so it stays short plain text. */
+    private static String cleanWaitPurpose(String purposeText) {
+        String purpose = (purposeText == null ? "" : purposeText).replaceAll("[\\p{Cntrl}<>\"'&\\\\]", "").trim();
+        return purpose.length() > 80 ? purpose.substring(0, 80) : purpose;
+    }
+
+    private static void takeVirtualCardFrom(String slot) {
+        if (isVirtualCardOnReader() && slot.equals(virtualCardSlot)) simulatorRemove();
     }
 
     /** Taps one card of the wallet on the phone; the card tapped before it is taken away. */
-    private static synchronized Map.Entry<Integer, String> simulatorTap(String studentId) {
+    private static synchronized Map.Entry<Integer, String> simulatorTap(String studentId, String slotText) {
+        String slot = slotText == null || slotText.trim().isEmpty() ? SLOT_PHONE : normalizeSlot(slotText);
+        if (slot == null) return mountError(400, "BAD_SLOT", "Chỉ chạm được vào điện thoại hoặc đầu đọc quầy thư viện.");
         String sid = studentId == null ? "" : studentId.trim();
         if (sid.isEmpty()) return mountError(400, "STUDENT_ID_REQUIRED", "Hãy chọn một thẻ trong ví.");
         if (cardReader.isAttached()) {
@@ -2265,7 +2353,10 @@ public class BridgeServer {
         String info = DatabaseManager.findCardInfoByStudentId(sid);
         if (info.isEmpty()) return mountError(404, "CARD_NOT_FOUND", "Không tìm thấy thẻ của sinh viên " + sid + ".");
         Map.Entry<Integer, String> mounted = mountCard(info.split("\\|", -1)[0], info, "", false, false);
-        return mounted.getKey() == 200 ? Map.entry(200, simulatorStateJson()) : mounted;
+        if (mounted.getKey() != 200) return mounted;
+        virtualCardSlot = slot;
+        cardWaits.remove(slot);
+        return Map.entry(200, simulatorStateJson());
     }
 
     /** Takes the virtual card off the phone. A PIN verified on it does not stay verified for the next tap. */
@@ -2274,6 +2365,7 @@ public class BridgeServer {
             virtualCard.processApdu(hexToBytes(SELECT_CAMPUS_HEX));
             virtualCardInserted = false;
         }
+        virtualCardSlot = "";
         return simulatorStateJson();
     }
 
@@ -4371,6 +4463,11 @@ public class BridgeServer {
                 + ".cell-modal-overlay{position:fixed;inset:0;z-index:10060;background:rgba(15,23,42,0.5);display:none;align-items:center;justify-content:center;padding:20px;}"
                 + ".cell-modal-card{width:100%;max-width:740px;max-height:86vh;background:#fff;border-radius:14px;padding:20px;display:flex;flex-direction:column;}"
                 + ".cell-preview{text-align:center;margin-bottom:12px;}"
+                + ".kiosk-tap-card{max-width:440px;text-align:center;align-items:stretch;}"
+                + ".kiosk-tap-ico{font-size:46px;line-height:1;margin:6px 0 10px;}"
+                + ".kiosk-tap-ico.waiting{animation:kioskPulse 1.4s ease-in-out infinite;}"
+                + "@keyframes kioskPulse{0%,100%{transform:scale(1);opacity:1;}50%{transform:scale(1.14);opacity:.7;}}"
+                + ".kiosk-tap-err{color:var(--bad);font-size:13px;min-height:18px;margin-top:10px;}"
                 + ".cell-preview img{max-width:160px;max-height:160px;border-radius:10px;border:1px solid var(--line);}"
                 + adminResponsiveCss()
                 + "@media(prefers-reduced-motion:reduce){*{transition:none!important;}}"
@@ -4471,6 +4568,16 @@ public class BridgeServer {
                 + "    <button class='btn-primary' onclick='doStaffLogin()'>Đăng nhập</button>"
                 + "  </div>"
                 + "</div>"
+                + "</div>"
+                + "<div id='kioskTapModal' class='cell-modal-overlay' role='dialog' aria-modal='true' aria-labelledby='kioskTapTitle'>"
+                + "  <div class='cell-modal-card kiosk-tap-card'>"
+                + "    <div id='kioskTapIco' class='kiosk-tap-ico' aria-hidden='true'>💳</div>"
+                + "    <h2 id='kioskTapTitle' class='panel-title'>Mời đặt thẻ lên đầu đọc</h2>"
+                + "    <div id='kioskTapSub' class='panel-sub'></div>"
+                + "    <div id='kioskTapPinWrap' style='display:none;margin-top:16px;text-align:left;'><label class='field'>PIN thẻ (6 số)<input id='kioskPinInput' class='ctl' type='password' inputmode='numeric' maxlength='6' autocomplete='off'/></label></div>"
+                + "    <div id='kioskTapErr' class='kiosk-tap-err' role='alert'></div>"
+                + "    <div class='row' style='justify-content:center;gap:10px;margin-top:14px;'><button class='btn-soft' onclick='kioskTapClose()'>Huỷ</button><button id='kioskTapOk' class='btn-primary' style='display:none' onclick='kioskTapSubmit()'>Xác nhận</button></div>"
+                + "  </div>"
                 + "</div>"
                 + "<div id='cellInspectorModal' class='cell-modal-overlay' onclick=\"if(event.target===this)closeCellModal()\">"
                 + "  <div class='cell-modal-card'>"
@@ -4656,7 +4763,7 @@ public class BridgeServer {
                 + "        <button class='btn-soft' onclick='refreshLibraryKiosk()'>Làm mới</button>"
                 + "      </div>"
                 + "      <div class='toolbar'>"
-                + "        <label class='field grow'>PIN thẻ (6 số)<input id='kioskPinInput' class='ctl' type='password' inputmode='numeric' maxlength='6' placeholder='Để trống = PIN mặc định'/></label>"
+                + "        <div class='panel-sub'>Bấm Mượn hoặc Trả, rồi sinh viên đặt thẻ lên đầu đọc ở quầy và tự nhập mã PIN thẻ.</div>"
                 + "      </div>"
                 + "      <div class='table-wrap'><table><thead><tr><th>Mã</th><th>Sách</th><th>Trạng thái</th><th>Chữ ký RSA</th><th>Đầu đọc</th></tr></thead>"
                 + "      <tbody id='kioskBooksBody'></tbody></table></div>"
@@ -5165,18 +5272,19 @@ public class BridgeServer {
                 + "    const lockBadge=d.cardLocked?'<span class=\"pill-warn\">Thẻ đang khóa</span>':'<span class=\"pill-ok\">Sẵn sàng</span>';"
                 + "    document.getElementById('kioskCardStatus').innerHTML=`Đang mượn <b>${myCount}/5 cuốn</b> &nbsp;${activeId?lockBadge:'<span class=\"pill-wait\">'+(d.cardPresent?'Thẻ chưa được cấp':'Chưa có thẻ')+'</span>'}`;"
                 + "    document.getElementById('kioskReaderMeta').textContent=`Đầu đọc: ${d.reader||'-'}`;"
+                + "    window.kioskBooks={}; books.forEach(b=>{window.kioskBooks[b.bookCode]=b;});"
                 + "    const tb=document.getElementById('kioskBooksBody'); tb.innerHTML='';"
                 + "    books.forEach(b=>{"
                 + "      const hex='0x'+b.bookCode.toString(16).toUpperCase().padStart(4,'0');"
                 + "      const isMine=b.borrowed&&b.studentId===activeId;"
                 + "      let statusHtml='<span class=\"pill-ok\">Có sẵn</span>';"
-                + "      let actionHtml=`<button class='btn-primary btn-sm' onclick=\"kioskTransact('BORROW',${b.bookCode})\">Quẹt thẻ mượn</button>`;"
+                + "      let actionHtml=`<button class='btn-primary btn-sm' onclick=\"kioskTransact('BORROW',${b.bookCode})\">Mượn</button>`;"
                 + "      if(isMine){"
                 + "        statusHtml='<span class=\"pill-info\">Đang mượn</span>';"
-                + "        actionHtml=`<button class='btn-soft btn-sm' onclick=\"kioskTransact('RETURN',${b.bookCode})\">Quẹt thẻ trả</button>`;"
+                + "        actionHtml=`<button class='btn-soft btn-sm' onclick=\"kioskTransact('RETURN',${b.bookCode})\">Trả</button>`;"
                 + "      }else if(b.borrowed){"
                 + "        statusHtml=`<span class=\"pill-wait\">${escHtml(b.studentId||'SV khác')} đang mượn</span>`;"
-                + "        actionHtml=`<button class='btn-soft btn-sm' disabled>Đã mượn</button>`;"
+                + "        actionHtml=`<button class='btn-soft btn-sm' onclick=\"kioskTransact('RETURN',${b.bookCode})\">Trả</button>`;"
                 + "      }"
                 + "      const rsaCell=(b.borrowed&&b.rsaSignatureHex)?(b.verifiedByServer?'<span class=\"pill-ok\">Hợp lệ</span>':'<span class=\"pill-wait\">Đã ký chip</span>'):'-';"
                 + "      const tr=document.createElement('tr');"
@@ -5185,14 +5293,74 @@ public class BridgeServer {
                 + "    });"
                 + "  }catch(e){}"
                 + "}"
+                + "let kioskPending=null;"
+                + "function kioskTapShow(title,sub,pinStage){"
+                + "  document.getElementById('kioskTapTitle').textContent=title;"
+                + "  document.getElementById('kioskTapSub').textContent=sub;"
+                + "  document.getElementById('kioskTapPinWrap').style.display=pinStage?'block':'none';"
+                + "  const ok=document.getElementById('kioskTapOk'); ok.style.display=pinStage?'inline-flex':'none'; ok.disabled=false;"
+                + "  document.getElementById('kioskTapIco').classList.toggle('waiting',!pinStage);"
+                + "  document.getElementById('kioskTapModal').style.display='flex';"
+                + "}"
+                + "function kioskTapError(text){document.getElementById('kioskTapErr').textContent=text||'';}"
                 + "async function kioskTransact(action,bookCode){"
-                + "  const pin=document.getElementById('kioskPinInput').value.trim();"
+                + "  if(kioskPending)return;"
+                + "  const b=(window.kioskBooks||{})[bookCode];"
+                + "  const purpose=(action==='BORROW'?'Mượn sách: ':'Trả sách: ')+(b?b.bookTitle:('mã '+bookCode));"
+                + "  const p={action,bookCode,purpose,stage:'WAIT',since:0,timer:null,deadline:Date.now()+110000};"
+                + "  kioskPending=p;"
+                + "  kioskTapError('');"
+                + "  document.getElementById('kioskPinInput').value='';"
+                + "  kioskTapShow('Mời đặt thẻ lên đầu đọc',purpose+' · Đặt thẻ sinh viên lên đầu đọc ở quầy (Ví thẻ ảo: kéo thẻ vào ô Đầu đọc quầy thư viện).',false);"
+                + "  try{"
+                + "    const r=await authFetch('/api/card-wait',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({slot:'COUNTER',action:'START',purpose})});"
+                + "    const d=await r.json();"
+                + "    if(!r.ok){kioskTapError(d.message||'Không bắt đầu chờ thẻ được.');p.stage='ERROR';return;}"
+                + "    p.since=d.tapEventId||0;"
+                + "  }catch(e){kioskTapError('Lỗi kết nối: '+e);p.stage='ERROR';return;}"
+                + "  kioskPollTap(p);"
+                + "}"
+                + "async function kioskPollTap(p){"
+                + "  if(p!==kioskPending||p.stage!=='WAIT')return;"
+                + "  if(Date.now()>p.deadline){p.stage='TIMEOUT';kioskTapError('Hết thời gian chờ thẻ. Bấm Huỷ rồi thử lại.');return;}"
+                + "  try{"
+                + "    const r=await authFetch('/api/library/status');"
+                + "    if(r.ok){"
+                + "      const d=await r.json();"
+                + "      const fresh=d.cardSlot==='COUNTER'&&d.tapEventId>p.since;"
+                + "      const physical=d.cardSlot==='PHYSICAL'&&d.cardPresent;"
+                + "      if((fresh||physical)&&p===kioskPending&&p.stage==='WAIT'){"
+                + "        p.stage='PIN';"
+                + "        const sid=d.activeStudentId||'';"
+                + "        kioskTapShow(sid?('Thẻ '+sid):'Đã nhận thẻ',p.purpose+' · Mời sinh viên nhập mã PIN thẻ.',true);"
+                + "        const input=document.getElementById('kioskPinInput');"
+                + "        input.onkeydown=e=>{if(e.key==='Enter')kioskTapSubmit();};"
+                + "        input.focus();"
+                + "        return;"
+                + "      }"
+                + "    }"
+                + "  }catch(e){}"
+                + "  p.timer=setTimeout(()=>kioskPollTap(p),700);"
+                + "}"
+                + "async function kioskTapSubmit(){"
+                + "  const p=kioskPending; if(!p||p.stage!=='PIN')return;"
+                + "  const input=document.getElementById('kioskPinInput');"
+                + "  const pin=input.value.trim();"
+                + "  if(!/^[0-9]{6}$/.test(pin)){kioskTapError('Mã PIN gồm đúng 6 chữ số.');return;}"
+                + "  p.stage='SENDING'; kioskTapError(''); document.getElementById('kioskTapOk').disabled=true;"
                 + "  const banner=document.getElementById('kioskResultBanner');"
                 + "  const logEl=document.getElementById('kioskApduLog');"
                 + "  logEl.textContent='Đang gửi chuỗi lệnh APDU qua đầu đọc tới SmartCampusApplet...';"
                 + "  try{"
-                + "    const r=await authFetch('/api/library/kiosk-transact',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({action,bookCode,pin})});"
+                + "    const r=await authFetch('/api/library/kiosk-transact',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({action:p.action,bookCode:p.bookCode,pin})});"
                 + "    const d=await r.json();"
+                + "    const traceText=(d.apduTrace&&d.apduTrace.length)?d.apduTrace.join('\\n'):(d.message||'');"
+                + "    logEl.textContent=traceText;"
+                + "    if(!d.success&&String(d.swHex||'').startsWith('63C')){"
+                + "      p.stage='PIN'; input.value=''; input.focus(); document.getElementById('kioskTapOk').disabled=false;"
+                + "      kioskTapError(d.message||'Sai mã PIN.');"
+                + "      return;"
+                + "    }"
                 + "    banner.className='kiosk-banner '+(d.success?'ok':'err');"
                 + "    if(d.success){"
                 + "      const codes=(d.chipBorrowedCodes||[]).join(', ')||'Trống';"
@@ -5200,14 +5368,21 @@ public class BridgeServer {
                 + "    }else{"
                 + "      banner.textContent=`✗ ${d.message||'Giao dịch thất bại'}`;"
                 + "    }"
-                + "    const traceText=(d.apduTrace&&d.apduTrace.length)?d.apduTrace.join('\\n'):(d.message||'');"
-                + "    logEl.textContent=traceText;"
+                + "    kioskTapClose();"
                 + "    refreshLibraryKiosk();"
                 + "    refreshDb();"
                 + "  }catch(err){"
                 + "    banner.className='kiosk-banner err';"
                 + "    banner.textContent='✗ Lỗi kết nối đầu đọc: '+err;"
+                + "    kioskTapClose();"
                 + "  }"
+                + "}"
+                + "function kioskTapClose(){"
+                + "  const p=kioskPending; kioskPending=null;"
+                + "  if(p&&p.timer)clearTimeout(p.timer);"
+                + "  document.getElementById('kioskTapModal').style.display='none';"
+                + "  document.getElementById('kioskPinInput').value='';"
+                + "  authFetch('/api/card-wait',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({slot:'COUNTER',action:'DONE'})}).catch(()=>{});"
                 + "}"
                 + "async function deleteCard(id){"
                 + "  switchTab('manage'); await admOpenCard(id); if(admDetail&&admDetail.card&&admDetail.card.studentId===id)admShowRevoke();"
@@ -5949,9 +6124,6 @@ public class BridgeServer {
             main{max-width:1180px;margin:0 auto;padding:36px 24px 48px;}
             .eyebrow{font-size:12.5px;font-weight:700;letter-spacing:.14em;text-transform:uppercase;color:#2563eb;margin-bottom:6px;}
             h1{font-size:30px;margin:0 0 8px;letter-spacing:-.01em;}.sub{color:#475569;font-size:15px;margin:0 0 22px;line-height:1.6;max-width:820px;}
-            .now{display:flex;justify-content:space-between;align-items:center;gap:16px;background:#0f172a;color:#fff;border-radius:18px;padding:18px 22px;margin-bottom:16px;box-shadow:0 18px 40px rgba(15,23,42,.18);}
-            .now .lbl{display:block;color:#94a3b8;font-size:12.5px;font-weight:600;letter-spacing:.08em;text-transform:uppercase;margin-bottom:4px;}.now b{font-size:19px;}
-            .now .dot{display:inline-block;width:9px;height:9px;border-radius:50%;background:#64748b;margin-right:9px;vertical-align:middle;}.now.live .dot{background:#34d399;box-shadow:0 0 0 4px rgba(52,211,153,.25);}
             .warn{display:none;background:#fef3c7;color:#92400e;border-radius:12px;padding:12px 16px;margin-bottom:16px;font-size:14px;}
             .msg{min-height:22px;font-size:14px;margin-bottom:12px;}.msg.err{color:#b91c1c;}.msg.ok{color:#047857;}
             .grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(320px,1fr));gap:22px;}
@@ -5973,20 +6145,41 @@ public class BridgeServer {
             button{font:inherit;font-weight:600;border:0;border-radius:10px;padding:9px 14px;cursor:pointer;background:#2563eb;color:#fff;white-space:nowrap;}
             .idcard button{background:#fff;color:#1e3a8a;box-shadow:0 4px 12px rgba(15,23,42,.18);}
             .idcard.on button{background:rgba(255,255,255,.18);color:#fff;border:1px solid rgba(255,255,255,.45);box-shadow:none;}
-            .now button{background:rgba(255,255,255,.12);color:#fff;border:1px solid rgba(255,255,255,.3);}
             button:disabled{opacity:.5;cursor:default;}
+            .idcard button.dim{opacity:.55;}
+            .idcard[draggable=true]{cursor:grab;}.idcard.drag{opacity:.45;}
             .empty{color:#64748b;}
+            .zones{display:grid;grid-template-columns:1fr 1fr;gap:16px;margin-bottom:16px;}
+            .zone{border:2px dashed #cbd5e1;border-radius:18px;background:#f8fafc;padding:16px 18px;min-height:150px;display:flex;flex-direction:column;gap:12px;transition:border-color .15s,background .15s,box-shadow .15s;}
+            .zhead{display:flex;align-items:center;gap:12px;}.zico{font-size:28px;line-height:1;}
+            .zhead b{font-size:16px;}.zst{font-size:13px;color:#64748b;margin-top:2px;}
+            .zbody{flex:1;display:flex;align-items:center;justify-content:center;border-radius:12px;color:#94a3b8;font-size:13.5px;text-align:center;padding:10px;}
+            .zone.wait{border-color:#2563eb;background:#eff6ff;animation:glow 1.6s ease-in-out infinite;}
+            .zone.wait .zst{color:#1d4ed8;font-weight:600;}.zone.wait .zbody{color:#1d4ed8;}
+            @keyframes glow{0%,100%{box-shadow:0 0 0 0 rgba(37,99,235,.35);}50%{box-shadow:0 0 0 8px rgba(37,99,235,.08);}}
+            .zone.over{border-color:#059669;background:#ecfdf5;}
+            .zone.has{border-style:solid;border-color:#059669;background:#fff;animation:none;}
+            .zone.has .zst{color:#047857;font-weight:600;}
+            .mini{width:100%;display:flex;align-items:center;justify-content:space-between;gap:12px;padding:12px 14px;border-radius:12px;color:#fff;background:linear-gradient(135deg,#064e3b 0%,#059669 70%,#34d399 140%);}
+            .mini b{display:block;font-size:15px;}.mini span{font-family:Consolas,monospace;font-size:13px;letter-spacing:.1em;color:rgba(255,255,255,.85);}
+            .mini button{background:rgba(255,255,255,.18);border:1px solid rgba(255,255,255,.45);}
+            .zone.off{opacity:.55;}
+            @media (max-width:720px){.zones{grid-template-columns:1fr;}}
             </style></head><body><main>
             <svg width='0' height='0' style='position:absolute'><symbol id='i-chip' viewBox='0 0 34 26'><rect x='.5' y='.5' width='33' height='25' rx='5' fill='#fcd34d' stroke='currentColor' stroke-opacity='.45'/><path d='M0 9h11v8H0M34 9H23v8h11M11 0v26M23 0v26' fill='none' stroke='currentColor' stroke-opacity='.45'/></symbol></svg>
             <div class='eyebrow'>Smart Student ID</div>
             <h1>Ví thẻ ảo</h1>
-            <p class='sub'>Giả lập một tấm thẻ sinh viên đang được chạm. Thẻ đang chạm dùng được cho cả ứng dụng điện thoại (đăng nhập, điểm danh) lẫn quầy thư viện trên trang quản trị. Mỗi lần chỉ chạm một thẻ, thẻ trước sẽ được rút ra. Đổi PIN, mở khóa hay nạp tiền làm trên ứng dụng hoặc trang quản trị.</p>
+            <p class='sub'>Giả lập việc áp thẻ sinh viên. Khi ứng dụng điện thoại cần thẻ (đăng nhập, điểm danh, ví) hoặc thủ thư bấm Mượn/Trả ở quầy, ô tương ứng bên dưới sẽ sáng lên. Chạm thẻ bằng cách kéo một thẻ thả vào ô đó, hoặc bấm nút trên thẻ. Thẻ tự được rút ra khi bên kia làm xong. Mỗi lần chỉ có một thẻ được chạm.</p>
             <div id='warn' class='warn'>Đầu đọc PC/SC đang có thẻ thật nên hệ thống đang dùng thẻ đó. Rút thẻ thật ra để dùng thẻ ảo.</div>
-            <div id='nowBar' class='now'><div><span class='lbl'>Thẻ đang chạm</span><b><i class='dot'></i><span id='now'>Chưa có thẻ</span></b></div><button id='btnRemove' onclick='removeCard()' disabled>Rút thẻ</button></div>
+            <div class='zones'>
+              <div id='zone-PHONE' class='zone' data-slot='PHONE'><div class='zhead'><span class='zico' aria-hidden='true'>📱</span><div><b>Điện thoại</b><div class='zst'>Không chờ thẻ</div></div></div><div class='zbody'>Kéo thẻ vào đây để áp vào mặt sau điện thoại</div></div>
+              <div id='zone-COUNTER' class='zone' data-slot='COUNTER'><div class='zhead'><span class='zico' aria-hidden='true'>🖥️</span><div><b>Đầu đọc quầy thư viện</b><div class='zst'>Không chờ thẻ</div></div></div><div class='zbody'>Kéo thẻ vào đây để đặt lên đầu đọc ở quầy</div></div>
+            </div>
             <div id='msg' class='msg' role='status'></div>
             <div id='cards' class='grid'></div>
             </main><script>
-            let state=null;let busy=false;
+            let state=null;let busy=false;let dragging=false;
+            const SLOTS={PHONE:{name:'điện thoại',btn:'Áp vào điện thoại'},COUNTER:{name:'quầy thư viện',btn:'Đặt lên đầu đọc quầy'}};
             const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
             function status(c){const st=String(c.cardStatus||'ACTIVE').toUpperCase();
               if(st==='REVOKED')return {off:true,html:"<span class='pill bad'>Đã thu hồi</span>"};
@@ -5994,21 +6187,36 @@ public class BridgeServer {
               if(c.cardLocked)return {off:false,html:"<span class='pill bad'>Khóa PIN</span>"};
               return {off:false,html:"<span class='pill'>Hoạt động</span>"};}
             function show(text,ok){const m=document.getElementById('msg');m.className='msg '+(ok?'ok':'err');m.textContent=text||'';}
+            function renderZones(cur,curCard){
+              for(const slot of Object.keys(SLOTS)){
+                const z=document.getElementById('zone-'+slot);const w=(state.waits||{})[slot];const has=!!cur&&state.slot===slot;
+                z.classList.toggle('wait',!!w&&!has);z.classList.toggle('has',has);z.classList.toggle('off',!!state.physicalReader);
+                z.querySelector('.zst').textContent=state.physicalReader?'Đang dùng thẻ thật trên đầu đọc PC/SC'
+                  :has?'Đang có thẻ':w?('Đang chờ thẻ'+(w.purpose?' · '+w.purpose:'')):'Không chờ thẻ';
+                z.querySelector('.zbody').innerHTML=has
+                  ?"<div class='mini'><div><b>"+esc(curCard?curCard.fullName:cur)+"</b><span>"+esc(cur)+"</span></div><button onclick='removeCard()'"+(busy?' disabled':'')+">Rút thẻ</button></div>"
+                  :esc(w?'Thả thẻ vào đây để chạm':(slot==='PHONE'?'Kéo thẻ vào đây để áp vào mặt sau điện thoại':'Kéo thẻ vào đây để đặt lên đầu đọc ở quầy'));
+              }
+            }
             function render(){
+              if(dragging)return;
               const cur=state.currentStudentId||'';const curCard=state.cards.find(c=>c.studentId===cur);
-              document.getElementById('now').textContent=cur?(cur+(curCard?' · '+curCard.fullName:'')):'Chưa có thẻ';
-              document.getElementById('nowBar').classList.toggle('live',!!cur);
-              document.getElementById('btnRemove').disabled=busy||!cur;
               document.getElementById('warn').style.display=state.physicalReader?'block':'none';
+              renderZones(cur,curCard);
+              const waiting=Object.keys(SLOTS).filter(s=>(state.waits||{})[s]);
               const box=document.getElementById('cards');
               if(!state.cards.length){box.innerHTML="<div class='empty'>Chưa có thẻ nào. Hãy phát hành thẻ trên trang quản trị.</div>";return;}
+              const dis=busy||state.physicalReader?' disabled':'';
               box.innerHTML=state.cards.map(c=>{const on=c.studentId===cur;const s=status(c);
-                const btn=on?"<button onclick='removeCard()'"+(busy?' disabled':'')+">Rút thẻ</button>"
-                  :"<button data-sid='"+esc(c.studentId)+"' onclick='tap(this.dataset.sid)'"+(busy||state.physicalReader?' disabled':'')+">Chạm thẻ</button>";
-                return "<div class='idcard"+(on?' on':s.off?' off':'')+"'><div class='top'><span class='org'>Thẻ sinh viên</span>"+(on?"<span class='pill'>Đang chạm</span>":s.html)+"</div>"
+                let btn;
+                if(on)btn="<button onclick='removeCard()'"+(busy?' disabled':'')+">Rút thẻ</button>";
+                else if(waiting.length)btn=waiting.map(slot=>"<button data-sid='"+esc(c.studentId)+"' data-slot='"+slot+"' onclick='tap(this.dataset.sid,this.dataset.slot)'"+dis+">"+SLOTS[slot].btn+"</button>").join(' ');
+                else btn="<button class='dim' title='Chưa có bên nào chờ thẻ' data-sid='"+esc(c.studentId)+"' data-slot='PHONE' onclick='tap(this.dataset.sid,this.dataset.slot)'"+dis+">"+SLOTS.PHONE.btn+"</button>";
+                const tag=on?"<span class='pill'>Đang ở "+(SLOTS[state.slot]||{name:'đầu đọc'}).name+"</span>":s.html;
+                return "<div class='idcard"+(on?' on':s.off?' off':'')+"'"+(on||state.physicalReader?'':" draggable='true' data-sid='"+esc(c.studentId)+"'")+"><div class='top'><span class='org'>Thẻ sinh viên</span>"+tag+"</div>"
                   +"<svg class='chip' aria-hidden='true'><use href='#i-chip'/></svg>"
                   +"<div class='name'>"+esc(c.fullName)+"</div><div class='sid'>"+esc(c.studentId)+"</div>"
-                  +"<div class='foot'><div class='cls'>Lớp "+esc(c.className)+(c.department?'<br>'+esc(c.department):'')+"</div>"+btn+"</div></div>";}).join('');
+                  +"<div class='foot'><div class='cls'>Lớp "+esc(c.className)+(c.department?'<br>'+esc(c.department):'')+"</div><div>"+btn+"</div></div></div>";}).join('');
             }
             async function load(){
               try{const r=await fetch('/api/simulator/cards');const d=await r.json();
@@ -6022,9 +6230,19 @@ public class BridgeServer {
               catch(e){show('Không kết nối được BridgeServer.',false);}
               finally{busy=false;if(state)render();}
             }
-            function tap(sid){post('/api/simulator/tap',{studentId:sid},'Đã chạm thẻ '+sid+'.');}
+            function tap(sid,slot){slot=slot||'PHONE';post('/api/simulator/tap',{studentId:sid,slot},'Đã chạm thẻ '+sid+' vào '+SLOTS[slot].name+'.');}
             function removeCard(){post('/api/simulator/remove',{},'Đã rút thẻ.');}
-            load();setInterval(()=>{if(!busy)load();},2000);
+            const cardsBox=document.getElementById('cards');
+            cardsBox.addEventListener('dragstart',e=>{const el=e.target.closest&&e.target.closest('.idcard[draggable=true]');if(!el){e.preventDefault();return;}
+              dragging=true;el.classList.add('drag');e.dataTransfer.setData('text/plain',el.dataset.sid);e.dataTransfer.effectAllowed='move';});
+            cardsBox.addEventListener('dragend',e=>{dragging=false;document.querySelectorAll('.idcard.drag').forEach(x=>x.classList.remove('drag'));
+              document.querySelectorAll('.zone.over').forEach(x=>x.classList.remove('over'));if(state)render();});
+            document.querySelectorAll('.zone').forEach(z=>{
+              z.addEventListener('dragover',e=>{if(state&&state.physicalReader)return;e.preventDefault();e.dataTransfer.dropEffect='move';z.classList.add('over');});
+              z.addEventListener('dragleave',()=>z.classList.remove('over'));
+              z.addEventListener('drop',e=>{e.preventDefault();z.classList.remove('over');dragging=false;const sid=e.dataTransfer.getData('text/plain');if(sid)tap(sid,z.dataset.slot);});
+            });
+            load();setInterval(()=>{if(!busy)load();},1000);
             </script></body></html>
             """;
     }
