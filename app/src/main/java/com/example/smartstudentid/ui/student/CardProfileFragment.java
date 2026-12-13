@@ -76,6 +76,8 @@ public class CardProfileFragment extends Fragment {
     private TextView tvMetricAttendance;
     private TextView tvMetricLabAccess;
     private TextView tvProfileSyncStatus;
+    private TextView tvProfileEmail;
+    private String profileEmail = "";
 
     private LocalCacheManager localCacheManager;
     private EncryptedCacheManager encryptedCacheManager;
@@ -144,6 +146,10 @@ public class CardProfileFragment extends Fragment {
             btnOpenEditProfileDialog.setClickable(false);
         }
         btnOpenChangePinDialog.setOnClickListener(v -> showChangePinDialog());
+        tvProfileEmail = view.findViewById(R.id.tvProfileEmail);
+        View btnOpenEmailDialog = view.findViewById(R.id.btnOpenEmailDialog);
+        if (btnOpenEmailDialog != null) btnOpenEmailDialog.setOnClickListener(v -> showEmailChangeDialog());
+        loadProfileEmail();
 
         View cardAvatarContainer = view.findViewById(R.id.cardAvatarContainer);
         if (cardAvatarContainer != null) {
@@ -174,6 +180,43 @@ public class CardProfileFragment extends Fragment {
         }
 
         loadInitialProfileState();
+    }
+
+    /** Reads the email for reset codes from the bridge; only the logged-in student's own is returned. */
+    private void loadProfileEmail() {
+        String sid = pinSessionManager.getActiveStudentId();
+        if (tvProfileEmail == null || sid == null || sid.trim().isEmpty()) return;
+        ApduThreadPool.getInstance().execute(
+                () -> ApduClient.getInstance().fetchStudentEmail(sid.trim()),
+                (res, m, t) -> {
+                    if (!isAdded() || tvProfileEmail == null) return;
+                    if (res == null || !res.isOk()) {
+                        tvProfileEmail.setText("Chưa tải được email. Chạm để thử đổi.");
+                        return;
+                    }
+                    showProfileEmail(res.extractString("email"));
+                });
+    }
+
+    private void showProfileEmail(String email) {
+        profileEmail = email == null ? "" : email.trim();
+        if (tvProfileEmail == null) return;
+        tvProfileEmail.setText(profileEmail.isEmpty() ? "Chưa có email - chạm để thêm" : profileEmail);
+        tvProfileEmail.setTextColor(ContextCompat.getColor(requireContext(),
+                profileEmail.isEmpty() ? R.color.amber_600 : R.color.slate_400));
+    }
+
+    private void showEmailChangeDialog() {
+        String sid = pinSessionManager.getActiveStudentId();
+        if (sid == null || sid.trim().isEmpty() || getActivity() == null) {
+            Toast.makeText(requireContext(), "Hãy đăng nhập bằng thẻ trước.", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        EmailChangeFlow.show(getActivity(), sid.trim(), profileEmail, (email, message) -> {
+            if (!isAdded()) return;
+            showProfileEmail(email);
+            Toast.makeText(requireContext(), message, Toast.LENGTH_LONG).show();
+        });
     }
 
     @Override

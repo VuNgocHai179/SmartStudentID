@@ -122,6 +122,41 @@ public class ApduClientTransportTest {
     }
 
     @Test
+    public void forgottenPinRequestsCarryTheStudentScopeAndCode() {
+        requestLines.clear();
+        requests.clear();
+        ApduClient.HttpJsonResult start = client.requestPinResetOtp("CT1", true);
+        assertTrue(start.isOk());
+        assertEquals("r1", start.extractString("resetId"));
+        assertEquals("s***@example.com", start.extractString("maskedEmail"));
+        assertEquals("", start.extractString("missing"));
+        assertTrue(requestLines.get(0).startsWith("POST /api/student/pin-reset/start"));
+        assertEquals("{\"studentId\":\"CT1\",\"scope\":\"WALLET\"}", requests.get(0));
+
+        client.confirmPinReset("r1", "123456", "975310");
+        assertTrue(requestLines.get(1).startsWith("POST /api/student/pin-reset/confirm"));
+        assertEquals("{\"resetId\":\"r1\",\"otp\":\"123456\",\"newPin\":\"975310\"}", requests.get(1));
+        // Edge: the campus scope and a quote in the id cannot break the JSON
+        client.requestPinResetOtp("CT\"1", false);
+        assertEquals("{\"studentId\":\"CT\\\"1\",\"scope\":\"CARD\"}", requests.get(2));
+    }
+
+    @Test
+    public void emailChangeRequestsCarryThePinTheAddressAndTheCode() {
+        requestLines.clear();
+        requests.clear();
+        client.startEmailChange("CT1", "975310", "moi@gmail.com");
+        assertTrue(requestLines.get(0).startsWith("POST /api/student/email/start"));
+        assertEquals("{\"studentId\":\"CT1\",\"pin\":\"975310\",\"email\":\"moi@gmail.com\"}", requests.get(0));
+        client.confirmEmailChange("c1", "004215");
+        assertTrue(requestLines.get(1).startsWith("POST /api/student/email/confirm"));
+        assertEquals("{\"changeId\":\"c1\",\"otp\":\"004215\"}", requests.get(1));
+        // Edge: a quote in the address cannot break the JSON
+        client.startEmailChange("CT1", "975310", "a\"b@gmail.com");
+        assertEquals("{\"studentId\":\"CT1\",\"pin\":\"975310\",\"email\":\"a\\\"b@gmail.com\"}", requests.get(2));
+    }
+
+    @Test
     public void walletTransactionTheBridgeDidNotStoreIsReported() {
         com.example.smartstudentid.model.WalletTransactionRecord tx = new com.example.smartstudentid.model.WalletTransactionRecord(
                 "CT1", "CREDIT", 1000, 0, 1000, "REF-LOST", "Counter", "TopUp", 1L, "AB", true);
@@ -423,6 +458,7 @@ public class ApduClientTransportTest {
                 boolean noCard = readerEmpty && requestLine.contains("/api/apdu");
                 String json = noCard ? "{\"errorCode\":\"NO_CARD\"}"
                         : requestLine.contains("/api/status") ? statusJson
+                        : requestLine.contains("/api/student/pin-reset/start") ? "{\"ok\":true,\"resetId\":\"r1\",\"maskedEmail\":\"s***@example.com\"}"
                         : requestLine.contains("/api/auth/verify-challenge") ? verifyJson : cardAnswer(text);
                 s.getOutputStream().write(("HTTP/1.1 " + (noCard ? "409 Conflict" : "200 OK")
                         + "\r\nConnection: close\r\nContent-Length: " + json.length()

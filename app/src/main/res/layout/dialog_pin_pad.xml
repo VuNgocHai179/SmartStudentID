@@ -217,5 +217,18 @@
                 app:icon="@drawable/ic_backspace" />
         </LinearLayout>
 
+        <TextView
+            android:id="@+id/tvPinForgot"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="6dp"
+            android:background="?attr/selectableItemBackground"
+            android:padding="8dp"
+            android:text="Quên mã PIN?"
+            android:textColor="@color/brand_600"
+            android:textSize="13sp"
+            android:textStyle="bold"
+            android:visibility="gone" />
+
     </LinearLayout>
 </com.google.android.material.card.MaterialCardView>

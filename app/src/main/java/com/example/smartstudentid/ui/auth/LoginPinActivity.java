@@ -305,9 +305,32 @@ public class LoginPinActivity extends BaseSecureActivity {
             clearCurrentPinInput();
         });
 
+        String holderId = pinSessionManager.hasActiveSession()
+                ? pinSessionManager.getActiveStudentId() : getActiveInsertedCardRecord().getStudentId();
+        TextView tvForgot = popupView.findViewById(R.id.tvPinForgot);
+        if (holderId != null && !holderId.trim().isEmpty()) {
+            tvForgot.setVisibility(View.VISIBLE);
+            tvForgot.setOnClickListener(v -> {
+                if (isSubmittingPin) return;
+                dialog.dismiss();
+                showForgotPin(holderId.trim());
+            });
+        }
+
         activePinDialog = dialog;
         applyDialogFlagSecure(dialog);
         dialog.show();
+    }
+
+    /** The card and a code sent to the student's email set a new PIN; the old local session goes with the old PIN. */
+    private void showForgotPin(String studentId) {
+        ForgotPinFlow.show(this, studentId, false, (newPin, message) -> {
+            if (isFinishing() || isDestroyed()) return;
+            pinSessionManager.clearSession();
+            rsaChallengePassed = false;
+            refreshSessionUiState();
+            showMainFeedback(message + " Chạm vào thẻ để đăng nhập bằng mã PIN mới.");
+        });
     }
 
     private void renderPinDots(LinearLayout container, int enteredLength) {
@@ -439,7 +462,7 @@ public class LoginPinActivity extends BaseSecureActivity {
                         refreshSessionUiState();
                         CardResponse resp = outcome.pinResponse;
                         if (resp != null && resp.isCardLocked()) {
-                            showMainFeedback("Thẻ đã bị khóa do nhập sai PIN 3 lần. Vui lòng mang thẻ đến quầy quản trị để cán bộ mở khóa.");
+                            showMainFeedback(PIN_LOCKED_MESSAGE);
                         } else {
                             showMainFeedback("Xác thực thẻ thất bại hoặc thẻ trên đầu đọc không khớp. Vui lòng đăng nhập lại.");
                         }
@@ -580,7 +603,7 @@ public class LoginPinActivity extends BaseSecureActivity {
                     rsaChallengePassed = false;
                     dialog.dismiss();
                     refreshSessionUiState();
-                    showMainFeedback("Thẻ đã bị khóa do nhập sai PIN 3 lần. Vui lòng mang thẻ đến quầy quản trị để cán bộ mở khóa.");
+                    showMainFeedback(PIN_LOCKED_MESSAGE);
                 } else {
                     int tries = resp != null ? resp.getRemainingPinTries() : -1;
                     tvError.setText(tries >= 0 ? "Mã PIN không đúng • Còn " + tries + " lần thử"
@@ -590,6 +613,9 @@ public class LoginPinActivity extends BaseSecureActivity {
         });
     }
 
+    private static final String PIN_LOCKED_MESSAGE = "Thẻ đã bị khóa do nhập sai PIN 3 lần. Chạm vào thẻ, chọn "
+            + "\"Quên mã PIN?\" để tự đặt lại bằng mã gửi về email, hoặc mang thẻ đến quầy quản trị để cán bộ mở khóa.";
+
     private String formatBlockedCardMessage(String status) {
         if ("REVOKED".equalsIgnoreCase(status)) {
             return "Thẻ sinh viên này đã bị thu hồi. Vui lòng liên hệ Phòng Đào tạo / Quản trị viên.";
@@ -597,7 +623,7 @@ public class LoginPinActivity extends BaseSecureActivity {
         if ("EXPIRED".equalsIgnoreCase(status)) {
             return "Thẻ sinh viên này đã hết hạn sử dụng. Vui lòng liên hệ Phòng Đào tạo để gia hạn.";
         }
-        return "Thẻ đang bị khóa PIN. Vui lòng mang thẻ đến quầy quản trị để cán bộ mở khóa.";
+        return PIN_LOCKED_MESSAGE;
     }
 
     private void showMainFeedback(String message) {

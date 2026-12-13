@@ -10,7 +10,8 @@ public final class WalletRules {
     public static final long DENOMINATION_STEP_VND = 1_000L;
 
     public static final String LOCKED_MESSAGE = "Ví điện tử đã bị khóa do nhập sai mã PIN Ví quá 3 lần. "
-            + "Hãy mang thẻ đến quầy Tài vụ để cán bộ mở khóa.";
+            + "Chọn \"Quên PIN Ví\" để tự đặt lại bằng thẻ và mã gửi về email, "
+            + "hoặc mang thẻ đến quầy Tài vụ để cán bộ mở khóa.";
 
     public static final String STATUS_SUCCESS = "Thành công";
     public static final String STATUS_PENDING_UPLOAD = "Chờ đồng bộ máy chủ";

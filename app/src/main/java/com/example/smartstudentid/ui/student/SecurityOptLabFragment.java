@@ -249,6 +249,7 @@ public class SecurityOptLabFragment extends Fragment {
 
         btnSyncWalletBalance.setOnClickListener(v -> syncBalanceFromCard(true));
         btnChangeWalletPin.setOnClickListener(v -> showChangeWalletPinDialog());
+        view.findViewById(R.id.tvForgotWalletPin).setOnClickListener(v -> showForgotWalletPin());
 
         cardWalletLastReceipt.setOnClickListener(v -> {
             if (lastCompletedTx != null) {
@@ -1298,6 +1299,21 @@ public class SecurityOptLabFragment extends Fragment {
         });
         com.example.smartstudentid.security.BaseSecureActivity.applyWindowFlagSecure(dialog.getWindow(), true);
         dialog.show();
+    }
+
+    private void showForgotWalletPin() {
+        if (!isAdded()) return;
+        String studentId = getCurrentStudentId();
+        if (studentId == null || studentId.trim().isEmpty()) {
+            Toast.makeText(requireContext(), "Chưa xác định được sinh viên đang đăng nhập.", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        com.example.smartstudentid.ui.auth.ForgotPinFlow.show(requireActivity(), studentId, true, (newPin, message) -> {
+            if (!isAdded()) return;
+            ApduClient.getInstance().setTransientWalletPin(newPin);
+            tvWalletSyncBadge.setText("● Đang hoạt động");
+            Toast.makeText(requireContext(), message, Toast.LENGTH_LONG).show();
+        });
     }
 
     private void executeChangeWalletPin(String oldPin, String newPin) {

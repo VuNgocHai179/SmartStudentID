@@ -275,6 +275,19 @@
                 </LinearLayout>
 
                 <TextView
+                    android:id="@+id/tvForgotWalletPin"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:layout_gravity="end"
+                    android:layout_marginTop="4dp"
+                    android:background="?attr/selectableItemBackground"
+                    android:padding="6dp"
+                    android:text="Quên PIN Ví?"
+                    android:textColor="@color/white"
+                    android:textSize="12sp"
+                    android:textStyle="bold" />
+
+                <TextView
                     android:id="@+id/tvWalletStatus"
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"

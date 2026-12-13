@@ -900,6 +900,18 @@ public class ApduClient {
             return statusCode <= 0;
         }
 
+        /** A string field of the JSON body, "" when it is missing. */
+        public String extractString(String key) {
+            try {
+                if (!body.isEmpty()) {
+                    JsonObject obj = JsonParser.parseString(body).getAsJsonObject();
+                    if (obj.has(key) && !obj.get(key).isJsonNull()) return obj.get(key).getAsString();
+                }
+            } catch (Exception ignored) {
+            }
+            return "";
+        }
+
         public String extractMessage(String fallback) {
             try {
                 if (!body.isEmpty()) {
@@ -925,6 +937,41 @@ public class ApduClient {
 
     public HttpJsonResult deleteJsonWithResult(String path) {
         return executeHttpWithResult("DELETE", path, null);
+    }
+
+    /** Forgotten PIN, step 1: the bridge checks the card on the reader and emails a 6-digit code. */
+    public HttpJsonResult requestPinResetOtp(String studentId, boolean wallet) {
+        return postJsonWithResult("/api/student/pin-reset/start", "{\"studentId\":\"" + escapeJsonString(studentId)
+                + "\",\"scope\":\"" + (wallet ? "WALLET" : "CARD") + "\"}");
+    }
+
+    /** Forgotten PIN, step 2: with the emailed code the bridge sets the new PIN on the card. */
+    public HttpJsonResult confirmPinReset(String resetId, String otp, String newPin) {
+        return postJsonWithResult("/api/student/pin-reset/confirm", "{\"resetId\":\"" + escapeJsonString(resetId)
+                + "\",\"otp\":\"" + escapeJsonString(otp) + "\",\"newPin\":\"" + escapeJsonString(newPin) + "\"}");
+    }
+
+    /** The email the logged-in student gets reset codes at ("" when none is on file). */
+    public HttpJsonResult fetchStudentEmail(String studentId) {
+        String id = studentId == null ? "" : studentId.trim();
+        try {
+            id = java.net.URLEncoder.encode(id, "UTF-8");
+        } catch (java.io.UnsupportedEncodingException ignored) {
+            // UTF-8 is always there
+        }
+        return getJsonWithResult("/api/student/email?studentId=" + id);
+    }
+
+    /** Email change, step 1: the bridge checks the card and its PIN, then emails a code to the new address. */
+    public HttpJsonResult startEmailChange(String studentId, String pin, String newEmail) {
+        return postJsonWithResult("/api/student/email/start", "{\"studentId\":\"" + escapeJsonString(studentId)
+                + "\",\"pin\":\"" + escapeJsonString(pin) + "\",\"email\":\"" + escapeJsonString(newEmail) + "\"}");
+    }
+
+    /** Email change, step 2: with the code from the new address the bridge stores it. */
+    public HttpJsonResult confirmEmailChange(String changeId, String otp) {
+        return postJsonWithResult("/api/student/email/confirm", "{\"changeId\":\"" + escapeJsonString(changeId)
+                + "\",\"otp\":\"" + escapeJsonString(otp) + "\"}");
     }
 
     /** Online top-up orders of the logged-in student, with the amount paid but not on the card yet. */
