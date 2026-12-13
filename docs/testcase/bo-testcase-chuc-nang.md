@@ -23,7 +23,7 @@ Ngày chạy: 10/12/2026. Người chạy: Claude Code (tự chạy, không có 
 
 | Tổng | PASS | FAIL | NOT RUN |
 |---|---|---|---|
-| 104 | 84 | 0 | 20 (4 NOT RUN + 16 chưa chạy / chưa chạy lại thủ công sau thay đổi 13/12/2026) |
+| 103 | 83 | 0 | 20 (4 NOT RUN + 16 chưa chạy / chưa chạy lại thủ công sau thay đổi 13/12/2026) |
 
 ## A. Web Console – quản trị viên
 
@@ -102,7 +102,7 @@ Ngày chạy: 10/12/2026. Người chạy: Claude Code (tự chạy, không có 
 | LOG-03 | Nhật ký APDU | Xóa log APDU | HTTP 200 | 200 {"cleared":true} | **PASS** |
 | CHIP-01 | Bộ nhớ chip | Xem EEPROM chip (dump) bằng PIN | HTTP 200; không lộ PIN/PUK dạng rõ | 200 len=4153 chứa PUK rõ: false | **PASS** |
 
-## E. Bảo mật máy chủ, nạp online, QR định danh
+## E. Bảo mật máy chủ, nạp online, gỡ QR định danh
 
 | ID | Nhóm | Chức năng / bước | Kết quả mong đợi | Kết quả thực tế | KQ |
 |---|---|---|---|---|---|
@@ -110,7 +110,7 @@ Ngày chạy: 10/12/2026. Người chạy: Claude Code (tự chạy, không có 
 | TOP-01 | Nạp online (bảo mật) | Gọi webhook cổng thanh toán không có chữ ký HMAC | Bị từ chối (4xx), không cộng tiền | 401 {"ok":false,"errorCode":"BAD_TIMESTAMP"} | **PASS** |
 | TOP-02 | Nạp online | Mở trang cổng thanh toán sandbox với mã lệnh không tồn tại | Báo không tìm thấy lệnh (4xx) | 404  Cổng thanh toán thử nghiệm body{font-family:system-ui,sans-serif;background:#f1f5f9;margin:0;color:#0f172a}.warn{background:#b91c1c;color:#fff;padding:12px 16px;font-weight:700;text-align:center}.box | **PASS** |
 | TOP-03 | Nạp online (bảo mật) | Xem lệnh nạp không có phiên sinh viên | 401 | 401 {"status":"error","errorCode":"UNAUTHORIZED","message":"Cần đăng nhập bằng thẻ sinh viên."} | **PASS** |
-| QR-01 | Xác thực QR định danh | Kiểm tra QR định danh giả (chữ ký sai) | valid=false | 200 {"valid":false,"status":"INVALID_SIGNATURE","message":"Mã QR định danh bị lỗi, không đọc được."} | **PASS** |
+| QR-01 | Gỡ QR định danh | Gọi `POST /api/identity/verify-qr` bằng token admin; mở trang quản lý thẻ | 404; không còn nút "Xác thực QR định danh" (định danh chỉ bằng thẻ trên đầu đọc); nút "QR thanh toán" vẫn còn | BridgeRegressionTest "the identity QR is gone...": PASS (13/12/2026). Chưa xem lại trang admin bằng mắt | **PASS** |
 | SEC-02 | Bảo mật PIN | Báo "đã đổi PIN" với chữ ký RSA giả để gỡ cờ bắt đổi PIN | Bị từ chối; mustChangePin vẫn true | 400 {"updated":false,"errorCode":"MISSING_CARD_PROOF","message":"Thiếu xác nhận đổi PIN từ thẻ. Vui lòng thử lại."} \| {"studentId":"CT990002","mustChangePin":true,"cardStatus":"ACTIVE"} | **PASS** |
 | SEC-03 | Đăng nhập sinh viên (bảo mật) | Xác thực thử thách RSA bằng chữ ký giả | Không cấp phiên sinh viên (4xx) | challenge 200 \| verify 400 {"verified":false,"errorCode":"INVALID_SIGNATURE_FORMAT","message":"Thẻ trả lời không đúng. Vui lòng đặt lại thẻ và thử lại."} | **PASS** |
 
@@ -132,7 +132,6 @@ Ngày chạy: 10/12/2026. Người chạy: Claude Code (tự chạy, không có 
 | APP-04 | App – Đổi PIN bắt buộc | Đặt PIN mới trùng 123456 | Không cho qua; hộp thoại vẫn mở; mustChangePin vẫn true | Hộp thoại vẫn hiện sau khi bấm; pin-status: {"studentId":"CT990002","mustChangePin":true,"cardStatus":"ACTIVE"} | **PASS** |
 | APP-05 | App – Đổi PIN bắt buộc | Đặt PIN mới hợp lệ 246810 | Đổi PIN trên chip, máy chủ gỡ cờ (mustChangePin=false), vào màn hình chính | Vào màn hình Thẻ SV; pin-status: {"studentId":"CT990002","mustChangePin":false,"cardStatus":"ACTIVE"} | **PASS** |
 | APP-06 | App – Thẻ SV | Hiển thị hồ sơ thẻ | Tên, MSSV, lớp, khoa, ngày sinh, trạng thái thẻ đúng với thẻ | MSSV: CT990002 • Lớp CT9B; Khoa CNTT • NS 02/03/2004; Trạng thái thẻ: Hoạt động | **PASS** |
-| APP-07 | App – Thẻ SV | Mở Mã QR định danh (30 giây) | Chip ký RSA dữ liệu định danh để tạo QR | Bấm "Mở" → log APDU có lệnh ký RSA 34 byte trên chip. Hình QR không chụp được vì FLAG_SECURE (hình: NOT MEASURED) | **PASS** |
 | APP-08 | App – Thẻ SV | Làm mới thông tin thẻ từ chip | Đọc lại hồ sơ + ảnh từ chip, hiện đúng thông tin | Sau khi bấm, hồ sơ vẫn đúng (tên/MSSV/lớp) | **PASS** |
 | APP-09 | App – Điểm danh | Xem ca học đang mở và tiến độ | Hiện phiên #2 AT19N01 còn 15 phút; tiến độ 0/15 buổi | Hiện "AT19N01 - Phát triển PM Thẻ thông minh • Còn 15 phút • Phiên #2"; tiến độ "2 môn • 0/30 buổi" | **PASS** |
 | APP-10 | App – Điểm danh | Nhập mã 6 số sai (000000) | Báo mã sai/hết hạn, không ghi điểm danh | Hiện "❌ Mã điểm danh 6 số không đúng hoặc đã hết hạn."; roster CT990002 checkedIn=false | **PASS** |
@@ -165,7 +164,7 @@ Ngày chạy: 10/12/2026. Người chạy: Claude Code (tự chạy, không có 
 
 | ID | Nhóm | Chức năng / bước | Kết quả mong đợi | Kết quả thực tế | KQ |
 |---|---|---|---|---|---|
-| AUTO-01 | Kiểm thử tự động | Bộ hồi quy bridge (BridgeRegressionTest) | 0 failed | bridge-server\run-tests.bat → total=145 passed=145 failed=0 (13/12/2026, thêm test Quên PIN / mở khóa giữ PIN / sinh viên tự đổi email; bỏ tạm khóa ví) | **PASS** |
+| AUTO-01 | Kiểm thử tự động | Bộ hồi quy bridge (BridgeRegressionTest) | 0 failed | bridge-server\run-tests.bat → total=146 passed=146 failed=0 (13/12/2026, thêm test Quên PIN / mở khóa giữ PIN / sinh viên tự đổi email / gỡ QR định danh; bỏ tạm khóa ví) | **PASS** |
 | AUTO-02 | Kiểm thử tự động | Unit test app Android | 0 failures | gradlew :app:testDebugUnitTest → BUILD SUCCESSFUL; 82 test, 0 failure, 0 error (13/12/2026) | **PASS** |
 | AUTO-03 | Kiểm thử tự động | Script kiểm thử applet trên JCIDE | Các APDU trả 9000 | NOT RUN: cần mở JCIDE (giao diện), không chạy được từ dòng lệnh | **NOT RUN** |
 
@@ -200,7 +199,6 @@ Ba lỗi dưới đây FAIL ở lần chạy đầu. Mỗi lỗi có một test 
 
 - **FLAG_SECURE:**
   - Mọi ảnh `screencap` của app đều đen (APP-SEC-01).
-  - Vì vậy hình QR định danh không chụp lại được để soi (NOT MEASURED).
 - **Log khởi động máy chủ cũ:**
   - Máy chủ vẫn in "its default password must be changed at first login" khi tạo tài khoản admin.
   - Luồng bắt đổi mật khẩu admin đã bỏ, nên câu này đã cũ (chỉ là log).

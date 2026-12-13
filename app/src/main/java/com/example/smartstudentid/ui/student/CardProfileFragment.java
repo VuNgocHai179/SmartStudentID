@@ -8,8 +8,6 @@ import android.graphics.Color;
 import android.graphics.drawable.ColorDrawable;
 import android.net.Uri;
 import android.os.Bundle;
-import android.os.Handler;
-import android.os.Looper;
 import android.util.Base64;
 import android.view.LayoutInflater;
 import android.view.View;
@@ -19,7 +17,6 @@ import android.widget.Button;
 import android.widget.EditText;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
-import android.widget.ProgressBar;
 import android.widget.TextView;
 import android.widget.Toast;
 
@@ -49,14 +46,9 @@ import com.google.android.material.button.MaterialButton;
 import com.google.android.material.textfield.TextInputEditText;
 import com.google.android.material.textfield.TextInputLayout;
 import com.google.android.material.button.MaterialButton;
-import com.google.android.material.switchmaterial.SwitchMaterial;
-import com.google.zxing.BarcodeFormat;
-import com.google.zxing.common.BitMatrix;
-import com.google.zxing.qrcode.QRCodeWriter;
 
 import java.io.File;
 import java.nio.charset.StandardCharsets;
-import java.security.SecureRandom;
 import java.util.Locale;
 
 /**
@@ -88,9 +80,6 @@ public class CardProfileFragment extends Fragment {
     private Uri pendingCameraUri;
     private boolean avatarUploadInProgress;
 
-    private Dialog identityQrDialog;
-    private final Handler identityQrHandler = new Handler(Looper.getMainLooper());
-    private Runnable identityQrTickRunnable;
 
     @Override
     public void onCreate(@Nullable Bundle savedInstanceState) {
@@ -157,10 +146,6 @@ public class CardProfileFragment extends Fragment {
             cardAvatarContainer.setFocusable(false);
             cardAvatarContainer.setOnClickListener(null);
         }
-        View btnOpenIdentityQrDialog = view.findViewById(R.id.btnOpenIdentityQrDialog);
-        if (btnOpenIdentityQrDialog != null) {
-            btnOpenIdentityQrDialog.setOnClickListener(v -> showIdentityQrDialog());
-        }
         View btnChangeAvatarRow = view.findViewById(R.id.btnChangeAvatarRow);
         if (btnChangeAvatarRow != null) {
             btnChangeAvatarRow.setVisibility(View.GONE);
@@ -226,27 +211,6 @@ public class CardProfileFragment extends Fragment {
         if (cached != null) {
             bindRecordToUi(cached);
         }
-        if (identityQrDialog != null && identityQrDialog.isShowing() && identityQrTickRunnable != null) {
-            identityQrHandler.removeCallbacks(identityQrTickRunnable);
-            identityQrHandler.post(identityQrTickRunnable);
-        }
-    }
-
-    @Override
-    public void onPause() {
-        identityQrHandler.removeCallbacksAndMessages(null);
-        super.onPause();
-    }
-
-    @Override
-    public void onDestroyView() {
-        identityQrHandler.removeCallbacksAndMessages(null);
-        if (identityQrDialog != null && identityQrDialog.isShowing()) {
-            identityQrDialog.dismiss();
-        }
-        identityQrDialog = null;
-        identityQrTickRunnable = null;
-        super.onDestroyView();
     }
 
     private void loadInitialProfileState() {
@@ -587,191 +551,6 @@ public class CardProfileFragment extends Fragment {
      * Shows the 30-second RSA-1024 dynamic personal identity QR dialog for 1-to-1 verification
      * at the library counter, exam room, or campus access gates.
      */
-    private void showIdentityQrDialog() {
-        if (!isAdded()) return;
-        if (identityQrDialog != null && identityQrDialog.isShowing()) {
-            return;
-        }
-        StudentCardRecord profile = encryptedCacheManager.getStudentProfile();
-        String studentId = StudentCardRecord.idOf(profile);
-        if (studentId.isEmpty()) {
-            Toast.makeText(requireContext(), StudentCardRecord.NO_PROFILE_MESSAGE, Toast.LENGTH_LONG).show();
-            return;
-        }
-
-        View popupView = LayoutInflater.from(requireContext()).inflate(R.layout.dialog_identity_qr, null, false);
-        Dialog dialog = new Dialog(requireContext());
-        dialog.requestWindowFeature(Window.FEATURE_NO_TITLE);
-        dialog.setContentView(popupView);
-        dialog.setCancelable(true);
-
-        if (dialog.getWindow() != null) {
-            dialog.getWindow().setBackgroundDrawable(new ColorDrawable(Color.TRANSPARENT));
-            int width = (int) (getResources().getDisplayMetrics().widthPixels * 0.90f);
-            dialog.getWindow().setLayout(width, ViewGroup.LayoutParams.WRAP_CONTENT);
-        }
-
-        TextView tvInfo = popupView.findViewById(R.id.tvIdentityQrStudentInfo);
-        ImageView ivQr = popupView.findViewById(R.id.ivIdentityQr);
-        ProgressBar pbCountdown = popupView.findViewById(R.id.pbIdentityQrCountdown);
-        TextView tvCountdown = popupView.findViewById(R.id.tvIdentityQrCountdown);
-        SwitchMaterial swFlagSecure = popupView.findViewById(R.id.swIdentityFlagSecure);
-        MaterialButton btnClose = popupView.findViewById(R.id.btnCloseIdentityQr);
-
-        String className = profile.getClassName() != null ? profile.getClassName() : "";
-        String fullName = profile.getFullName() != null ? profile.getFullName() : "";
-        tvInfo.setText(fullName + " • " + studentId + " • Lớp " + className);
-
-        if (getActivity() instanceof BaseSecureActivity) {
-            BaseSecureActivity secureActivity = (BaseSecureActivity) getActivity();
-            if (!secureActivity.isDebuggableBuild()) {
-                swFlagSecure.setVisibility(View.GONE);
-                BaseSecureActivity.applyWindowFlagSecure(dialog.getWindow(), true);
-            } else {
-                boolean currentSecure = secureActivity.isFlagSecureEnabled();
-                swFlagSecure.setChecked(currentSecure);
-                BaseSecureActivity.applyWindowFlagSecure(dialog.getWindow(), currentSecure);
-                swFlagSecure.setOnCheckedChangeListener((buttonView, isChecked) -> {
-                    secureActivity.applyFlagSecure(isChecked);
-                    BaseSecureActivity.applyWindowFlagSecure(dialog.getWindow(), isChecked);
-                });
-            }
-        } else {
-            swFlagSecure.setEnabled(false);
-            BaseSecureActivity.applyWindowFlagSecure(dialog.getWindow(), true);
-        }
-
-        final long[] lastWindowEpoch = new long[]{-1L};
-        identityQrTickRunnable = new Runnable() {
-            @Override
-            public void run() {
-                if (!isAdded() || identityQrDialog == null || !identityQrDialog.isShowing()) {
-                    return;
-                }
-                long nowSec = System.currentTimeMillis() / 1000L;
-                long windowEpoch = nowSec / 30L;
-                int remainingSec = (int) (30L - (nowSec % 30L));
-
-                pbCountdown.setProgress(remainingSec);
-                tvCountdown.setText("Đổi mã sau " + remainingSec + "s");
-
-                if (windowEpoch != lastWindowEpoch[0]) {
-                    lastWindowEpoch[0] = windowEpoch;
-                    refreshIdentityQrBitmap(dialog, ivQr, studentId, className, windowEpoch);
-                }
-                identityQrHandler.postDelayed(this, 1000L);
-            }
-        };
-
-        btnClose.setOnClickListener(v -> dialog.dismiss());
-        dialog.setOnDismissListener(d -> {
-            identityQrHandler.removeCallbacksAndMessages(null);
-            identityQrTickRunnable = null;
-            identityQrDialog = null;
-            if (getActivity() instanceof BaseSecureActivity) {
-                ((BaseSecureActivity) getActivity()).applyFlagSecure(true);
-            }
-        });
-
-        identityQrDialog = dialog;
-        dialog.show();
-        identityQrHandler.post(identityQrTickRunnable);
-    }
-
-    private static class IdentityQrRenderResult {
-        final Bitmap bitmap;
-        final String errorMessage;
-
-        IdentityQrRenderResult(Bitmap bitmap, String errorMessage) {
-            this.bitmap = bitmap;
-            this.errorMessage = errorMessage;
-        }
-    }
-
-    private void refreshIdentityQrBitmap(Dialog dialog, ImageView targetView,
-                                         String studentId, String className, long windowEpoch) {
-        ApduThreadPool.getInstance().execute(() -> {
-            String activeReaderId = ApduClient.getInstance().fetchActiveReaderStudentId();
-            if (activeReaderId != null && !activeReaderId.trim().isEmpty()
-                    && !activeReaderId.trim().equalsIgnoreCase(studentId)) {
-                return new IdentityQrRenderResult(null,
-                        "Thẻ đang gắn trên đầu đọc (" + activeReaderId + ") không khớp tài khoản " + studentId + ".");
-            }
-
-            ApduClient.getInstance().ensureCampusAppletSelected(pinSessionManager.getTransientVerifiedPin());
-            long nowSec = System.currentTimeMillis() / 1000L;
-            byte[] nonce = new byte[4];
-            new SecureRandom().nextBytes(nonce);
-            String nonceHex = ApduCommands.bytesToHexCompact(nonce);
-            String unsignedPart = "SSID2|" + studentId + "|" + nowSec + "|" + nonceHex;
-            byte[] payload = unsignedPart.getBytes(StandardCharsets.UTF_8);
-
-            CardResponse sigResp = ApduClient.getInstance().sendApdu(
-                    ApduCommands.CLA_SMART_STUDENT,
-                    ApduCommands.INS_SIGN_CHALLENGE,
-                    (byte) 0x00,
-                    (byte) 0x00,
-                    payload
-            );
-            if (sigResp.getSw() == ApduCommands.SW_SECURITY_STATUS_NOT_SATISFIED) {
-                // Another screen selected the applet again, which cleared the verified PIN.
-                ApduClient.getInstance().selectCampusAppletWithPin(pinSessionManager.getTransientVerifiedPin());
-                sigResp = ApduClient.getInstance().sendApdu(
-                        ApduCommands.CLA_SMART_STUDENT,
-                        ApduCommands.INS_SIGN_CHALLENGE,
-                        (byte) 0x00,
-                        (byte) 0x00,
-                        payload
-                );
-            }
-            byte[] sigBytes = sigResp.getData();
-            if (!sigResp.isSuccess() || sigBytes == null || sigBytes.length != 128) {
-                return new IdentityQrRenderResult(null,
-                        sigResp.failureMessage("Không tạo được mã QR định danh từ thẻ. Vui lòng thử lại."));
-            }
-            String sigB64Url = Base64.encodeToString(sigBytes,
-                    Base64.URL_SAFE | Base64.NO_WRAP | Base64.NO_PADDING);
-            String qrContent = unsignedPart + "|" + sigB64Url;
-            Bitmap bmp = encodeIdentityQrBitmap(qrContent, 420);
-            return bmp != null
-                    ? new IdentityQrRenderResult(bmp, null)
-                    : new IdentityQrRenderResult(null, "Không tạo được ảnh mã QR.");
-        }, (result, mainBlockedMs, totalMs) -> {
-            if (!isAdded() || !dialog.isShowing()) return;
-            if (result != null && result.bitmap != null) {
-                targetView.setVisibility(View.VISIBLE);
-                targetView.setImageBitmap(result.bitmap);
-            } else {
-                targetView.setImageDrawable(null);
-                String err = (result != null && result.errorMessage != null)
-                        ? result.errorMessage
-                        : "Không tạo được mã QR định danh.";
-                Toast.makeText(requireContext(), err, Toast.LENGTH_LONG).show();
-            }
-        });
-    }
-
-    private Bitmap encodeIdentityQrBitmap(String content, int sizePx) {
-        try {
-            BitMatrix matrix = new QRCodeWriter().encode(content, BarcodeFormat.QR_CODE, sizePx, sizePx);
-            int width = matrix.getWidth();
-            int height = matrix.getHeight();
-            int[] pixels = new int[width * height];
-            int darkColor = Color.parseColor("#0F172A");
-            for (int y = 0; y < height; y++) {
-                int offset = y * width;
-                for (int x = 0; x < width; x++) {
-                    pixels[offset + x] = matrix.get(x, y) ? darkColor : Color.WHITE;
-                }
-            }
-            Bitmap bmp = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888);
-            bmp.setPixels(pixels, 0, width, 0, 0, width, height);
-            return bmp;
-        } catch (Exception e) {
-            return null;
-        }
-    }
-
     private EditText createDialogInput(String hint, String initialValue, boolean editable) {
         EditText et = new EditText(requireContext());
         et.setHint(hint);

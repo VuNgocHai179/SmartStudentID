@@ -50,7 +50,6 @@ public class QrScannerActivity extends BaseSecureActivity {
     public static final String EXTRA_FALLBACK_OTP = "extra_fallback_otp";
     public static final String EXTRA_SCAN_MODE = "extra_scan_mode";
     public static final String MODE_ATTENDANCE = "ATTENDANCE";
-    public static final String MODE_IDENTITY = "IDENTITY";
     /** Campus payment QR shown by a merchant (SSPAY|...); the caller checks its fields. */
     public static final String MODE_PAYMENT = "PAYMENT";
 
@@ -86,11 +85,7 @@ public class QrScannerActivity extends BaseSecureActivity {
         btnScannerTorch = findViewById(R.id.btnScannerTorch);
         TextView tvScannerTitle = findViewById(R.id.tvScannerTitle);
         String requestedMode = getIntent() != null ? getIntent().getStringExtra(EXTRA_SCAN_MODE) : null;
-        if (MODE_IDENTITY.equals(requestedMode)) {
-            scanMode = MODE_IDENTITY;
-            if (tvScannerTitle != null) tvScannerTitle.setText("Quét QR Thẻ Sinh Viên");
-            tvScannerHint.setText("Hướng camera vào mã QR định danh trên thẻ sinh viên");
-        } else if (MODE_PAYMENT.equals(requestedMode)) {
+        if (MODE_PAYMENT.equals(requestedMode)) {
             scanMode = MODE_PAYMENT;
             if (tvScannerTitle != null) tvScannerTitle.setText("Quét QR Thanh Toán");
             tvScannerHint.setText("Hướng camera vào mã QR thanh toán tại quầy dịch vụ");
@@ -182,7 +177,6 @@ public class QrScannerActivity extends BaseSecureActivity {
     }
 
     private String expectedPrefix() {
-        if (MODE_IDENTITY.equals(scanMode)) return "SSID2|";
         if (MODE_PAYMENT.equals(scanMode)) return MerchantPaymentQr.PREFIX;
         return "ATT|";
     }
@@ -237,9 +231,7 @@ public class QrScannerActivity extends BaseSecureActivity {
                         });
                     }
                 } else {
-                    String mismatchMsg = MODE_IDENTITY.equals(scanMode)
-                            ? "Mã QR không phải thẻ định danh sinh viên (SSID2)"
-                            : MODE_PAYMENT.equals(scanMode)
+                    String mismatchMsg = MODE_PAYMENT.equals(scanMode)
                             ? "Mã QR không phải mã thanh toán của Học viện"
                             : "Mã QR không thuộc hệ thống điểm danh lớp học";
                     runOnUiThread(() -> tvScannerHint.setText(mismatchMsg));

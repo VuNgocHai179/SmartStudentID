@@ -694,13 +694,26 @@ public class BridgeRegressionTest {
                     "id='tab-btn-manage'", "id='btnWebChangePw'",
                     "/api/admin/cards/issue", "/api/admin/cards/update", "/api/admin/cards/puk",
                     "/api/admin/cards/reissue", "/api/admin/cards/mount", "/api/cards/topup", "/api/cards/revoke",
-                    "/api/cards/detail", "/api/identity/verify-qr", "/api/audit-logs",
+                    "/api/cards/detail", "/api/audit-logs",
                     "/api/admin/change-password", "UNLOCK_WALLET");
             assertHas(html, "if(role==='ADMIN') return ['cards','manage','issue','audit','chip'");
             for (String gone : new String[]{"SUPER_ADMIN", "CARD_ADMIN", "LECTURER", "LIBRARIAN", "admStaffRole",
                     "tab-staff", "tab-btn-staff", "admLoadStaff", "admCreateStaff", "/api/admin/accounts", "'staff'"}) {
                 assertTrue("web console still knows " + gone, !html.contains(gone));
             }
+        });
+        check("the identity QR is gone: no verify endpoint and no button in the admin console", () -> {
+            // Identity is proved by the card itself (challenge signed on the reader), not by a QR shown on the phone
+            Method m = BridgeServer.class.getDeclaredMethod("buildPcLoaderHtml");
+            m.setAccessible(true);
+            String html = (String) m.invoke(null);
+            for (String gone : new String[]{"/api/identity/verify-qr", "admOpenQrVerify", "admDoVerifyQr"}) {
+                assertTrue("web console still offers " + gone, !html.contains(gone));
+            }
+            String res = http("POST", "/api/identity/verify-qr", "{\"qrPayload\":\"SSID2|CT1|1|ab|cd\"}", pukAdminToken());
+            assertTrue("verify-qr still answers: " + res, res.startsWith("404|"));
+            // Edge: the merchant payment QR stays, and old audit rows still get their label
+            assertHas(html, "admOpenMerchantQr()", "VERIFY_IDENTITY_QR:'Xác thực QR định danh'");
         });
         check("old staff roles become ADMIN or are removed, leaving only the admin role", () -> {
             try (java.sql.Connection c = DatabaseManager.getConnection();
@@ -2613,7 +2626,7 @@ public class BridgeRegressionTest {
     }
 
     private static boolean verify(String sid, byte[] signature) throws Exception {
-        Method m = BridgeServer.class.getDeclaredMethod("verifyIdentityQrSignature",
+        Method m = BridgeServer.class.getDeclaredMethod("verifyCardSignature",
                 String.class, byte[].class, byte[].class);
         m.setAccessible(true);
         return (Boolean) m.invoke(null, sid, CHALLENGE, signature);

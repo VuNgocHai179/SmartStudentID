@@ -84,7 +84,6 @@ public class BridgeServer {
     /** Bearer token of a student whose card passed the RSA challenge of /api/auth/verify-challenge -> student id and expiry. */
     private static final long STUDENT_SESSION_TTL_MS = 2L * 3600L * 1000L;
     private static final ConcurrentHashMap<String, Map.Entry<String, Long>> studentSessions = new ConcurrentHashMap<>();
-    private static final ConcurrentHashMap<String, Long> consumedIdentityQrNonces = new ConcurrentHashMap<>();
     private static final ConcurrentHashMap<String, Long> consumedPinChangeProofs = new ConcurrentHashMap<>();
     private static final ConcurrentHashMap<String, AuthChallenge> pendingAuthChallenges = new ConcurrentHashMap<>();
     private static final SecureRandom SECURE_RANDOM = new SecureRandom();
@@ -642,130 +641,6 @@ public class BridgeServer {
             sendJson(exchange, 200, detailJson);
         });
 
-        // 5g. Endpoint: Verify RSA-1024 signed Student Identity QR (`SSID2|studentId|ts|nonce|sigBase64Url`)
-        server.createContext("/api/identity/verify-qr", exchange -> {
-            if (handleCorsAndPreflight(exchange)) return;
-            if (!"/api/identity/verify-qr".equals(exchange.getRequestURI().getPath())) {
-                sendJson(exchange, 404, "{\"error\":\"Endpoint not found\"}");
-                return;
-            }
-            AdminSession staff = requireAdmin(exchange);
-            if (staff == null) return;
-            if (!"POST".equalsIgnoreCase(exchange.getRequestMethod())) {
-                sendJson(exchange, 405, "{\"error\":\"Method Not Allowed\"}");
-                return;
-            }
-            String body = readBody(exchange);
-            String qrPayload = extractJsonString(body, "qrPayload").trim();
-            if (qrPayload.isEmpty()) {
-                sendJson(exchange, 400, "{\"valid\":false,\"status\":\"BAD_REQUEST\",\"message\":\"Thiếu dữ liệu mã QR.\"}");
-                return;
-            }
-            String[] parts = qrPayload.split("\\|", -1);
-            if (parts.length != 5 || !"SSID2".equals(parts[0]) || parts[1].trim().isEmpty()
-                    || parts[3].trim().isEmpty() || parts[4].trim().isEmpty()) {
-                sendJson(exchange, 200, "{\"valid\":false,\"status\":\"INVALID_FORMAT\",\"message\":\"Định dạng QR định danh không hợp lệ (yêu cầu SSID2).\"}");
-                return;
-            }
-            String studentId = parts[1].trim();
-            String nonce = parts[3].trim();
-            long tsSec;
-            try {
-                tsSec = Long.parseLong(parts[2].trim());
-            } catch (NumberFormatException e) {
-                sendJson(exchange, 200, "{\"valid\":false,\"status\":\"INVALID_FORMAT\",\"message\":\"Dấu thời gian QR không hợp lệ.\"}");
-                return;
-            }
-            byte[] sigBytes;
-            try {
-                sigBytes = Base64.getUrlDecoder().decode(parts[4].trim());
-            } catch (IllegalArgumentException e) {
-                sendJson(exchange, 200, "{\"valid\":false,\"status\":\"INVALID_SIGNATURE\",\"message\":\"Mã QR định danh bị lỗi, không đọc được.\"}");
-                return;
-            }
-            if (sigBytes.length != 128) {
-                sendJson(exchange, 200, "{\"valid\":false,\"status\":\"INVALID_SIGNATURE\",\"message\":\"Mã QR định danh bị lỗi, không đọc được.\"}");
-                return;
-            }
-
-            long nowSec = System.currentTimeMillis() / 1000L;
-            if (tsSec > nowSec + 15L || (nowSec - tsSec) > 120L) {
-                DatabaseManager.insertAdminAuditLog(staff.username, staff.role, "VERIFY_IDENTITY_QR", studentId,
-                        "Từ chối mã QR định danh: đã hết hiệu lực");
-                sendJson(exchange, 200, "{\"valid\":false,\"status\":\"QR_EXPIRED\",\"studentId\":\""
-                        + escapeJson(studentId) + "\",\"message\":\"Mã QR định danh đã hết hiệu lực quá 120 giây.\"}");
-                return;
-            }
-
-            DatabaseManager.CardVerifyMeta meta = DatabaseManager.getCardVerifyMeta(studentId);
-            if (meta == null) {
-                DatabaseManager.insertAdminAuditLog(staff.username, staff.role, "VERIFY_IDENTITY_QR", studentId,
-                        "Từ chối mã QR định danh: không có thẻ này trên hệ thống");
-                sendJson(exchange, 200, "{\"valid\":false,\"status\":\"NOT_FOUND\",\"studentId\":\""
-                        + escapeJson(studentId) + "\",\"message\":\"Không tìm thấy thẻ sinh viên " + escapeJson(studentId) + ".\"}");
-                return;
-            }
-            if ("DB_ERROR".equals(meta.effectiveStatus)) {
-                sendJson(exchange, 500, "{\"valid\":false,\"status\":\"DB_ERROR\",\"message\":\"Máy chủ không kiểm tra được thẻ. Vui lòng thử lại.\"}");
-                return;
-            }
-
-            if (!"ACTIVE".equals(meta.effectiveStatus)) {
-                String msg = "REVOKED".equals(meta.effectiveStatus)
-                        ? ("Thẻ đã bị thu hồi" + (meta.revokeReason.isEmpty() ? "" : ": " + meta.revokeReason))
-                        : ("EXPIRED".equals(meta.effectiveStatus) ? "Thẻ đã hết hạn sử dụng" : "Thẻ đang bị khóa PIN");
-                DatabaseManager.insertAdminAuditLog(staff.username, staff.role, "VERIFY_IDENTITY_QR", meta.studentId,
-                        "Từ chối mã QR định danh: " + msg);
-                sendJson(exchange, 200, String.format(
-                        "{\"valid\":false,\"status\":\"%s\",\"studentId\":\"%s\",\"fullName\":\"%s\","
-                                + "\"className\":\"%s\",\"department\":\"%s\",\"cardSerial\":\"%s\","
-                                + "\"cardStatus\":\"%s\",\"message\":\"%s\"}",
-                        escapeJson(meta.effectiveStatus), escapeJson(meta.studentId), escapeJson(meta.fullName),
-                        escapeJson(meta.className), escapeJson(meta.department), escapeJson(meta.cardSerial),
-                        escapeJson(meta.effectiveStatus), escapeJson(msg)));
-                return;
-            }
-
-            String unsigned = parts[0] + "|" + parts[1] + "|" + parts[2] + "|" + parts[3];
-            boolean sigValid = verifyIdentityQrSignature(
-                    meta.studentId, unsigned.getBytes(StandardCharsets.UTF_8), sigBytes);
-            if (!sigValid) {
-                DatabaseManager.insertAdminAuditLog(staff.username, staff.role, "VERIFY_IDENTITY_QR", meta.studentId,
-                        "Cảnh báo: mã QR định danh không phải do thẻ này tạo");
-                sendJson(exchange, 200, String.format(
-                        "{\"valid\":false,\"status\":\"INVALID_SIGNATURE\",\"studentId\":\"%s\",\"fullName\":\"%s\","
-                                + "\"cardSerial\":\"%s\",\"cardStatus\":\"%s\","
-                                + "\"message\":\"CẢNH BÁO: Mã QR này không phải do thẻ đã đăng ký tạo ra!\"}",
-                        escapeJson(meta.studentId), escapeJson(meta.fullName),
-                        escapeJson(meta.cardSerial), escapeJson(meta.effectiveStatus)));
-                return;
-            }
-
-            consumedIdentityQrNonces.entrySet().removeIf(e -> e.getValue() < nowSec);
-            String nonceKey = meta.studentId.toUpperCase(Locale.ROOT) + "|" + nonce;
-            if (consumedIdentityQrNonces.putIfAbsent(nonceKey, tsSec + 120L) != null) {
-                DatabaseManager.insertAdminAuditLog(staff.username, staff.role, "VERIFY_IDENTITY_QR", meta.studentId,
-                        "Từ chối mã QR định danh: đã được quét trước đó");
-                sendJson(exchange, 200, String.format(
-                        "{\"valid\":false,\"status\":\"QR_REPLAYED\",\"studentId\":\"%s\",\"fullName\":\"%s\","
-                                + "\"cardSerial\":\"%s\",\"cardStatus\":\"%s\","
-                                + "\"message\":\"Mã QR định danh này đã được quét trước đó. Vui lòng đợi mã QR mới sau 30 giây.\"}",
-                        escapeJson(meta.studentId), escapeJson(meta.fullName),
-                        escapeJson(meta.cardSerial), escapeJson(meta.effectiveStatus)));
-                return;
-            }
-
-            DatabaseManager.insertAdminAuditLog(staff.username, staff.role, "VERIFY_IDENTITY_QR", meta.studentId,
-                    "Thẻ sinh viên hợp lệ");
-            sendJson(exchange, 200, String.format(
-                    "{\"valid\":true,\"status\":\"VALID\",\"studentId\":\"%s\",\"fullName\":\"%s\","
-                            + "\"className\":\"%s\",\"department\":\"%s\",\"cardSerial\":\"%s\","
-                            + "\"cardStatus\":\"%s\","
-                            + "\"message\":\"Thẻ sinh viên hợp lệ.\"}",
-                    escapeJson(meta.studentId), escapeJson(meta.fullName), escapeJson(meta.className),
-                    escapeJson(meta.department), escapeJson(meta.cardSerial), escapeJson(meta.effectiveStatus)));
-        });
-
         // 5h. Endpoint: Student PIN change completion & forced PIN change status
         server.createContext("/api/cards/pin-status", exchange -> {
             if (handleCorsAndPreflight(exchange)) return;
@@ -826,7 +701,7 @@ public class BridgeServer {
             }
             byte[] sigBytes = hexToBytes(sigHex);
             byte[] proofPayload = ("PIN_CHANGED|" + studentId + "|" + tsSec).getBytes(StandardCharsets.UTF_8);
-            if (!verifyIdentityQrSignature(studentId, proofPayload, sigBytes)) {
+            if (!verifyCardSignature(studentId, proofPayload, sigBytes)) {
                 sendJson(exchange, 403, "{\"updated\":false,\"errorCode\":\"INVALID_RSA_SIGNATURE\",\"message\":\"Không xác nhận được thẻ khi đổi PIN.\"}");
                 return;
             }
@@ -2154,7 +2029,7 @@ public class BridgeServer {
             }
 
             byte[] sigBytes = hexToBytes(sigHex);
-            boolean sigValid = verifyIdentityQrSignature(ch.studentId, ch.challengeBytes, sigBytes);
+            boolean sigValid = verifyCardSignature(ch.studentId, ch.challengeBytes, sigBytes);
             if (!sigValid) {
                 DatabaseManager.recordApduTransaction(ch.studentId, "RSA_AUTH_FAILED", 0x0014,
                         "Đăng nhập bằng thẻ thất bại: thẻ không khớp với thẻ đã đăng ký", sigHex);
@@ -3541,7 +3416,7 @@ public class BridgeServer {
         if (sw == 0x6983) {
             return resetResult(403, "CARD_ADMIN_LOCKED", counterLockMessage);
         }
-        if (sw != 0x9000 || !verifyIdentityQrSignature(sid, challenge, Arrays.copyOf(resp, resp.length - 2))) {
+        if (sw != 0x9000 || !verifyCardSignature(sid, challenge, Arrays.copyOf(resp, resp.length - 2))) {
             return resetResult(403, "CARD_PROOF_FAILED", "Thẻ trên đầu đọc không khớp với thẻ đã đăng ký.");
         }
         return null;
@@ -4061,7 +3936,7 @@ public class BridgeServer {
                     break work;
                 }
                 signature = Arrays.copyOf(resp, resp.length - 2);
-                if (!verifyIdentityQrSignature(sid, challenge, signature)) {
+                if (!verifyCardSignature(sid, challenge, signature)) {
                     message = "Chữ ký không khớp khóa công khai đã đăng ký của " + sid + ". Đây không phải thẻ đã cấp.";
                     DatabaseManager.recordApduTransaction(sid, "RSA_AUTH_FAILED", 0x0014,
                             "Xác thực thẻ tại trạm PC thất bại: thẻ không khớp với thẻ đã đăng ký", bytesToHex(signature));
@@ -5846,7 +5721,6 @@ public class BridgeServer {
             .adm-issue{display:grid;grid-template-columns:minmax(0,1fr) 220px;gap:20px;align-items:start;}
             .adm-avatar{width:160px;height:160px;border-radius:14px;border:1px solid var(--line);background:var(--soft);object-fit:cover;display:block;margin-bottom:10px;}
             .adm-avatar-sm{width:72px;height:72px;border-radius:12px;}
-            .adm-qr{width:100%;min-height:90px;border-radius:8px;border:1px solid var(--line-2);padding:10px;font-family:var(--mono);font-size:12px;}
             @media(max-width:900px){.adm-stats{grid-template-columns:repeat(2,1fr);}.adm-kv{grid-template-columns:repeat(2,minmax(0,1fr));}.adm-issue{grid-template-columns:minmax(0,1fr);}}
             @media(max-width:560px){.adm-grid,.adm-kv{grid-template-columns:minmax(0,1fr);}}
             """;
@@ -6240,7 +6114,7 @@ public class BridgeServer {
               <div class='panel-card'>
                 <div class='panel-head'>
                   <div><h2 class='panel-title'>Quản lý thẻ sinh viên</h2><div class='panel-sub'>Xem, nạp tiền, sửa thông tin, khóa/mở khóa bằng PUK, cấp lại và thu hồi thẻ</div></div>
-                  <div class='row'><button class='btn-soft btn-sm' onclick='admOpenQrVerify()'>Xác thực QR định danh</button><button class='btn-soft btn-sm' onclick='admOpenMerchantQr()'>QR thanh toán</button><button class='btn-primary btn-sm' onclick="switchTab('issue')">Phát hành thẻ mới</button></div>
+                  <div class='row'><button class='btn-soft btn-sm' onclick='admOpenMerchantQr()'>QR thanh toán</button><button class='btn-primary btn-sm' onclick="switchTab('issue')">Phát hành thẻ mới</button></div>
                 </div>
                 <div class='stats adm-stats'>
                   <div class='stat-card'><div class='stat-lbl'>Tổng số thẻ</div><div class='stat-val' id='admCountALL'>-</div></div>
@@ -6500,20 +6374,6 @@ public class BridgeServer {
             }
 
             /* ---------- Xác thực QR ---------- */
-            function admOpenQrVerify(){
-              admOpenModal('Xác thực QR định danh',`<div class='panel-sub'>Dán nội dung mã QR định danh (dạng SSID2|...) do ứng dụng sinh viên hiển thị. Mã có hiệu lực 120 giây.</div>
-              <textarea id='admQrPayload' class='adm-qr' style='margin-top:10px;'></textarea>
-              <div class='adm-act-row'><button class='btn-primary' onclick='admDoVerifyQr(this)'>Xác thực</button></div><div id='admQrResult'></div>`);
-            }
-            async function admDoVerifyQr(btn){
-              const payload=admVal('admQrPayload');const out=document.getElementById('admQrResult');
-              if(!payload){out.innerHTML=admNote('Vui lòng dán nội dung mã QR.','bad');return;}
-              const res=await admBusy(btn,()=>admPost('/api/identity/verify-qr',{qrPayload:payload}));
-              const d=res.data||{};
-              const who=d.studentId?`<div class='adm-kv' style='margin-top:12px;'><div><div class='lbl'>Mã sinh viên</div><div class='adm-v'>${escHtml(d.studentId)}</div></div><div><div class='lbl'>Họ tên</div><div class='adm-v'>${escHtml(d.fullName||'--')}</div></div><div><div class='lbl'>Lớp / Khoa</div><div class='adm-v'>${escHtml((d.className||'--')+' · '+(d.department||'--'))}</div></div></div>`:'';
-              out.innerHTML=admNote(d.valid?(d.message||'Mã QR hợp lệ, đúng chủ thẻ.'):admMsg(res,'Mã QR không hợp lệ.'),d.valid?'ok':'bad')+who;
-            }
-
             /* ---------- QR thanh toán của đơn vị thu ---------- */
             async function admOpenMerchantQr(){
               admOpenModal('QR thanh toán ví',`<div class='panel-sub'>In hoặc hiển thị mã này tại điểm thu tiền. Sinh viên quét bằng ứng dụng, xác nhận và nhập PIN Ví; tiền trừ trên chip. Để trống số tiền nếu muốn sinh viên tự nhập.</div><div id='admPayForm'>${admNote('Đang tải danh mục đơn vị thu...','ok')}</div><div id='admPayResult'></div>`);
@@ -7658,7 +7518,7 @@ public class BridgeServer {
         return virtualKey != null ? virtualKey : DatabaseManager.getCardPublicKey(studentId);
     }
 
-    private static boolean verifyIdentityQrSignature(String studentId, byte[] payload, byte[] sigBytes) {
+    private static boolean verifyCardSignature(String studentId, byte[] payload, byte[] sigBytes) {
         if (studentId == null || payload == null || sigBytes == null || sigBytes.length != 128) {
             return false;
         }
