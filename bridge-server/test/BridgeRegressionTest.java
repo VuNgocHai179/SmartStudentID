@@ -1208,7 +1208,7 @@ public class BridgeRegressionTest {
             String own = DatabaseManager.getCardPuk(SID);
             assertTrue("8-digit PUK " + own, own != null && own.matches("[0-9]{8}"));
             assertTrue("not the shared PUK", !"88888888".equals(own));
-            assertHas(issued, own);
+            assertTrue("the issue message never shows the PUK", !issued.contains(own));
             assertSw("9000", apdu(SELECT_CAMPUS));
             assertSw("63C4", apdu("80120000083838383838383838"));
             assertSw("9000", apdu("8012000008" + hex(own.getBytes(StandardCharsets.UTF_8))));
@@ -1443,6 +1443,97 @@ public class BridgeRegressionTest {
                     + "\"className\":\"CT7D\",\"department\":\"CNTT\",\"trainingScore\":80,\"adminPassword\":\"Puk-Admin-1\"}", token), "200|");
             assertEquals("Đỗ Văn Dũng|01/01/2003|CT7D|CNTT", profileRow());
             exec("DELETE FROM admin_accounts WHERE username = 'puk_adm'");
+        });
+        check("the PC station unblocks a PIN-locked card with the admin password, never with a typed PUK", () -> {
+            newCard("123456", false);
+            mount(SID, INFO);
+            String token = pukAdminToken();
+            for (int i = 0; i < 3; i++) reader("READ", "000000", "", "");
+            assertHas(reader("STATUS", "", "", ""), "\"triesLeft\":0");
+            String unblock = "{\"action\":\"UNBLOCK\",\"puk\":\"" + cardPuk() + "\"";
+            // A typed PUK without the admin password is refused before the card is touched
+            assertHas(http("POST", "/api/reader/card", unblock + "}", token), "403|", "\"success\":false", "Mật khẩu quản trị");
+            // Edge: wrong passwords never reach the chip, so they do not use up its 5 PUK tries
+            for (int i = 0; i < 6; i++) {
+                assertHas(http("POST", "/api/reader/card", unblock + ",\"adminPassword\":\"sai\"}", token), "403|", "\"success\":false");
+            }
+            assertHas(reader("STATUS", "", "", ""), "\"triesLeft\":0");
+            assertHas(http("POST", "/api/reader/card", "{\"action\":\"UNBLOCK\",\"puk\":\"00000000\",\"adminPassword\":\"Puk-Admin-1\"}", token),
+                    "200|", "\"success\":true", "\"triesLeft\":3");
+            assertHas(reader("READ", "123456", "", ""), "\"success\":true");
+            exec("DELETE FROM admin_accounts WHERE username = 'puk_adm'");
+        });
+        check("issuing and reissuing never hand the card PUK to the web console", () -> {
+            newCard("123456", false);
+            exec("DELETE FROM cards WHERE student_id = '" + SID + "'");
+            String issued = issue("Nguyễn Văn An", "15/08/2003", 0, "");
+            assertHas(issued, "200|");
+            String own = cardPuk();
+            assertTrue("issue message hides the PUK", own.matches("[0-9]{8}") && !issued.contains(own) && !issued.contains("Mã PUK của thẻ"));
+            String again = reissue(SID);
+            assertHas(again, "200|");
+            assertTrue("reissue response has no PUK", !again.contains("\"puk\"") && !again.contains(cardPuk()));
+            // Edge: the PC/SC blank-card path of the database tab hides it too
+            String blank = writeBlank("NOBODY");
+            assertTrue("write-blank error has no PUK", !blank.contains("\"puk\""));
+        });
+        check("revoking or reissuing a card asks for the admin password, like the PUK actions", () -> {
+            newCard("123456", false);
+            mount(SID, INFO);
+            String token = pukAdminToken();
+            String revoke = "{\"studentId\":\"" + SID + "\",\"reason\":\"Mất thẻ\"";
+            assertHas(http("POST", "/api/cards/revoke", revoke + "}", token), "403|", "Mật khẩu quản trị");
+            assertHas(http("POST", "/api/cards/revoke", revoke + ",\"adminPassword\":\"sai\"}", token), "403|");
+            assertEquals("ACTIVE", DatabaseManager.getCardStatus(SID));
+            assertHas(http("POST", "/api/admin/cards/reissue", "{\"studentId\":\"" + SID + "\"}", token), "403|", "Mật khẩu quản trị");
+            assertHas(http("POST", "/api/cards/write-blank", "{\"studentId\":\"" + SID + "\"}", token), "403|", "Mật khẩu quản trị");
+            assertHas(http("POST", "/api/cards/revoke", revoke + ",\"adminPassword\":\"Puk-Admin-1\"}", token), "200|", "\"revoked\":true");
+            assertEquals("REVOKED", DatabaseManager.getCardStatus(SID));
+            exec("DELETE FROM admin_accounts WHERE username = 'puk_adm'");
+        });
+        check("old card endpoints that changed the DB without the chip are gone", () -> {
+            newCard("123456", false);
+            mount(SID, INFO);
+            String token = pukAdminToken();
+            assertHas(http("POST", "/api/cards/lock-state", "{\"studentId\":\"" + SID + "\",\"locked\":true}", token), "410|");
+            assertHas(http("POST", "/api/cards", "{\"studentId\":\"" + SID + "\",\"fullName\":\"X\",\"cardLocked\":true}", token), "410|");
+            assertHas(http("POST", "/api/cards/reissue", "{\"studentId\":\"" + SID + "\"}", token), "410|");
+            assertHas(http("DELETE", "/api/cards?studentId=" + SID, null, token), "410|");
+            assertEquals("ACTIVE", DatabaseManager.getCardStatus(SID));
+            assertEquals("Test Student", profileRow().split("\\|")[0]);
+            for (int i = 0; i < 3; i++) reader("READ", "000000", "", "");
+            assertEquals("PIN_LOCKED", DatabaseManager.getCardStatus(SID));
+            // Edge: the DB-only unblock cannot mark a locked chip as active any more
+            assertHas(http("POST", "/api/cards/unblock", "{\"studentId\":\"" + SID + "\"}", token), "410|");
+            assertEquals("PIN_LOCKED", DatabaseManager.getCardStatus(SID));
+            assertHas(http("GET", "/api/cards", null, token), "200|");
+            exec("DELETE FROM admin_accounts WHERE username = 'puk_adm'");
+        });
+        check("the chip memory tab hides the PUK and PIN records of the virtual card", () -> {
+            newCard("123456", false);
+            exec("DELETE FROM cards WHERE student_id = '" + SID + "'");
+            assertHas(issue("Nguyễn Văn An", "15/08/2003", 0, ""), "200|");
+            mount(SID, SID + "|Nguyễn Văn An|15/08/2003|CT7C|Công nghệ thông tin");
+            // The virtual chip stores its PUK record on the first PUK action
+            assertHas(puk(cardPuk(), "LOCK"), "200|");
+            assertHas(puk(cardPuk(), "UNBLOCK"), "200|");
+            java.util.Properties props = new java.util.Properties();
+            try (java.io.Reader in = new java.io.InputStreamReader(new java.io.FileInputStream(
+                    "bridge-server/data/virtual-eeprom/" + SID + ".eeprom.properties"), StandardCharsets.UTF_8)) {
+                props.load(in);
+            }
+            Method mDump = BridgeServer.class.getDeclaredMethod("dumpActiveChipJson", String.class, String.class);
+            mDump.setAccessible(true);
+            String dump = (String) mDump.invoke(null, "", "");
+            int checked = 0;
+            for (String k : props.stringPropertyNames()) {
+                if (!k.toLowerCase(java.util.Locale.ROOT).matches(".*(puk|pin).*record.*|.*pinhash.*|.*pinsalt.*")) continue;
+                String v = props.getProperty(k);
+                if (v.length() < 8) continue;
+                checked++;
+                assertTrue(k + " is masked", !dump.contains(v));
+            }
+            assertTrue("the card has a PUK record to hide", props.getProperty("campus.pukRecord", "").length() > 8 && checked > 0);
         });
         check("WC-11: a top-up that is not a multiple of 1.000 d is refused on both paths", () -> {
             newCard("123456", false);
@@ -2069,6 +2160,19 @@ public class BridgeRegressionTest {
             assertHas(formPost("/sandbox-bank/pay/confirm", "order=" + id), "409|", "đã được thanh toán");
         });
 
+        check("a profile with a birth date in the future or outside ages 16-70 is refused", () -> {
+            java.time.LocalDate today = java.time.LocalDate.now();
+            java.time.format.DateTimeFormatter f = java.time.format.DateTimeFormatter.ofPattern("dd/MM/uuuu");
+            String tomorrow = today.plusDays(1).format(f);
+            assertTrue("future dob accepted", BridgeServer.cardProfileError(SID, "Test Student", tomorrow, "CT7C", "CNTT") != null);
+            String under16 = today.minusYears(16).plusDays(1).format(f);
+            assertTrue("15-year-old accepted", BridgeServer.cardProfileError(SID, "Test Student", under16, "CT7C", "CNTT") != null);
+            String exactly16 = today.minusYears(16).format(f);
+            assertEquals("null", String.valueOf(BridgeServer.cardProfileError(SID, "Test Student", exactly16, "CT7C", "CNTT")));
+            String over70 = today.minusYears(71).format(f);
+            assertTrue("71-year-old accepted", BridgeServer.cardProfileError(SID, "Test Student", over70, "CT7C", "CNTT") != null);
+        });
+
         System.out.println("total=" + (passed + failed) + " passed=" + passed + " failed=" + failed);
         System.exit(failed == 0 ? 0 : 1);
     }
@@ -2262,6 +2366,26 @@ public class BridgeRegressionTest {
                 return rs.next() ? rs.getInt(1) : -1;
             }
         }
+    }
+
+    /** Bearer token of a fresh ADMIN account puk_adm whose password is Puk-Admin-1. */
+    private static String pukAdminToken() throws Exception {
+        exec("DELETE FROM admin_accounts WHERE username = 'puk_adm'");
+        Method salt = DatabaseManager.class.getDeclaredMethod("generateSalt");
+        Method hash = DatabaseManager.class.getDeclaredMethod("hashPassword", String.class, String.class);
+        salt.setAccessible(true);
+        hash.setAccessible(true);
+        String s = (String) salt.invoke(null);
+        try (java.sql.Connection c = DatabaseManager.getConnection();
+             java.sql.PreparedStatement ps = c.prepareStatement(
+                     "INSERT INTO admin_accounts (username, password_hash, salt, full_name, role) VALUES ('puk_adm', ?, ?, 'Quản trị PUK', 'ADMIN')")) {
+            ps.setString(1, (String) hash.invoke(null, "Puk-Admin-1", s));
+            ps.setString(2, s);
+            ps.executeUpdate();
+        }
+        String login = http("POST", "/api/auth/admin-login", "{\"username\":\"puk_adm\",\"password\":\"Puk-Admin-1\"}", null);
+        assertHas(login, "200|");
+        return "Bearer " + between(login, "\"token\":\"", "\"");
     }
 
     private static String cardPuk() {

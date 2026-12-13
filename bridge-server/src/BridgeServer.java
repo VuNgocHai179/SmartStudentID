@@ -408,8 +408,7 @@ public class BridgeServer {
         // 4. Endpoint for retrieving or upserting Student Cards in SQLite (`cards` table)
         server.createContext("/api/cards", exchange -> {
             if (handleCorsAndPreflight(exchange)) return;
-            // Java HttpServer matches contexts by prefix: do not let unknown /api/cards/* paths
-            // fall through into the POST upsert handler (which could overwrite card fields).
+            // Java HttpServer matches contexts by prefix: unknown /api/cards/* paths get a 404.
             if (!"/api/cards".equals(exchange.getRequestURI().getPath())) {
                 sendJson(exchange, 404, "{\"error\":\"Endpoint not found\"}");
                 return;
@@ -419,80 +418,9 @@ public class BridgeServer {
                 if (staff == null) return;
                 sendJson(exchange, 200, DatabaseManager.getAllCardsJson());
             } else if ("POST".equalsIgnoreCase(exchange.getRequestMethod())) {
-                AdminSession staff = requireAdmin(exchange);
-                if (staff == null) return;
-                String body = readBody(exchange);
-                String studentId = extractJsonString(body, "studentId");
-                String fullName = extractJsonString(body, "fullName");
-                String dob = extractJsonString(body, "dob");
-                String className = extractJsonString(body, "className");
-                String department = extractJsonString(body, "department");
-                String defaultPin = extractJsonString(body, "defaultPin");
-                boolean cardLocked = extractJsonBoolean(body, "cardLocked", false);
-                boolean createOnly = extractJsonBoolean(body, "createOnly", false);
-                int trainingScore = extractJsonInt(body, "trainingScore", 85);
-                int attendanceCount = extractJsonInt(body, "attendanceCount", 0);
-                long initialBalanceLong = extractJsonLong(body, "initialBalance", 0L);
-                String modHex = extractJsonString(body, "publicKeyModulusHex");
-                String expHex = extractJsonString(body, "publicKeyExponentHex");
-                String walletModHex = extractJsonString(body, "walletPublicKeyModulusHex");
-                String walletExpHex = extractJsonString(body, "walletPublicKeyExponentHex");
-                String cipherHex = extractJsonString(body, "rawAesCiphertextHex");
-
-                if (studentId.trim().isEmpty()) {
-                    sendJson(exchange, 400, "{\"saved\":false,\"errorCode\":\"MISSING_STUDENT_ID\",\"message\":\"Thiếu mã sinh viên.\"}");
-                    return;
-                }
-                if (createOnly && (initialBalanceLong < 0L || initialBalanceLong > 50_000_000L)) {
-                    sendJson(exchange, 400, "{\"saved\":false,\"errorCode\":\"INVALID_INITIAL_BALANCE\",\"message\":\"Số dư ban đầu phải từ 0 đến 50.000.000 đ.\"}");
-                    return;
-                }
-                int initialBalance = (int) initialBalanceLong;
-                if (createOnly && !DatabaseManager.cardExists(studentId)) {
-                    String chipError = setBalanceOfNewChip(modHex, initialBalance);
-                    if (chipError != null) {
-                        sendJson(exchange, 502, "{\"saved\":false,\"errorCode\":\"CHIP_BALANCE\",\"message\":\"" + escapeJson(chipError) + "\"}");
-                        return;
-                    }
-                }
-                int res = DatabaseManager.upsertCardAtomic(studentId, fullName, dob, className,
-                        department, defaultPin, cardLocked, trainingScore, attendanceCount,
-                        modHex, expHex, cipherHex, createOnly, createOnly ? initialBalance : 0);
-                if (res == 0) {
-                    sendJson(exchange, 409, "{\"saved\":false,\"errorCode\":\"CARD_ALREADY_EXISTS\",\"message\":\"Mã sinh viên " + escapeJson(studentId) + " đã tồn tại trong hệ thống.\"}");
-                    return;
-                }
-                if (res == -1) {
-                    sendJson(exchange, 403, "{\"saved\":false,\"errorCode\":\"CARD_REVOKED\",\"message\":\"Thẻ đã bị thu hồi vĩnh viễn. Vui lòng dùng chức năng Cấp lại thẻ mới.\"}");
-                    return;
-                }
-                if (res != 1) {
-                    sendJson(exchange, 500, "{\"saved\":false,\"errorCode\":\"DB_ERROR\",\"message\":\"Lỗi lưu dữ liệu thẻ.\"}");
-                    return;
-                }
-                if (!walletModHex.isEmpty() && !walletExpHex.isEmpty()) {
-                    DatabaseManager.updateWalletPublicKey(studentId, walletModHex, walletExpHex);
-                }
-                if (studentId.equalsIgnoreCase(virtualCard.activeCardId)) {
-                    virtualCard.ephemeralIssuance = false;
-                    virtualCard.saveActiveKeyPairsToCache();
-                    virtualCard.persistAvatarIfNeeded();
-                    virtualCard.reloadWalletBalanceFromDatabase();
-                    virtualCard.reloadAcademicStatusFromDatabase();
-                }
-                DatabaseManager.insertAdminAuditLog(staff.username, staff.role,
-                        createOnly ? "ISSUE_CARD" : "UPDATE_CARD", studentId,
-                        (createOnly ? "Phát hành thẻ mới: " : "Cập nhật hồ sơ thẻ: ") + studentId + " (" + fullName + ")");
-                sendJson(exchange, 200, "{\"saved\":true,\"db\":\"smartcard.db\"}");
+                sendGone(exchange, "Hãy dùng Phát hành thẻ hoặc Sửa thông tin thẻ (/api/admin/cards/issue, /api/admin/cards/update).");
             } else if ("DELETE".equalsIgnoreCase(exchange.getRequestMethod())) {
-                AdminSession staff = requireAdmin(exchange);
-                if (staff == null) return;
-                String sid = getQueryParam(exchange.getRequestURI().getQuery(), "studentId");
-                boolean revoked = DatabaseManager.revokeCard(sid, "Thu hồi thẻ qua quản trị", staff.username, staff.role);
-                if (revoked) {
-                    virtualCard.syncCardLockStateFromServer(sid, true, true);
-                }
-                sendJson(exchange, 200, "{\"deleted\":" + revoked + ",\"revoked\":" + revoked + ",\"studentId\":\"" + escapeJson(sid) + "\"}");
+                sendGone(exchange, "Hãy dùng Thu hồi thẻ (/api/cards/revoke) với mật khẩu quản trị.");
             } else {
                 sendJson(exchange, 405, "{\"error\":\"Method Not Allowed\"}");
             }
@@ -501,29 +429,7 @@ public class BridgeServer {
         // 5. Endpoint for unblocking PIN-locked cards in SQLite (`cards` table)
         server.createContext("/api/cards/unblock", exchange -> {
             if (handleCorsAndPreflight(exchange)) return;
-            AdminSession staff = requireAdmin(exchange);
-            if (staff == null) return;
-            if (!"POST".equalsIgnoreCase(exchange.getRequestMethod())) {
-                sendJson(exchange, 405, "{\"error\":\"Method Not Allowed\"}");
-                return;
-            }
-            String body = readBody(exchange);
-            String studentId = extractJsonString(body, "studentId");
-            if (studentId.isEmpty()) {
-                studentId = readerStudentId();
-            }
-            String curStatus = DatabaseManager.getCardStatus(studentId);
-            if ("REVOKED".equals(curStatus)) {
-                sendJson(exchange, 409, "{\"unblocked\":false,\"errorCode\":\"CARD_REVOKED\",\"message\":\"Thẻ đã bị thu hồi vĩnh viễn. Vui lòng dùng chức năng Cấp lại thẻ mới.\"}");
-                return;
-            }
-            boolean ok = DatabaseManager.unblockCardByPuk(studentId);
-            if (ok) {
-                virtualCard.syncCardLockStateFromServer(studentId, false, true);
-                DatabaseManager.insertAdminAuditLog(staff.username, staff.role, "UNBLOCK_BY_PUK", studentId,
-                        "Mở khóa thẻ bằng PUK: " + studentId);
-            }
-            sendJson(exchange, 200, "{\"unblocked\":" + ok + ",\"studentId\":\"" + escapeJson(studentId) + "\",\"db\":\"smartcard.db\"}");
+            sendGone(exchange, "Hãy mở khóa thẻ bằng PUK trong Quản lý thẻ (/api/admin/cards/puk) với mật khẩu quản trị.");
         });
 
         // 5b. Endpoint: Soft-revoke a student card (preserves all academic & financial history)
@@ -542,6 +448,12 @@ public class BridgeServer {
                 sendJson(exchange, 400, "{\"revoked\":false,\"message\":\"Thiếu mã sinh viên.\"}");
                 return;
             }
+            // Revoking cannot be undone, so the admin confirms with their own password as for the PUK actions.
+            Map.Entry<Integer, String> denied = adminPasswordError(staff, extractJsonString(body, "adminPassword"), studentId.trim());
+            if (denied != null) {
+                sendJson(exchange, denied.getKey(), denied.getValue());
+                return;
+            }
             boolean ok = DatabaseManager.revokeCard(studentId, reason, staff.username, staff.role);
             if (!ok) {
                 sendJson(exchange, 404, "{\"revoked\":false,\"message\":\"Không tìm thấy thẻ sinh viên " + escapeJson(studentId) + ".\"}");
@@ -556,39 +468,7 @@ public class BridgeServer {
         // 5c. Endpoint: Re-issue a new physical/virtual card for an existing student
         server.createContext("/api/cards/reissue", exchange -> {
             if (handleCorsAndPreflight(exchange)) return;
-            AdminSession staff = requireAdmin(exchange);
-            if (staff == null) return;
-            if (!"POST".equalsIgnoreCase(exchange.getRequestMethod())) {
-                sendJson(exchange, 405, "{\"error\":\"Method Not Allowed\"}");
-                return;
-            }
-            String body = readBody(exchange);
-            String studentId = extractJsonString(body, "studentId");
-            String modHex = extractJsonString(body, "publicKeyModulusHex");
-            String expHex = extractJsonString(body, "publicKeyExponentHex");
-            String walletModHex = extractJsonString(body, "walletPublicKeyModulusHex");
-            String walletExpHex = extractJsonString(body, "walletPublicKeyExponentHex");
-            if (studentId.trim().isEmpty()) {
-                sendJson(exchange, 400, "{\"reissued\":false,\"message\":\"Thiếu mã sinh viên.\"}");
-                return;
-            }
-            String chipError = DatabaseManager.cardExists(studentId)
-                    ? setBalanceOfNewChip(modHex, DatabaseManager.getCardWalletBalance(studentId)) : null;
-            if (chipError != null) {
-                sendJson(exchange, 502, "{\"reissued\":false,\"errorCode\":\"CHIP_BALANCE\",\"message\":\"" + escapeJson(chipError) + "\"}");
-                return;
-            }
-            String newSerial = DatabaseManager.generateCardSerial(studentId);
-            String savedSerial = DatabaseManager.reissueCard(
-                    studentId, newSerial, modHex, expHex, walletModHex, walletExpHex,
-                    staff.username, staff.role);
-            if (savedSerial == null) {
-                sendJson(exchange, 404, "{\"reissued\":false,\"message\":\"Không tìm thấy hồ sơ sinh viên " + escapeJson(studentId) + ".\"}");
-                return;
-            }
-            virtualCard.resetCardRuntimeStateForReissue(studentId);
-            sendJson(exchange, 200, "{\"reissued\":true,\"studentId\":\"" + escapeJson(studentId)
-                    + "\",\"cardSerial\":\"" + escapeJson(savedSerial) + "\"}");
+            sendGone(exchange, "Hãy dùng Cấp lại thẻ (/api/admin/cards/reissue) với mật khẩu quản trị.");
         });
 
         // 5c2. Endpoint: Re-issue an existing student onto the blank chip on the PC/SC reader, from the web page
@@ -600,51 +480,22 @@ public class BridgeServer {
                 sendJson(exchange, 405, "{\"error\":\"Method Not Allowed\"}");
                 return;
             }
-            Map.Entry<Integer, String> result = writeBlankChip(
-                    extractJsonString(readBody(exchange), "studentId").trim(), staff.username, staff.role);
+            String body = readBody(exchange);
+            String sid = extractJsonString(body, "studentId").trim();
+            // Writing a blank chip is a reissue: the old card stops working, so it needs the admin password.
+            Map.Entry<Integer, String> denied = adminPasswordError(staff, extractJsonString(body, "adminPassword"), sid);
+            if (denied != null) {
+                sendJson(exchange, denied.getKey(), denied.getValue());
+                return;
+            }
+            Map.Entry<Integer, String> result = writeBlankChip(sid, staff.username, staff.role);
             sendJson(exchange, result.getKey(), result.getValue());
         });
 
         // 5d. Endpoint: Explicit PUK lock/unlock state sync + audit log (works for both PC/SC & virtual cards)
         server.createContext("/api/cards/lock-state", exchange -> {
             if (handleCorsAndPreflight(exchange)) return;
-            AdminSession staff = requireAdmin(exchange);
-            if (staff == null) return;
-            if (!"POST".equalsIgnoreCase(exchange.getRequestMethod())) {
-                sendJson(exchange, 405, "{\"error\":\"Method Not Allowed\"}");
-                return;
-            }
-            String body = readBody(exchange);
-            String studentId = extractJsonString(body, "studentId");
-            boolean locked = extractJsonBoolean(body, "locked", false);
-            if (studentId.trim().isEmpty()) {
-                sendJson(exchange, 400, "{\"updated\":false,\"message\":\"Thiếu mã sinh viên.\"}");
-                return;
-            }
-            String curStatus = DatabaseManager.getCardStatus(studentId);
-            if (curStatus == null) {
-                sendJson(exchange, 404, "{\"updated\":false,\"message\":\"Không tìm thấy thẻ sinh viên.\"}");
-                return;
-            }
-            if ("REVOKED".equals(curStatus)) {
-                sendJson(exchange, 409, "{\"updated\":false,\"errorCode\":\"CARD_REVOKED\",\"message\":\"Thẻ đã bị thu hồi vĩnh viễn. Vui lòng Cấp lại thẻ mới.\"}");
-                return;
-            }
-            boolean ok;
-            if (locked) {
-                ok = DatabaseManager.lockCardByPuk(studentId, staff.username, staff.role);
-            } else {
-                ok = DatabaseManager.unblockCardByPuk(studentId);
-                if (ok) {
-                    DatabaseManager.insertAdminAuditLog(staff.username, staff.role, "UNBLOCK_BY_PUK", studentId,
-                            "Mở khóa thẻ bằng PUK: " + studentId);
-                }
-            }
-            if (ok) {
-                virtualCard.syncCardLockStateFromServer(studentId, locked, false);
-            }
-            sendJson(exchange, 200, "{\"updated\":" + ok + ",\"locked\":" + locked
-                    + ",\"studentId\":\"" + escapeJson(studentId) + "\"}");
+            sendGone(exchange, "Hãy khóa / mở khóa thẻ bằng PUK trong Quản lý thẻ (/api/admin/cards/puk) với mật khẩu quản trị.");
         });
 
         // 5e. Endpoint: Authoritative Admin Counter Cash-In Top-Up
@@ -703,6 +554,14 @@ public class BridgeServer {
             String avatar = extractJsonString(body, "avatarBase64");
             String path = exchange.getRequestURI().getPath();
             String puk = "";
+            if ("/api/admin/cards/reissue".equals(path)) {
+                // A reissue disables the old card for good, so the admin confirms with their own password.
+                Map.Entry<Integer, String> denied = adminPasswordError(staff, extractJsonString(body, "adminPassword"), sid);
+                if (denied != null) {
+                    sendJson(exchange, denied.getKey(), denied.getValue());
+                    return;
+                }
+            }
             if ("/api/admin/cards/update".equals(path) || "/api/admin/cards/puk".equals(path)) {
                 // The admin confirms with their own password; the card's PUK never leaves the server.
                 Map.Entry<Integer, String> denied = adminPasswordError(staff, extractJsonString(body, "adminPassword"), sid);
@@ -1447,9 +1306,20 @@ public class BridgeServer {
                 return;
             }
             String body = readBody(exchange);
-            sendJson(exchange, 200, operateReaderCard(
-                    extractJsonString(body, "action").trim().toUpperCase(Locale.ROOT),
-                    extractJsonString(body, "pin"), extractJsonString(body, "newPin"), extractJsonString(body, "puk"),
+            String action = extractJsonString(body, "action").trim().toUpperCase(Locale.ROOT);
+            String puk = "";
+            if ("UNBLOCK".equals(action)) {
+                // Like the card administration: the admin confirms with their own password and the server
+                // sends the card's own PUK, so a PUK is never typed here.
+                Map.Entry<Integer, String> denied = readerUnblockError(staff, extractJsonString(body, "adminPassword"));
+                if (denied != null) {
+                    sendJson(exchange, denied.getKey(), readerCardJson(false, denied.getValue(), 0, null, "", null, false));
+                    return;
+                }
+                puk = issuerPukOf(readerStudentId());
+            }
+            sendJson(exchange, 200, operateReaderCard(action,
+                    extractJsonString(body, "pin"), extractJsonString(body, "newPin"), puk,
                     new String[]{extractJsonString(body, "studentId").trim(), extractJsonString(body, "fullName").trim(),
                             extractJsonString(body, "dob").trim(), extractJsonString(body, "className").trim(),
                             extractJsonString(body, "department").trim()},
@@ -3063,7 +2933,7 @@ public class BridgeServer {
         virtualCard.resetCardRuntimeStateForReissue(sid);
         tapEventId = System.currentTimeMillis();
         return Map.entry(200, "{\"written\":true,\"studentId\":\"" + escapeJson(sid)
-                + "\",\"cardSerial\":\"" + escapeJson(serial) + "\",\"puk\":\"" + puk + "\"}");
+                + "\",\"cardSerial\":\"" + escapeJson(serial) + "\"}");
     }
 
     private static Map.Entry<Integer, String> writeError(int httpStatus, String message) {
@@ -3299,7 +3169,31 @@ public class BridgeServer {
         DatabaseManager.insertAdminAuditLog(actor, role, "ISSUE_CARD", sid,
                 "Phát hành thẻ mới: " + sid + " (" + fullName + ")");
         tapEventId = System.currentTimeMillis();
-        return adminCardResult(200, "Đã phát hành thẻ cho " + fullName + " (" + sid + "). PIN mặc định: " + DEFAULT_PIN + ". Mã PUK của thẻ: " + puk + " (lưu lại để mở khóa thẻ).");
+        return adminCardResult(200, "Đã phát hành thẻ cho " + fullName + " (" + sid + "). PIN mặc định: " + DEFAULT_PIN + ", sinh viên phải đổi PIN ở lần đăng nhập đầu. Mã PUK riêng của thẻ do máy chủ giữ; khi thẻ bị khóa, mở khóa trong Quản lý thẻ bằng mật khẩu quản trị.");
+    }
+
+    /**
+     * Why the PC station must not unblock the card on the reader with its PUK, or null. The card must be one the
+     * server issued, whose PUK it holds, and the password must be the admin's own.
+     */
+    static Map.Entry<Integer, String> readerUnblockError(AdminSession staff, String password) {
+        if (!isCardOnReader()) return adminCardResult(409, "Chưa có thẻ trên đầu đọc.");
+        String sid = readerStudentId();
+        if (sid.isEmpty()) return adminCardResult(409, "Không nhận ra thẻ này: thẻ chưa được đăng ký cho sinh viên nào.");
+        Map.Entry<Integer, String> denied = adminPasswordError(staff, password, sid);
+        if (denied != null) return denied;
+        if (!issuerPukOf(sid).matches("[0-9]{8}")) {
+            return adminCardResult(409, "Máy chủ không lưu mã PUK của thẻ này. Hãy dùng chức năng Cấp lại thẻ.");
+        }
+        return null;
+    }
+
+    /**
+     * Answer of an old card endpoint that changed the DB without the chip or without the admin password. The web
+     * console and the student app no longer call it; 410 tells an old client which function replaced it.
+     */
+    private static void sendGone(HttpExchange exchange, String hint) throws IOException {
+        sendJson(exchange, 410, "{\"success\":false,\"message\":\"Chức năng này đã được thay thế. " + escapeJson(hint) + "\"}");
     }
 
     /** Error of an admin PUK action whose password is not the admin's own, logged for the card; null when it is. */
@@ -3928,7 +3822,7 @@ public class BridgeServer {
                 + "<meta name='viewport' content='width=device-width,initial-scale=1'>"
                 + "<title>Smart Student ID — Trạm Đầu Đọc PC</title>"
                 + "<style>"
-                + ":root{--brand:#2563eb;--brand-d:#1d4ed8;--brand-50:#eff6ff;--ink:#0f172a;--ink-2:#475569;--ink-3:#64748b;--line:#e2e8f0;--line-2:#cbd5e1;--soft:#f8fafc;--bg:#f1f5f9;--ok:#047857;--ok-50:#ecfdf5;--bad:#b91c1c;--bad-50:#fef2f2;--mono:'Cascadia Mono',Consolas,monospace;}"
+                + ":root{--brand:#2563eb;--brand-d:#1d4ed8;--brand-50:#eff6ff;--ink:#0f172a;--ink-2:#475569;--ink-3:#64748b;--line:#e2e8f0;--line-2:#cbd5e1;--soft:#f8fafc;--bg:#f4f6fb;--ok:#047857;--ok-50:#ecfdf5;--bad:#b91c1c;--bad-50:#fef2f2;--mono:'Cascadia Mono',Consolas,monospace;}"
                 + "*{box-sizing:border-box;scrollbar-width:thin;scrollbar-color:var(--line-2) transparent;}"
                 + "body{font-family:'Segoe UI',system-ui,-apple-system,sans-serif;font-size:14px;line-height:1.45;background:var(--bg);color:var(--ink);margin:0;}"
                 + "button,input,select,textarea{font-family:inherit;font-size:inherit;color:inherit;}"
@@ -3938,92 +3832,7 @@ public class BridgeServer {
                 + ".ico{width:18px;height:18px;flex-shrink:0;}"
                 + ".sprite{position:absolute;width:0;height:0;}"
                 + ".vh{position:absolute;width:1px;height:1px;opacity:0;overflow:hidden;}"
-                // Khung trang: thanh điều hướng bên trái + nội dung
-                + ".app{display:grid;grid-template-columns:250px minmax(0,1fr);min-height:100vh;}"
-                + ".side{position:sticky;top:0;height:100vh;display:flex;flex-direction:column;gap:22px;padding:20px 14px 16px;background:#fff;border-right:1px solid var(--line);}"
-                + ".brand{display:flex;align-items:center;gap:11px;padding:0 6px;}"
-                + ".brand-ico{width:38px;height:38px;border-radius:10px;background:var(--brand);color:#fff;display:flex;align-items:center;justify-content:center;flex-shrink:0;}"
-                + ".brand-ico .ico{width:21px;height:21px;}"
-                + ".brand-title{font-size:15px;font-weight:700;line-height:1.25;}"
-                + ".brand-sub{font-size:12px;color:var(--ink-3);}"
-                + ".tab-bar{display:flex;flex-direction:column;gap:3px;}"
-                + ".tab-btn{border:none;background:transparent;color:var(--ink-2);padding:10px;border-radius:9px;font-weight:600;display:flex;align-items:center;gap:10px;text-align:left;white-space:nowrap;}"
-                + ".tab-btn:hover{background:var(--bg);color:var(--ink);}"
-                + ".tab-btn.active{background:var(--brand-50);color:var(--brand-d);}"
-                + ".tab-badge{margin-left:auto;font-size:11.5px;font-weight:600;padding:1px 7px;border-radius:99px;background:var(--bg);color:var(--ink-2);font-variant-numeric:tabular-nums;}"
-                + ".tab-btn.active .tab-badge{background:#dbeafe;color:var(--brand-d);}"
-                + ".tab-badge.green,.tab-btn.active .tab-badge.green{background:#d1fae5;color:var(--ok);}"
-                + ".staff-box{margin-top:auto;border-top:1px solid var(--line);padding:14px 6px 0;display:flex;align-items:center;justify-content:space-between;gap:8px;}"
-                + ".role-pill{min-width:0;font-size:13px;font-weight:600;line-height:1.35;}"
-                + ".role-pill small{display:block;font-size:12px;font-weight:400;color:var(--ink-3);}"
-                + ".icon-btn{border:1px solid var(--line);background:#fff;color:var(--ink-2);border-radius:8px;width:34px;height:34px;padding:7px;flex-shrink:0;}"
-                + ".icon-btn:hover{background:var(--bg);color:var(--ink);}"
-                + ".main-wrap{width:100%;max-width:1440px;margin:0 auto;padding:20px 28px 40px;}"
-                + ".reader-bar{display:flex;justify-content:flex-end;margin-bottom:14px;}"
-                + ".top-pill{display:inline-flex;align-items:center;gap:8px;font-size:13px;font-weight:600;color:var(--ok);}"
-                + ".top-pill::before{content:'';width:8px;height:8px;border-radius:50%;background:#10b981;flex-shrink:0;}"
-                + ".top-pill.locked{color:var(--bad);}"
-                + ".top-pill.locked::before{background:#dc2626;}"
-                + ".top-pill.none{color:var(--ink-3);}"
-                + ".top-pill.none::before{background:#94a3b8;}"
-                + ".tab-panel{display:none;}"
-                + ".tab-panel.active{display:block;}"
-                // Thành phần dùng chung
-                + ".panel-card{background:#fff;border:1px solid var(--line);border-radius:14px;padding:20px;min-width:0;}"
-                + ".panel-card+.panel-card{margin-top:18px;}"
-                + ".split>.panel-card+.panel-card{margin-top:0;}"
-                + ".panel-head{display:flex;align-items:flex-start;justify-content:space-between;gap:12px 20px;margin-bottom:16px;}"
-                + ".panel-head>div:first-child{min-width:0;}"
-                + ".panel-title{font-size:17px;font-weight:700;line-height:1.3;margin:0;}"
-                + ".panel-sub{font-size:13px;color:var(--ink-3);margin-top:3px;overflow-wrap:anywhere;}"
-                + ".split{display:grid;grid-template-columns:minmax(0,1.75fr) minmax(320px,1fr);gap:18px;align-items:start;}"
-                + ".row{display:flex;flex-wrap:wrap;gap:8px;align-items:center;}"
-                + ".btn-primary,.btn-soft,.btn-danger{border:1px solid transparent;border-radius:8px;padding:7px 13px;font-size:13px;font-weight:600;line-height:1.4;white-space:nowrap;}"
-                + ".btn-primary{background:var(--brand);color:#fff;}"
-                + ".btn-primary:hover:not(:disabled){background:var(--brand-d);}"
-                + ".btn-soft{background:#fff;color:#334155;border-color:var(--line-2);}"
-                + ".btn-soft:hover:not(:disabled){background:var(--bg);}"
-                + ".btn-danger{background:#fff;color:var(--bad);border-color:#fecaca;}"
-                + ".btn-danger:hover:not(:disabled){background:var(--bad-50);}"
-                + ".btn-sm{padding:4px 10px;font-size:12.5px;}"
-                + ".field{display:flex;flex-direction:column;gap:5px;font-size:12.5px;font-weight:600;color:var(--ink-2);min-width:0;}"
-                + ".field.grow{flex:1 1 240px;}"
-                + ".ctl{width:100%;height:36px;padding:0 11px;border-radius:8px;border:1px solid var(--line-2);font-size:13.5px;font-weight:400;background:#fff;color:var(--ink);}"
-                + ".ctl::placeholder{color:var(--ink-3);}"
-                + ".toolbar{display:flex;flex-wrap:wrap;gap:12px;align-items:flex-end;margin-bottom:16px;}"
-                + ".toolbar .btn-primary,.toolbar .btn-danger,.toolbar .btn-soft{height:36px;}"
-                + ".pill-ok,.pill-wait,.pill-warn,.pill-info{display:inline-block;padding:2px 9px;border-radius:99px;font-size:12px;font-weight:600;white-space:nowrap;}"
-                + ".pill-ok{background:var(--ok-50);color:var(--ok);}"
-                + ".pill-wait{background:var(--bg);color:var(--ink-2);}"
-                + ".pill-warn{background:var(--bad-50);color:var(--bad);}"
-                + ".pill-info{background:var(--brand-50);color:var(--brand-d);}"
-                + ".code-pill{font-family:var(--mono);font-size:12px;background:var(--bg);color:#334155;padding:2px 7px;border-radius:5px;white-space:nowrap;}"
-                + "pre{font-family:var(--mono);background:var(--soft);color:#334155;border:1px solid var(--line);padding:12px 14px;border-radius:10px;font-size:12.5px;line-height:1.6;margin:0;overflow:auto;max-height:420px;white-space:pre-wrap;word-break:break-word;}"
-                + ".lbl{font-size:12.5px;font-weight:600;color:var(--ink-2);margin:0 0 7px;}"
-                + ".table-wrap{overflow:auto;border:1px solid var(--line);border-radius:10px;}"
-                + ".table-wrap.tall{max-height:460px;}"
-                + "table{width:100%;border-collapse:separate;border-spacing:0;font-size:13.5px;}"
-                + "th,td{border-bottom:1px solid var(--line);padding:10px 12px;text-align:left;vertical-align:middle;}"
-                + "th{position:sticky;top:0;background:var(--soft);font-weight:600;color:var(--ink-2);font-size:12.5px;white-space:nowrap;}"
-                + "tbody tr:last-child td{border-bottom:none;}"
-                + "tbody tr:hover td{background:var(--soft);}"
-                + ".num{text-align:right;font-variant-numeric:tabular-nums;white-space:nowrap;}"
-                + ".nw{white-space:nowrap;}"
-                + ".dept{min-width:150px;}"
-                + ".cell-sub{font-size:12.5px;color:var(--ink-3);margin-top:1px;}"
-                // Thẻ sinh viên (tỉ lệ thẻ ID-1)
-                + ".cards-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(270px,1fr));gap:14px;}"
-                + ".card-btn{display:flex;flex-direction:column;min-height:176px;padding:16px;border-radius:13px;border:1px solid var(--line-2);background:#fff;cursor:pointer;transition:border-color 0.15s;}"
-                + ".card-btn:hover{border-color:var(--brand);}"
-                + ".card-top{display:flex;align-items:center;justify-content:space-between;gap:8px;}"
-                + ".chip{width:34px;height:26px;color:#92400e;}"
-                + ".card-btn .name{font-size:16px;font-weight:700;margin-top:14px;line-height:1.3;}"
-                + ".card-btn .sid{font-family:var(--mono);font-size:13.5px;letter-spacing:0.04em;color:var(--ink-2);margin-top:2px;}"
-                + ".card-foot{display:flex;align-items:flex-end;justify-content:space-between;gap:10px;margin-top:auto;padding-top:14px;}"
-                + ".card-btn .sub{font-size:12.5px;color:var(--ink-3);line-height:1.5;}"
-                + ".card-btn.active-card{background:var(--brand-d);border-color:var(--brand-d);color:#fff;}"
-                + ".card-btn.active-card .sid,.card-btn.active-card .sub{color:#dbeafe;}"
-                + ".card-now{font-size:12.5px;font-weight:600;white-space:nowrap;}"
+                + adminShellCss()
                 + ".upload-row{display:flex;flex-wrap:wrap;align-items:center;gap:10px;margin-bottom:18px;}"
                 + ".upload-row label{position:relative;cursor:pointer;}"
                 + ".upload-row label:focus-within{outline:2px solid var(--brand);outline-offset:2px;}"
@@ -4055,11 +3864,6 @@ public class BridgeServer {
                 + ".fs-modal .otp-val{font-size:46px;}"
                 + ".fs-count{font-size:21px;font-weight:700;color:var(--ok);margin:14px 0;}"
                 // Cơ sở dữ liệu
-                + ".stats{display:grid;grid-template-columns:repeat(4,1fr);border:1px solid var(--line);border-radius:10px;margin-bottom:16px;}"
-                + ".stat-card{padding:13px 16px;border-left:1px solid var(--line);}"
-                + ".stat-card:first-child{border-left:none;}"
-                + ".stat-lbl{font-size:12.5px;color:var(--ink-3);}"
-                + ".stat-val{font-size:21px;font-weight:700;margin-top:2px;}"
                 + ".db-explorer-grid{display:grid;grid-template-columns:220px minmax(0,1fr);gap:22px;align-items:start;}"
                 + ".db-table-list{display:flex;flex-direction:column;gap:2px;max-height:560px;overflow-y:auto;}"
                 + ".db-table-item{display:flex;align-items:center;justify-content:space-between;gap:8px;width:100%;padding:7px 10px;border-radius:7px;border:none;background:transparent;color:#334155;font-size:13px;text-align:left;}"
@@ -4109,40 +3913,11 @@ public class BridgeServer {
                 + ".apdu-modal-card{width:min(1140px,96vw);max-height:90vh;background:#fff;border-radius:16px;border:1px solid var(--line);box-shadow:0 24px 60px rgba(15,23,42,0.28);padding:20px;display:flex;flex-direction:column;overflow:hidden;}"
                 + ".apdu-fab{position:fixed;right:20px;bottom:20px;z-index:10040;display:none;align-items:center;gap:8px;background:#0f172a;color:#fff;border:none;border-radius:999px;padding:10px 16px;font-size:13px;font-weight:600;box-shadow:0 10px 26px rgba(15,23,42,0.24);cursor:pointer;}"
                 + ".apdu-fab:hover{background:#1e293b;}"
-                // Hộp thoại
-                + ".auth-overlay{position:fixed;inset:0;z-index:10050;background:var(--bg);display:none;align-items:center;justify-content:center;padding:20px;}"
-                + ".auth-card{width:100%;max-width:400px;background:#fff;border-radius:16px;padding:30px;border:1px solid var(--line);box-shadow:0 12px 32px rgba(15,23,42,0.07);}"
-                + ".auth-card .brand{padding:0;margin-bottom:24px;}"
-                + ".auth-title{font-size:21px;font-weight:700;margin:0 0 18px;}"
-                + ".auth-card .field{margin-bottom:14px;font-size:13px;}"
-                + ".auth-card .ctl{height:42px;font-size:14px;}"
-                + ".auth-card .btn-primary{width:100%;height:42px;margin-top:6px;font-size:14px;}"
-                + ".auth-err{margin-bottom:14px;padding:9px 12px;border-radius:8px;background:var(--bad-50);color:var(--bad);font-size:13px;display:none;}"
-                + ".auth-hint{margin-top:16px;color:var(--ink-3);font-size:13px;text-align:center;}"
                 + ".cell-modal-overlay{position:fixed;inset:0;z-index:10060;background:rgba(15,23,42,0.5);display:none;align-items:center;justify-content:center;padding:20px;}"
                 + ".cell-modal-card{width:100%;max-width:740px;max-height:86vh;background:#fff;border-radius:14px;padding:20px;display:flex;flex-direction:column;}"
                 + ".cell-preview{text-align:center;margin-bottom:12px;}"
                 + ".cell-preview img{max-width:160px;max-height:160px;border-radius:10px;border:1px solid var(--line);}"
-                // Màn hình hẹp
-                + "@media(max-width:1180px){.split{grid-template-columns:minmax(0,1fr);}}"
-                + "@media(max-width:900px){"
-                + ".app{display:block;}"
-                + ".side{position:static;height:auto;display:grid;grid-template-columns:minmax(0,1fr) auto;gap:12px;padding:12px 16px 8px;border-right:none;border-bottom:1px solid var(--line);}"
-                + ".side .brand{padding:0;}"
-                + ".staff-box{margin:0;padding:0;border:none;}"
-                + ".tab-bar{grid-column:1/-1;grid-row:2;flex-direction:row;overflow-x:auto;scrollbar-width:none;}"
-                + ".main-wrap{padding:14px 16px 32px;}"
-                + ".proj-grid,.db-explorer-grid{grid-template-columns:minmax(0,1fr);}"
-                + ".db-table-list{max-height:190px;}"
-                + "}"
-                + "@media(max-width:600px){"
-                + ".role-pill{display:none!important;}"
-                + ".panel-card{padding:16px;}"
-                + ".panel-head{flex-wrap:wrap;}"
-                + ".stats{grid-template-columns:repeat(2,1fr);}"
-                + ".stat-card:nth-child(3){border-left:none;}"
-                + ".stat-card:nth-child(n+3){border-top:1px solid var(--line);}"
-                + "}"
+                + adminResponsiveCss()
                 + "@media(prefers-reduced-motion:reduce){*{transition:none!important;}}"
                 + "#eepromContent{padding-bottom:56px;}"
                 + ".eeprom-summary-grid{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:12px;margin-bottom:16px;}"
@@ -4210,7 +3985,7 @@ public class BridgeServer {
                 + "@media(max-width:1100px){.eeprom-applets-grid{grid-template-columns:minmax(0,1fr);}}"
                 + "@media(max-width:960px){.eeprom-summary-grid{grid-template-columns:repeat(2,minmax(0,1fr));}.eeprom-zones{grid-template-columns:minmax(0,1fr);}}"
                 + "@media(max-width:560px){.eeprom-summary-grid,.eeprom-kv-grid,.eeprom-metrics{grid-template-columns:minmax(0,1fr);}}"
-                + adminPortalCss() + "</style></head><body>";
+                + adminPortalCss() + adminLayoutCss() + "</style></head><body>";
         String bodyPart = ""
                 + "<svg class='sprite' aria-hidden='true'>"
                 + "<symbol id='i-card' viewBox='0 0 24 24' fill='none' stroke='currentColor' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'><rect x='2.5' y='5' width='19' height='14' rx='2.5'/><path d='M6 10h4v4H6zM14 10h4M14 14h2.5'/></symbol>"
@@ -4225,14 +4000,22 @@ public class BridgeServer {
                 + "</svg>"
                 // HỘP THOẠI ĐĂNG NHẬP
                 + "<div id='staffLoginModal' class='auth-overlay'>"
-                + "  <div class='auth-card'>"
+                + "<div class='auth-shell'>"
+                + "  <div class='auth-hero'>"
                 + "    <div class='brand'><div class='brand-ico'><svg class='ico' aria-hidden='true'><use href='#i-card'/></svg></div><div><div class='brand-title'>Smart Student ID</div><div class='brand-sub'>Trạm đầu đọc PC</div></div></div>"
+                + "    <div><h2>Quản trị thẻ sinh viên thông minh</h2><p>Phát hành, quản lý và giám sát thẻ sinh viên Java Card cùng ví điện tử, thư viện và điểm danh trên một trạm duy nhất.</p>"
+                + "    <ul class='auth-points'><li>Phát hành và cấp lại thẻ, khóa / mở khóa bằng PUK</li><li>Xác thực thẻ bằng chữ ký RSA, hồ sơ mã hóa trên chip</li><li>Giám sát APDU và cơ sở dữ liệu theo thời gian thực</li></ul></div>"
+                + "    <div class='auth-foot'>Chỉ dành cho cán bộ quản trị được cấp tài khoản.</div>"
+                + "  </div>"
+                + "  <div class='auth-card'>"
                 + "    <h1 class='auth-title'>Đăng nhập quản trị</h1>"
+                + "    <p class='auth-lead'>Nhập tài khoản quản trị để tiếp tục.</p>"
                 + "    <div id='webLoginErr' class='auth-err' role='alert'></div>"
                 + "    <label class='field'>Tên đăng nhập<input id='webLoginUser' class='ctl' type='text' autocomplete='username' onkeydown=\"if(event.key==='Enter')document.getElementById('webLoginPass').focus()\"/></label>"
                 + "    <label class='field'>Mật khẩu<input id='webLoginPass' class='ctl' type='password' autocomplete='current-password' onkeydown=\"if(event.key==='Enter')doStaffLogin()\"/></label>"
                 + "    <button class='btn-primary' onclick='doStaffLogin()'>Đăng nhập</button>"
                 + "  </div>"
+                + "</div>"
                 + "</div>"
                 + "<div id='cellInspectorModal' class='cell-modal-overlay' onclick=\"if(event.target===this)closeCellModal()\">"
                 + "  <div class='cell-modal-card'>"
@@ -4248,38 +4031,92 @@ public class BridgeServer {
                 + "<aside class='side'>"
                 + "  <div class='brand'><div class='brand-ico'><svg class='ico' aria-hidden='true'><use href='#i-card'/></svg></div><div><div class='brand-title'>Smart Student ID</div><div class='brand-sub'>Trạm đầu đọc PC</div></div></div>"
                 + "  <nav class='tab-bar' aria-label='Chức năng'>"
-                + "    <button id='tab-btn-cards' class='tab-btn active' onclick=\"switchTab('cards')\"><svg class='ico' aria-hidden='true'><use href='#i-card'/></svg><span>Đầu đọc thẻ</span></button>"
-                + "    <button id='tab-btn-manage' class='tab-btn' onclick=\"switchTab('manage')\"><svg class='ico' aria-hidden='true'><use href='#i-list'/></svg><span>Quản lý thẻ</span></button>"
-                + "    <button id='tab-btn-issue' class='tab-btn' onclick=\"switchTab('issue')\"><svg class='ico' aria-hidden='true'><use href='#i-plus'/></svg><span>Phát hành thẻ</span></button>"
-                + "    <button id='tab-btn-audit' class='tab-btn' onclick=\"switchTab('audit')\"><svg class='ico' aria-hidden='true'><use href='#i-book'/></svg><span>Nhật ký quản trị</span></button>"
-                + "    <button id='tab-btn-chip' class='tab-btn' onclick=\"switchTab('chip')\"><svg class='ico' aria-hidden='true'><use href='#i-lock'/></svg><span>Thẻ trên đầu đọc</span></button>"
-                + "    <button id='tab-btn-eeprom' class='tab-btn' onclick=\"switchTab('eeprom')\"><svg class='ico' aria-hidden='true'><use href='#i-eeprom'/></svg><span>Bộ nhớ chip</span></button>"
-                + "    <button id='tab-btn-kiosk' class='tab-btn' onclick=\"switchTab('kiosk')\"><svg class='ico' aria-hidden='true'><use href='#i-book'/></svg><span>Quầy thư viện</span><span id='tabBadgeKiosk' class='tab-badge'>0/5</span></button>"
-                + "    <button id='tab-btn-attendance' class='tab-btn' onclick=\"switchTab('attendance')\"><svg class='ico' aria-hidden='true'><use href='#i-qr'/></svg><span>Điểm danh QR</span><span id='tabBadgeAtt' class='tab-badge' style='display:none;'>Đang mở</span></button>"
-                + "    <button id='tab-btn-database' class='tab-btn' onclick=\"switchTab('database')\"><svg class='ico' aria-hidden='true'><use href='#i-db'/></svg><span>Cơ sở dữ liệu</span><span id='tabBadgeDb' class='tab-badge'>0</span></button>"
-                + "    <button id='tab-btn-monitor' class='tab-btn' onclick=\"toggleApduPopup()\"><svg class='ico' aria-hidden='true'><use href='#i-pulse'/></svg><span>Giám sát APDU</span><span id='tabBadgeApdu' class='tab-badge'>0</span></button>"
+                + "    <button id='tab-btn-home' class='tab-btn nav-home' onclick=\"switchTab('home')\"><svg class='ico' aria-hidden='true'><use href='#i-home'/></svg><span>Tổng quan</span></button>"
+                + "    <button type='button' class='nav-top' data-group='Quản lý thẻ' onclick=\"switchTab('manage')\"><svg class='ico' aria-hidden='true'><use href='#i-list'/></svg><span>Quản lý thẻ</span></button>"
+                + "    <button type='button' class='nav-top' data-group='Đầu đọc &amp; chip' onclick=\"switchTab('cards')\"><svg class='ico' aria-hidden='true'><use href='#i-card'/></svg><span>Đầu đọc &amp; chip</span></button>"
+                + "    <button type='button' class='nav-top' data-group='Dịch vụ' onclick=\"switchTab('kiosk')\"><svg class='ico' aria-hidden='true'><use href='#i-book'/></svg><span>Dịch vụ</span></button>"
+                + "    <button type='button' class='nav-top' data-group='Hệ thống' onclick=\"switchTab('database')\"><svg class='ico' aria-hidden='true'><use href='#i-db'/></svg><span>Hệ thống</span></button>"
                 + "  </nav>"
                 + "  <div class='staff-box'>"
+                + "    <div id='staffAvatar' class='staff-avatar' aria-hidden='true'></div>"
                 + "    <div id='staffInfoPill' class='role-pill' style='display:none;'></div>"
                 + "    <button id='btnWebChangePw' class='icon-btn' style='display:none;' title='Đổi mật khẩu' aria-label='Đổi mật khẩu' onclick='admOpenChangePassword()'><svg class='ico' aria-hidden='true'><use href='#i-key'/></svg></button>"
                 + "    <button id='btnWebLogout' class='icon-btn' style='display:none;' title='Đăng xuất' aria-label='Đăng xuất' onclick='doStaffLogout()'><svg class='ico' aria-hidden='true'><use href='#i-out'/></svg></button>"
                 + "  </div>"
                 + "</aside>"
-                + "<main class='main-wrap'>"
-                + "<div class='reader-bar'><div id='topActiveCardBadge' class='top-pill none'>Đang đọc thẻ...</div></div>" + adminPortalSections()
+                + "<div class='main'>"
+                + "<div class='page-body'>"
+                + "<aside class='subnav' aria-label='Mục con'>"
+                + "    <div class='nav-group' data-label='Quản lý thẻ'><div class='nav-label'>Quản lý thẻ</div><div class='nav-menu'>"
+                + "      <button id='tab-btn-manage' class='tab-btn' onclick=\"switchTab('manage')\"><svg class='ico' aria-hidden='true'><use href='#i-list'/></svg><span>Quản lý thẻ</span></button>"
+                + "      <button id='tab-btn-issue' class='tab-btn' onclick=\"switchTab('issue')\"><svg class='ico' aria-hidden='true'><use href='#i-plus'/></svg><span>Phát hành thẻ</span></button>"
+                + "      <button id='tab-btn-audit' class='tab-btn' onclick=\"switchTab('audit')\"><svg class='ico' aria-hidden='true'><use href='#i-book'/></svg><span>Nhật ký quản trị</span></button>"
+                + "    </div></div>"
+                + "    <div class='nav-group' data-label='Đầu đọc & chip'><div class='nav-label'>Đầu đọc & chip</div><div class='nav-menu'>"
+                + "      <button id='tab-btn-cards' class='tab-btn active' onclick=\"switchTab('cards')\"><svg class='ico' aria-hidden='true'><use href='#i-card'/></svg><span>Đầu đọc thẻ</span></button>"
+                + "      <button id='tab-btn-chip' class='tab-btn' onclick=\"switchTab('chip')\"><svg class='ico' aria-hidden='true'><use href='#i-lock'/></svg><span>Thẻ trên đầu đọc</span></button>"
+                + "      <button id='tab-btn-eeprom' class='tab-btn' onclick=\"switchTab('eeprom')\"><svg class='ico' aria-hidden='true'><use href='#i-eeprom'/></svg><span>Bộ nhớ chip</span></button>"
+                + "    </div></div>"
+                + "    <div class='nav-group' data-label='Dịch vụ'><div class='nav-label'>Dịch vụ</div><div class='nav-menu'>"
+                + "      <button id='tab-btn-kiosk' class='tab-btn' onclick=\"switchTab('kiosk')\"><svg class='ico' aria-hidden='true'><use href='#i-book'/></svg><span>Quầy thư viện</span><span id='tabBadgeKiosk' class='tab-badge'>0/5</span></button>"
+                + "      <button id='tab-btn-attendance' class='tab-btn' onclick=\"switchTab('attendance')\"><svg class='ico' aria-hidden='true'><use href='#i-qr'/></svg><span>Điểm danh QR</span><span id='tabBadgeAtt' class='tab-badge' style='display:none;'>Đang mở</span></button>"
+                + "    </div></div>"
+                + "    <div class='nav-group' data-label='Hệ thống'><div class='nav-label'>Hệ thống</div><div class='nav-menu'>"
+                + "      <button id='tab-btn-database' class='tab-btn' onclick=\"switchTab('database')\"><svg class='ico' aria-hidden='true'><use href='#i-db'/></svg><span>Cơ sở dữ liệu</span><span id='tabBadgeDb' class='tab-badge'>0</span></button>"
+                + "      <button id='tab-btn-monitor' class='tab-btn' onclick=\"toggleApduPopup()\"><svg class='ico' aria-hidden='true'><use href='#i-pulse'/></svg><span>Giám sát APDU</span><span id='tabBadgeApdu' class='tab-badge'>0</span></button>"
+                + "    </div></div>"
+                + "</aside>"
+                + "<div class='page-main'>"
+                + "<header class='topbar'>"
+                + "  <div class='topbar-l'><div class='crumb'>Smart Student ID <i>/</i> <span id='pageCrumb'></span></div><h1 id='pageTitle' class='page-title'>Đầu đọc thẻ</h1></div>"
+                + "  <div class='topbar-r'><div id='topActiveCardBadge' class='top-pill none'>Đang đọc thẻ...</div></div>"
+                + "</header>"
+                + "<main class='main-wrap'>" + adminPortalSections()
+                // TAB: TỔNG QUAN
+                + "<section id='tab-home' class='tab-panel'>"
+                + "  <div class='home-hero'>"
+                + "    <div class='home-hero-l'>"
+                + "      <div class='eyebrow'>Bảng điều khiển quản trị</div>"
+                + "      <h2 class='home-title'>Xin chào, <span id='homeHello'></span></h2>"
+                + "      <p class='home-lead'>Phát hành và quản lý thẻ sinh viên thông minh, theo dõi đầu đọc và các dịch vụ trong trường từ một nơi.</p>"
+                + "      <div class='row'><button class='btn-primary btn-lg' onclick=\"switchTab('issue')\">Phát hành thẻ mới</button><button class='btn-soft btn-lg' onclick=\"switchTab('cards')\">Chọn thẻ cho đầu đọc</button></div>"
+                + "    </div>"
+                + "    <div class='home-hero-r'><div class='eyebrow'>Thẻ trên đầu đọc</div><div id='homeReaderCard' class='home-reader'></div></div>"
+                + "  </div>"
+                + "  <div class='stats home-stats'>"
+                + "    <div class='stat-card'><div class='stat-lbl'>Thẻ đã phát hành</div><div id='homeStCards' class='stat-val'>–</div></div>"
+                + "    <div class='stat-card'><div class='stat-lbl'>Lượt điểm danh</div><div id='homeStAtt' class='stat-val'>–</div></div>"
+                + "    <div class='stat-card'><div class='stat-lbl'>Sách đang mượn</div><div id='homeStBooks' class='stat-val'>–</div></div>"
+                + "    <div class='stat-card'><div class='stat-lbl'>Bản ghi nhật ký</div><div id='homeStAudit' class='stat-val'>–</div></div>"
+                + "  </div>"
+                + "  <h3 class='home-sec-title'>Chức năng</h3>"
+                + "  <div class='home-tiles'>"
+                + "    <button type='button' class='home-tile' onclick=\"switchTab('manage')\"><span class='tile-ico'><svg class='ico' aria-hidden='true'><use href='#i-list'/></svg></span><span><b>Quản lý thẻ</b><span>Tra cứu, nạp tiền, khóa/mở khóa, cấp lại và thu hồi thẻ</span></span></button>"
+                + "    <button type='button' class='home-tile' onclick=\"switchTab('issue')\"><span class='tile-ico'><svg class='ico' aria-hidden='true'><use href='#i-plus'/></svg></span><span><b>Phát hành thẻ</b><span>Tạo hồ sơ sinh viên và ghi lên thẻ mới</span></span></button>"
+                + "    <button type='button' class='home-tile' onclick=\"switchTab('cards')\"><span class='tile-ico'><svg class='ico' aria-hidden='true'><use href='#i-card'/></svg></span><span><b>Đầu đọc thẻ</b><span>Chọn thẻ sinh viên để gắn lên đầu đọc</span></span></button>"
+                + "    <button type='button' class='home-tile' onclick=\"switchTab('chip')\"><span class='tile-ico'><svg class='ico' aria-hidden='true'><use href='#i-lock'/></svg></span><span><b>Thẻ trên đầu đọc</b><span>Kiểm tra PIN, đọc hồ sơ và xác thực RSA</span></span></button>"
+                + "    <button type='button' class='home-tile' onclick=\"switchTab('eeprom')\"><span class='tile-ico'><svg class='ico' aria-hidden='true'><use href='#i-eeprom'/></svg></span><span><b>Bộ nhớ chip</b><span>Xem dữ liệu đã mã hóa trong EEPROM</span></span></button>"
+                + "    <button type='button' class='home-tile' onclick=\"switchTab('kiosk')\"><span class='tile-ico'><svg class='ico' aria-hidden='true'><use href='#i-book'/></svg></span><span><b>Quầy thư viện</b><span>Mượn và trả sách bằng thẻ sinh viên</span></span></button>"
+                + "    <button type='button' class='home-tile' onclick=\"switchTab('attendance')\"><span class='tile-ico'><svg class='ico' aria-hidden='true'><use href='#i-qr'/></svg></span><span><b>Điểm danh QR</b><span>Mở phiên điểm danh và trình chiếu mã QR</span></span></button>"
+                + "    <button type='button' class='home-tile' onclick=\"switchTab('audit')\"><span class='tile-ico'><svg class='ico' aria-hidden='true'><use href='#i-book'/></svg></span><span><b>Nhật ký quản trị</b><span>Lịch sử thao tác của quản trị viên</span></span></button>"
+                + "    <button type='button' class='home-tile' onclick=\"switchTab('database')\"><span class='tile-ico'><svg class='ico' aria-hidden='true'><use href='#i-db'/></svg></span><span><b>Cơ sở dữ liệu</b><span>Xem bảng, lược đồ và chạy truy vấn SQL</span></span></button>"
+                + "  </div>"
+                + "</section>"
                 // TAB 1: ĐẦU ĐỌC & NẠP THẺ
                 + "<section id='tab-cards' class='tab-panel active'>"
-                + "  <div class='split'>"
-                + "    <div class='panel-card'>"
-                + "      <div class='panel-head'><div><h2 class='panel-title'>Thẻ sinh viên</h2><div class='panel-sub'>Chọn một thẻ để gắn lên đầu đọc</div></div></div>"
-                + "      <div id='cardsListContainer' class='cards-grid'>Đang tải danh sách thẻ...</div>"
+                + "  <div class='panel-card showcase'>"
+                + "    <div id='cardsShowcase' class='showcase-stage'><div class='showcase-empty'>Đang tải danh sách thẻ...</div></div>"
+                + "    <div class='rail'>"
+                + "      <button type='button' class='rail-nav prev' onclick='showcaseStep(-1)' aria-label='Thẻ trước'><svg class='ico' aria-hidden='true'><use href='#i-chev'/></svg></button>"
+                + "      <div id='cardsListContainer' class='rail-track'></div>"
+                + "      <button type='button' class='rail-nav next' onclick='showcaseStep(1)' aria-label='Thẻ sau'><svg class='ico' aria-hidden='true'><use href='#i-chev'/></svg></button>"
                 + "    </div>"
-                + "    <div class='panel-card'>"
+                + "  </div>"
+                + "  <div class='panel-card'>"
                 + "      <div class='panel-head'><div><h2 class='panel-title'>Nạp từ kịch bản JCIDE</h2><div class='panel-sub'>Chạy các lệnh APDU trong file .scr lên đầu đọc</div></div></div>"
                 + "      <div class='upload-row'><label class='btn-soft'>Chọn file .scr<input type='file' id='scrFile' class='vh' accept='.scr,.txt' onchange='uploadCustomScr(this)'/></label><span id='scrFileName'>Chưa chọn file</span></div>"
                 + "      <div class='lbl'>Nhật ký nạp thẻ</div>"
                 + "      <pre id='logBox'>Sẵn sàng nạp thẻ...</pre>"
-                + "    </div>"
                 + "  </div>"
                 + "</section>"
                 // TAB: PIN VÀ HỒ SƠ TRÊN THẺ
@@ -4324,8 +4161,8 @@ public class BridgeServer {
                 + "        <button class='btn-primary chip-btn' onclick=\"chipAction('CHANGE_PIN')\">Đổi PIN</button>"
                 + "      </div>"
                 + "      <div class='panel-card'>"
-                + "        <div class='panel-head'><div><h2 class='panel-title'>Mở khóa bằng PUK</h2><div class='panel-sub'>Nhập sai PIN 3 lần thì thẻ bị khóa. Mở khóa đưa PIN về 123456</div></div></div>"
-                + "        <div class='toolbar'><label class='field grow'>Mã PUK (8 số)<input id='chipPuk' class='ctl' type='password' inputmode='numeric' maxlength='8' autocomplete='off'/></label></div>"
+                + "        <div class='panel-head'><div><h2 class='panel-title'>Mở khóa thẻ</h2><div class='panel-sub'>Nhập sai PIN 3 lần thì thẻ bị khóa. Xác nhận bằng mật khẩu quản trị, máy chủ dùng mã PUK riêng của thẻ. PIN trở về 123456</div></div></div>"
+                + "        <div class='toolbar'><label class='field grow'>Mật khẩu quản trị của bạn (xác nhận)<input id='chipAdminPass' class='ctl' type='password' autocomplete='current-password'/></label></div>"
                 + "        <button class='btn-soft chip-btn' onclick=\"chipAction('UNBLOCK')\">Mở khóa thẻ</button>"
                 + "      </div>"
                 + "    </div>"
@@ -4474,6 +4311,8 @@ public class BridgeServer {
                 + "  </div>"
                 + "</section>"
                 + "</main>"
+                + "</div></div>"
+                + "</div>"
                 + "</div>"
                 + "<button id='apduFloatingFab' class='apdu-fab' onclick='toggleApduPopup()' title='Bật/tắt popup Giám sát APDU'>"
                 + "  <svg class='ico' aria-hidden='true'><use href='#i-pulse'/></svg>"
@@ -4519,7 +4358,7 @@ public class BridgeServer {
                 + "  <div id='fsCountText' class='fs-count'></div>"
                 + "  <button class='btn-soft' onclick='closeFullscreenProjector()'>Thu nhỏ</button>"
                 + "</div>";
-        String scriptPart = "<script>" + adminPortalScript()
+        String scriptPart = "<script>" + adminPortalScript() + adminLayoutScript()
                 + "let activeSession=null; let lastRenderedSlot=-1; let lastRenderedSid=-1; let serverClockOffsetSec=0; let cachedCards=[]; let blankChip=false; let writingCard=false;"
                 + "let staffToken=''; let staffProfile=null;"
                 + "let apduEntries=[]; let lastApduSeq=0; let apduPaused=false; let lastAesCipherHex=''; let apduPopupOpen=false;"
@@ -4551,7 +4390,7 @@ public class BridgeServer {
                 + "}"
                 + "function roleLabel(r){return r==='ADMIN'?'Quản trị viên':(r||'');}"
                 + "const CHIP_FIELDS={chipSid:'studentId',chipName:'fullName',chipDob:'dob',chipClass:'className',chipDept:'department'};"
-                + "function clearChipPins(){['chipPin','chipNewPin','chipNewPin2','chipPuk'].forEach(id=>{document.getElementById(id).value='';});}"
+                + "function clearChipPins(){['chipPin','chipNewPin','chipNewPin2','chipAdminPass'].forEach(id=>{document.getElementById(id).value='';});}"
                 + "function showChipAuth(d){"
                 + "  const box=document.getElementById('chipAuthResult'); box.style.display=d&&d.challengeHex?'block':'none';"
                 + "  box.innerHTML=d&&d.challengeHex?'<b>1. Chuỗi ngẫu nhiên máy tính gửi</b><br>'+escHtml(d.challengeHex)+'<br><b>2. Chữ ký thẻ trả về</b><br>'+escHtml(d.signatureHex||'Thẻ không trả chữ ký')+'<br><b>3. Kết quả</b><br>'+escHtml((d.success?'✓ ':'✗ ')+d.message):'';"
@@ -4565,7 +4404,7 @@ public class BridgeServer {
                 + "  const banner=document.getElementById('chipBanner');"
                 + "  const show=(ok,msg)=>{banner.className='kiosk-banner '+(ok?'ok':'err');banner.textContent=(ok?'✓ ':'✗ ')+msg;};"
                 + "  if(action==='CHANGE_PIN'&&val('chipNewPin')!==val('chipNewPin2')){show(false,'Hai lần nhập PIN mới không giống nhau.');return;}"
-                + "  const body={action,pin:val('chipPin'),newPin:val('chipNewPin'),puk:val('chipPuk')};"
+                + "  const body={action,pin:val('chipPin'),newPin:val('chipNewPin')}; if(action==='UNBLOCK')body.adminPassword=val('chipAdminPass');"
                 + "  Object.keys(CHIP_FIELDS).forEach(id=>{body[CHIP_FIELDS[id]]=val(id);});"
                 + "  const btns=document.querySelectorAll('.chip-btn'); btns.forEach(b=>{b.disabled=true;}); showChipAuth(null);"
                 + "  try{"
@@ -4586,7 +4425,7 @@ public class BridgeServer {
                 + "  finally{btns.forEach(b=>{b.disabled=false;});}"
                 + "}"
                 + "function getAllowedTabs(role){"
-                + "  if(role==='ADMIN') return ['cards','manage','issue','audit','chip','eeprom','kiosk','attendance','database','monitor'];"
+                + "  if(role==='ADMIN') return ['cards','manage','issue','audit','chip','eeprom','kiosk','attendance','database','monitor','home'];"
                 + "  return [];"
                 + "}"
                 + "function applyStaffUi(){"
@@ -4595,14 +4434,18 @@ public class BridgeServer {
                 + "  const btnOut=document.getElementById('btnWebLogout');"
                 + "  if(!staffToken||!staffProfile){"
                 + "    clearStaffUiState();"
+                + "    document.getElementById('staffAvatar').textContent='';"
                 + "    modal.style.display='flex'; pill.style.display='none'; btnOut.style.display='none'; document.getElementById('btnWebChangePw').style.display='none';"
                 + "    return;"
                 + "  }"
                 + "  modal.style.display='none';"
                 + "  pill.style.display='block'; pill.innerHTML=`${escHtml(staffProfile.fullName)}<small>${escHtml(roleLabel(staffProfile.role))}</small>`;"
+                + "  const words=String(staffProfile.fullName||staffProfile.username||'').trim().split(/\\s+/).filter(Boolean);"
+                + "  document.getElementById('staffAvatar').textContent=words.length?(words.length>1?words[0][0]+words[words.length-1][0]:words[0].slice(0,2)).toUpperCase():'';"
                 + "  btnOut.style.display='inline-block'; document.getElementById('btnWebChangePw').style.display='inline-block';"
+                + "  document.getElementById('homeHello').textContent=staffProfile.fullName||staffProfile.username||'';"
                 + "  const allowed=getAllowedTabs(staffProfile.role);"
-                + "  ['cards','manage','issue','audit','chip','eeprom','kiosk','attendance','database'].forEach(t=>{"
+                + "  ['home','cards','manage','issue','audit','chip','eeprom','kiosk','attendance','database'].forEach(t=>{"
                 + "    const b=document.getElementById('tab-btn-'+t);"
                 + "    if(b) b.style.display=allowed.includes(t)?'flex':'none';"
                 + "  });"
@@ -4610,7 +4453,7 @@ public class BridgeServer {
                 + "  const fab=document.getElementById('apduFloatingFab'); if(fab) fab.style.display=(allowed.includes('monitor')&&!apduPopupOpen)?'inline-flex':'none';"
                 + "  let curTab=''; try{curTab=localStorage.getItem('smartid_pc_tab_v2')||'';}catch(e){}"
                 + "  if(curTab==='monitor'||!allowed.includes(curTab)){"
-                + "    curTab='cards';"
+                + "    curTab='home';"
                 + "  }"
                 + "  switchTab(curTab);"
                 + "}"
@@ -4657,7 +4500,7 @@ public class BridgeServer {
                 + "  applyStaffUi();"
                 + "}"
                 + "function switchTab(name){"
-                + "  const valid=['cards','manage','issue','audit','chip','eeprom','kiosk','attendance','database'];"
+                + "  const valid=['home','cards','manage','issue','audit','chip','eeprom','kiosk','attendance','database'];"
                 + "  const allowed=staffProfile?getAllowedTabs(staffProfile.role):['cards'];"
                 + "  const target=(valid.includes(name)&&allowed.includes(name))?name:(allowed.find(t=>valid.includes(t))||'cards');"
                 + "  valid.forEach(t=>{"
@@ -4665,6 +4508,10 @@ public class BridgeServer {
                 + "    if(p) p.classList.toggle('active',t===target);"
                 + "    if(b) b.classList.toggle('active',t===target);"
                 + "  });"
+                + "  const tbtn=document.getElementById('tab-btn-'+target); const grp=tbtn&&tbtn.closest('.nav-group');"
+                + "  if(tbtn){document.getElementById('pageTitle').textContent=tbtn.querySelector('span').textContent; document.getElementById('pageCrumb').textContent=grp?grp.dataset.label:'';}"
+                + "  const gl=grp?grp.dataset.label:''; document.querySelectorAll('.subnav .nav-group').forEach(g=>g.classList.toggle('cur',g===grp)); document.querySelectorAll('.nav-top').forEach(b=>b.classList.toggle('active',!!gl&&b.dataset.group===gl)); document.body.classList.toggle('has-subnav',!!grp);"
+                + "  document.body.classList.toggle('on-home',target==='home'); const ae=document.activeElement; if(ae&&ae.closest&&ae.closest('.side')) ae.blur();"
                 + "  try{localStorage.setItem('smartid_pc_tab_v2',target);}catch(e){}"
                 + "  if(target==='database'&&staffToken) refreshDbExplorer(true);"
                 + "  if(target==='eeprom'&&staffToken) loadChipDump(false);"
@@ -4844,18 +4691,7 @@ public class BridgeServer {
                 + "      });"
                 + "    }"
                 + "  });"
-                + "  const cont=document.getElementById('cardsListContainer'); cont.innerHTML='';"
-                + "  cachedCards.forEach((c,idx)=>{"
-                + "    const isCur=(d.activeStudentId===c.studentId);"
-                + "    const div=document.createElement('div');"
-                + "    div.className='card-btn'+(isCur?' active-card':'');"
-                + "    div.onclick=()=>activateCardByIndex(idx);"
-                + "    const st=(c.cardStatus||(c.cardLocked?'PIN_LOCKED':'ACTIVE')).toUpperCase();"
-                + "    div.innerHTML=`<div class='card-top'><svg class='chip' aria-hidden='true'><use href='#i-chip'/></svg>${(st!=='ACTIVE'||c.cardLocked)?statusPillHtml(c):''}</div>"
-                + "      <div class='name'>${escHtml(c.fullName)}</div><div class='sid'>${escHtml(c.studentId)}</div>"
-                + "      <div class='card-foot'><div class='sub'>Lớp ${escHtml(c.className)}<br>Ví ${(c.walletBalance??0).toLocaleString('vi-VN')} đ</div>${isCur?'<span class=\"card-now\">Đang trên đầu đọc</span>':'<button class=\"btn-soft\">'+(blankChip?'Ghi lên thẻ trắng':'Nạp thẻ')+'</button>'}</div>`;"
-                + "    cont.appendChild(div);"
-                + "  });"
+                + "  renderCardsShowcase(d.activeStudentId); renderHome(d);"
                 + "  const tb=document.getElementById('cardsTableBody'); tb.innerHTML='';"
                 + "  const canMutate=!!staffProfile&&staffProfile.role==='ADMIN';"
                 + "  cachedCards.forEach((c,idx)=>{"
@@ -4867,17 +4703,7 @@ public class BridgeServer {
                 + "  });"
                 + "}"
                 + "async function writeBlankCard(c){"
-                + "  if(writingCard)return;"
-                + "  const id=c.studentId; const log=document.getElementById('logBox');"
-                + "  if(!confirm('Ghi '+id+' - '+c.fullName+' lên thẻ trắng trên đầu đọc?\\n\\nĐây là cấp lại thẻ: thẻ cũ của sinh viên này không dùng được nữa, PIN trở về 123456. Số dư và lịch sử được giữ nguyên.'))return;"
-                + "  writingCard=true; log.textContent='Đang ghi '+id+' lên thẻ trắng, đừng bấm Stop trong JCIDE...';"
-                + "  try{"
-                + "    const r=await authFetch('/api/cards/write-blank',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({studentId:id})});"
-                + "    const d=await r.json();"
-                + "    log.textContent=r.ok?'✓ Đã ghi thẻ cho '+id+' (số thẻ '+d.cardSerial+').\\nĐăng nhập trên điện thoại bằng PIN 123456, rồi đổi PIN mới.':'✗ '+(d.message||'Chưa ghi được thẻ');"
-                + "  }catch(e){log.textContent='✗ Mất kết nối với máy chủ khi đang ghi thẻ.';}"
-                + "  finally{writingCard=false;}"
-                + "  refreshDb();"
+                + "  switchTab('manage'); await admOpenCard(c.studentId); if(admDetail&&admDetail.card&&admDetail.card.studentId===c.studentId)admShowReissue();"
                 + "}"
                 + "async function activateCard(id,info,pin){"
                 + "  document.getElementById('logBox').textContent='Đang kích hoạt nạp thẻ '+id+' vào đầu đọc...';"
@@ -4947,13 +4773,7 @@ public class BridgeServer {
                 + "  }"
                 + "}"
                 + "async function deleteCard(id){"
-                + "  const reason=prompt('Nhập lý do thu hồi thẻ '+id+' (VD: Mất thẻ, Hỏng chip, Thôi học):','Mất thẻ');"
-                + "  if(reason===null)return;"
-                + "  const r=await authFetch('/api/cards/revoke',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({studentId:id,reason:reason.trim()||'Thu hồi thẻ qua quản trị'})});"
-                + "  const d=await r.json();"
-                + "  if(!r.ok||!d.revoked){alert(d.message||'Không thể thu hồi thẻ.');return;}"
-                + "  alert('Đã thu hồi thẻ '+id+' (dữ liệu học vụ & ví vẫn được bảo toàn)!');"
-                + "  refreshDb();"
+                + "  switchTab('manage'); await admOpenCard(id); if(admDetail&&admDetail.card&&admDetail.card.studentId===id)admShowRevoke();"
                 + "}"
                 + "function uploadCustomScr(input){"
                 + "  if(!input.files||!input.files[0])return;"
@@ -5544,10 +5364,387 @@ public class BridgeServer {
             """;
     }
 
+    /** Layout, navigation and shared components of the web console. */
+    private static String adminShellCss() {
+        return """
+            .app{display:grid;grid-template-columns:264px minmax(0,1fr);min-height:100vh;}
+            .side{position:sticky;top:0;height:100vh;display:flex;flex-direction:column;gap:20px;padding:18px 14px 14px;background:#0f172a;color:#cbd5e1;overflow-y:auto;scrollbar-color:#334155 transparent;}
+            .brand{display:flex;align-items:center;gap:12px;}
+            .side .brand{padding:4px 8px 18px;border-bottom:1px solid rgba(148,163,184,.14);}
+            .brand-ico{width:40px;height:40px;border-radius:12px;background:linear-gradient(135deg,#3b82f6,#1d4ed8);color:#fff;display:flex;align-items:center;justify-content:center;flex-shrink:0;box-shadow:0 6px 16px rgba(37,99,235,.35);}
+            .brand-ico .ico{width:22px;height:22px;}
+            .brand-title{font-size:15px;font-weight:700;line-height:1.25;letter-spacing:-.01em;}
+            .brand-sub{font-size:12px;color:var(--ink-3);}
+            .side .brand-title{color:#fff;}
+            .side .brand-sub{color:#94a3b8;}
+            .tab-bar{display:flex;flex-direction:column;gap:18px;}
+            .nav-group{display:flex;flex-direction:column;gap:2px;}
+            .nav-label{font-size:11px;font-weight:700;letter-spacing:.08em;text-transform:uppercase;color:#64748b;padding:0 12px 6px;}
+            .tab-btn{border:none;background:transparent;color:#cbd5e1;padding:9px 12px;border-radius:10px;font-weight:500;display:flex;align-items:center;gap:11px;text-align:left;white-space:nowrap;transition:background .15s,color .15s;}
+            .tab-btn .ico{color:#94a3b8;transition:color .15s;}
+            .tab-btn:hover{background:rgba(148,163,184,.12);color:#fff;}
+            .tab-btn:hover .ico{color:#e2e8f0;}
+            .tab-btn.active{background:var(--brand);color:#fff;font-weight:600;box-shadow:0 6px 16px rgba(37,99,235,.35);}
+            .tab-btn.active .ico{color:#fff;}
+            .tab-badge{margin-left:auto;font-size:11px;font-weight:700;padding:1px 8px;border-radius:99px;background:rgba(148,163,184,.18);color:#e2e8f0;font-variant-numeric:tabular-nums;}
+            .tab-btn.active .tab-badge{background:rgba(255,255,255,.22);color:#fff;}
+            .tab-badge.green,.tab-btn.active .tab-badge.green{background:#10b981;color:#fff;}
+            .staff-box{margin-top:auto;border-radius:12px;background:rgba(148,163,184,.1);padding:10px;display:flex;align-items:center;gap:10px;}
+            .staff-avatar{width:36px;height:36px;border-radius:50%;background:linear-gradient(135deg,#38bdf8,#6366f1);color:#fff;font-weight:700;font-size:13px;display:flex;align-items:center;justify-content:center;flex-shrink:0;}
+            .staff-avatar:empty{display:none;}
+            .role-pill{flex:1;min-width:0;font-size:13px;font-weight:600;line-height:1.3;color:#fff;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}
+            .role-pill small{display:block;font-size:11.5px;font-weight:400;color:#94a3b8;}
+            .icon-btn{border:1px solid var(--line);background:#fff;color:var(--ink-2);border-radius:9px;width:34px;height:34px;padding:7px;flex-shrink:0;}
+            .icon-btn:hover{background:var(--bg);color:var(--ink);}
+            .side .icon-btn{background:transparent;border-color:transparent;color:#94a3b8;width:32px;height:32px;padding:6px;}
+            .side .icon-btn:hover{background:rgba(148,163,184,.16);color:#fff;}
+            .main{min-width:0;display:flex;flex-direction:column;}
+            .topbar{position:sticky;top:0;z-index:50;display:flex;align-items:center;justify-content:space-between;gap:16px;min-height:72px;padding:12px 32px;background:rgba(255,255,255,.9);backdrop-filter:saturate(1.6) blur(10px);border-bottom:1px solid var(--line);}
+            .topbar-l{min-width:0;}
+            .crumb{font-size:12.5px;color:var(--ink-3);display:flex;gap:6px;align-items:center;white-space:nowrap;}
+            .crumb span:empty,.crumb span:empty+i{display:none;}
+            .crumb i{font-style:normal;color:var(--line-2);}
+            .page-title{font-size:20px;font-weight:700;letter-spacing:-.015em;margin:2px 0 0;line-height:1.25;}
+            .topbar-r{display:flex;align-items:center;gap:12px;min-width:0;}
+            .top-pill{display:inline-flex;align-items:center;gap:8px;font-size:13px;font-weight:600;color:var(--ok);background:var(--ok-50);border:1px solid #a7f3d0;padding:6px 12px;border-radius:99px;white-space:nowrap;max-width:44vw;overflow:hidden;text-overflow:ellipsis;}
+            .top-pill::before{content:'';width:8px;height:8px;border-radius:50%;background:#10b981;flex-shrink:0;box-shadow:0 0 0 3px rgba(16,185,129,.2);}
+            .top-pill.locked{color:var(--bad);background:var(--bad-50);border-color:#fecaca;}
+            .top-pill.locked::before{background:#dc2626;box-shadow:0 0 0 3px rgba(220,38,38,.18);}
+            .top-pill.none{color:var(--ink-2);background:var(--soft);border-color:var(--line);}
+            .top-pill.none::before{background:#94a3b8;box-shadow:none;}
+            .main-wrap{width:100%;max-width:1680px;padding:24px 32px 48px;}
+            .tab-panel{display:none;}
+            .tab-panel.active{display:block;animation:tabIn .18s ease-out;}
+            @keyframes tabIn{from{opacity:0;transform:translateY(4px);}to{opacity:1;transform:none;}}
+            .panel-card{background:#fff;border:1px solid var(--line);border-radius:16px;padding:22px 24px;min-width:0;box-shadow:0 1px 2px rgba(15,23,42,.04),0 6px 20px rgba(15,23,42,.04);}
+            .panel-card+.panel-card{margin-top:20px;}
+            .split>.panel-card+.panel-card{margin-top:0;}
+            .panel-head{display:flex;align-items:flex-start;justify-content:space-between;gap:12px 20px;margin-bottom:18px;}
+            .panel-head>div:first-child{min-width:0;}
+            .panel-title{font-size:16.5px;font-weight:700;letter-spacing:-.01em;line-height:1.35;margin:0;}
+            .panel-sub{font-size:13px;color:var(--ink-3);margin-top:3px;overflow-wrap:anywhere;}
+            .split{display:grid;grid-template-columns:minmax(0,1.75fr) minmax(340px,1fr);gap:20px;align-items:start;}
+            .row{display:flex;flex-wrap:wrap;gap:8px;align-items:center;}
+            .btn-primary,.btn-soft,.btn-danger{display:inline-flex;align-items:center;justify-content:center;gap:6px;border:1px solid transparent;border-radius:9px;padding:8px 14px;font-size:13.5px;font-weight:600;line-height:1.35;white-space:nowrap;transition:background .15s,border-color .15s,box-shadow .15s;}
+            .btn-primary{background:var(--brand);color:#fff;box-shadow:0 1px 2px rgba(37,99,235,.3),inset 0 1px 0 rgba(255,255,255,.12);}
+            .btn-primary:hover:not(:disabled){background:var(--brand-d);}
+            .btn-soft{background:#fff;color:#334155;border-color:var(--line-2);box-shadow:0 1px 2px rgba(15,23,42,.04);}
+            .btn-soft:hover:not(:disabled){background:var(--soft);border-color:#94a3b8;}
+            .btn-danger{background:#fff;color:var(--bad);border-color:#fecaca;}
+            .btn-danger:hover:not(:disabled){background:var(--bad-50);}
+            .btn-sm{padding:5px 11px;font-size:12.5px;border-radius:8px;}
+            .field{display:flex;flex-direction:column;gap:6px;font-size:12.5px;font-weight:600;color:var(--ink-2);min-width:0;}
+            .field.grow{flex:1 1 240px;}
+            .ctl{width:100%;height:40px;padding:0 12px;border-radius:10px;border:1px solid var(--line-2);font-size:14px;font-weight:400;background:#fff;color:var(--ink);transition:border-color .15s,box-shadow .15s;}
+            .ctl:hover{border-color:#94a3b8;}
+            .ctl:focus{outline:none;border-color:var(--brand);box-shadow:0 0 0 3px rgba(37,99,235,.15);}
+            .ctl::placeholder{color:#94a3b8;}
+            input[type=file]{font-size:13px;color:var(--ink-3);max-width:100%;}
+            input[type=file]::file-selector-button{border:1px solid var(--line-2);background:#fff;color:#334155;border-radius:8px;padding:6px 12px;font:inherit;font-weight:600;margin-right:10px;cursor:pointer;}
+            input[type=file]::file-selector-button:hover{background:var(--soft);}
+            .toolbar{display:flex;flex-wrap:wrap;gap:12px;align-items:flex-end;margin-bottom:16px;}
+            .toolbar .btn-primary,.toolbar .btn-danger,.toolbar .btn-soft{height:40px;}
+            .pill-ok,.pill-wait,.pill-warn,.pill-info{display:inline-block;padding:2px 10px;border-radius:99px;font-size:12px;font-weight:600;white-space:nowrap;}
+            .pill-ok{background:var(--ok-50);color:var(--ok);}
+            .pill-wait{background:var(--bg);color:var(--ink-2);}
+            .pill-warn{background:var(--bad-50);color:var(--bad);}
+            .pill-info{background:var(--brand-50);color:var(--brand-d);}
+            .code-pill{font-family:var(--mono);font-size:12px;background:var(--bg);color:#334155;padding:2px 8px;border-radius:6px;white-space:nowrap;}
+            pre{font-family:var(--mono);background:#0f172a;color:#cbd5e1;border:1px solid #1e293b;padding:14px 16px;border-radius:12px;font-size:12.5px;line-height:1.65;margin:0;overflow:auto;max-height:420px;white-space:pre-wrap;word-break:break-word;}
+            .lbl{font-size:12.5px;font-weight:600;color:var(--ink-2);margin:0 0 8px;}
+            .table-wrap{overflow:auto;border:1px solid var(--line);border-radius:12px;background:#fff;}
+            .table-wrap.tall{max-height:460px;}
+            table{width:100%;border-collapse:separate;border-spacing:0;font-size:13.5px;}
+            th,td{border-bottom:1px solid var(--line);padding:12px 14px;text-align:left;vertical-align:middle;}
+            th{position:sticky;top:0;z-index:1;background:#f8fafc;font-weight:600;color:var(--ink-3);font-size:11.5px;text-transform:uppercase;letter-spacing:.04em;white-space:nowrap;}
+            tbody tr:last-child td{border-bottom:none;}
+            tbody tr:hover td{background:#f8fafc;}
+            .num{text-align:right;font-variant-numeric:tabular-nums;white-space:nowrap;}
+            .nw{white-space:nowrap;}
+            .dept{min-width:150px;}
+            .cell-sub{font-size:12.5px;color:var(--ink-3);margin-top:2px;}
+            .stats{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:14px;margin-bottom:20px;}
+            .stat-card{position:relative;padding:16px 18px 16px 20px;border:1px solid var(--line);border-radius:14px;background:#fff;overflow:hidden;}
+            .stat-card::before{content:'';position:absolute;left:0;top:0;bottom:0;width:4px;background:var(--brand);}
+            .stat-card:nth-child(2)::before{background:#10b981;}
+            .stat-card:nth-child(3)::before{background:#f59e0b;}
+            .stat-card:nth-child(4)::before{background:#ef4444;}
+            .stat-card:nth-child(5)::before{background:#94a3b8;}
+            .stat-lbl{font-size:12.5px;font-weight:600;color:var(--ink-3);}
+            .stat-val{font-size:26px;font-weight:700;letter-spacing:-.02em;margin-top:4px;font-variant-numeric:tabular-nums;}
+            .cards-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(290px,1fr));gap:16px;}
+            .card-btn{position:relative;overflow:hidden;display:flex;flex-direction:column;min-height:188px;padding:18px 20px;border-radius:16px;color:#fff;background:linear-gradient(135deg,#1e3a8a 0%,#2563eb 60%,#38bdf8 140%);box-shadow:0 8px 22px rgba(30,58,138,.2);cursor:pointer;transition:transform .15s,box-shadow .15s;}
+            .card-btn::after{content:'';position:absolute;right:-70px;top:-80px;width:220px;height:220px;border-radius:50%;background:rgba(255,255,255,.08);pointer-events:none;}
+            .card-btn:hover{transform:translateY(-2px);box-shadow:0 14px 30px rgba(30,58,138,.28);}
+            .card-btn>*{position:relative;z-index:1;}
+            .card-top{display:flex;align-items:center;justify-content:space-between;gap:8px;min-height:24px;}
+            .card-org{font-size:11px;font-weight:700;letter-spacing:.12em;text-transform:uppercase;color:rgba(255,255,255,.85);}
+            .chip{width:38px;height:29px;color:#92400e;margin-top:12px;}
+            .card-btn .name{font-size:18px;font-weight:700;margin-top:auto;padding-top:12px;line-height:1.3;}
+            .card-btn .sid{font-family:var(--mono);font-size:14px;letter-spacing:.12em;color:rgba(255,255,255,.8);margin-top:2px;}
+            .card-foot{display:flex;align-items:flex-end;justify-content:space-between;gap:10px;margin-top:12px;}
+            .card-btn .sub{font-size:12.5px;color:rgba(255,255,255,.78);line-height:1.5;}
+            .card-btn .btn-soft{background:rgba(255,255,255,.16);border-color:rgba(255,255,255,.32);color:#fff;box-shadow:none;}
+            .card-btn .btn-soft:hover{background:rgba(255,255,255,.28);border-color:rgba(255,255,255,.5);}
+            .card-btn.active-card{background:linear-gradient(135deg,#064e3b 0%,#059669 60%,#34d399 140%);box-shadow:0 0 0 3px #a7f3d0,0 10px 26px rgba(5,150,105,.3);}
+            .card-now{font-size:12px;font-weight:700;white-space:nowrap;background:rgba(255,255,255,.2);padding:4px 10px;border-radius:99px;}
+            .auth-overlay{position:fixed;inset:0;z-index:10050;background:radial-gradient(circle at 15% 10%,#dbeafe 0,transparent 40%),var(--bg);display:none;align-items:center;justify-content:center;padding:24px;overflow:auto;}
+            .auth-shell{width:100%;max-width:980px;min-height:560px;display:grid;grid-template-columns:1.05fr 1fr;background:#fff;border-radius:24px;overflow:hidden;border:1px solid var(--line);box-shadow:0 30px 70px rgba(15,23,42,.14);}
+            .auth-hero{position:relative;overflow:hidden;padding:40px;color:#fff;display:flex;flex-direction:column;justify-content:space-between;gap:32px;background:radial-gradient(circle at 15% 0%,rgba(59,130,246,.85) 0,transparent 55%),linear-gradient(160deg,#0f172a 0%,#1e3a8a 100%);}
+            .auth-hero::after{content:'';position:absolute;right:-120px;bottom:-120px;width:340px;height:340px;border-radius:50%;border:56px solid rgba(255,255,255,.05);}
+            .auth-hero .brand-title{color:#fff;}
+            .auth-hero .brand-sub{color:#93c5fd;}
+            .auth-hero h2{font-size:28px;line-height:1.25;margin:0 0 12px;letter-spacing:-.02em;}
+            .auth-hero p{color:#cbd5e1;margin:0 0 22px;font-size:14px;line-height:1.6;}
+            .auth-points{list-style:none;padding:0;margin:0;display:flex;flex-direction:column;gap:12px;font-size:13.5px;color:#e2e8f0;}
+            .auth-points li{display:flex;gap:12px;align-items:center;}
+            .auth-points li::before{content:'';width:8px;height:8px;border-radius:50%;background:#38bdf8;box-shadow:0 0 0 4px rgba(56,189,248,.2);flex-shrink:0;}
+            .auth-foot{position:relative;z-index:1;font-size:12px;color:#94a3b8;}
+            .auth-card{padding:48px 44px;display:flex;flex-direction:column;justify-content:center;}
+            .auth-title{font-size:24px;font-weight:700;margin:0 0 6px;letter-spacing:-.02em;}
+            .auth-lead{color:var(--ink-3);margin:0 0 26px;font-size:13.5px;}
+            .auth-card .field{margin-bottom:16px;font-size:13px;}
+            .auth-card .ctl{height:44px;}
+            .auth-card .btn-primary{width:100%;height:44px;margin-top:8px;font-size:14.5px;}
+            .auth-err{margin-bottom:16px;padding:10px 12px;border-radius:10px;background:var(--bad-50);color:var(--bad);font-size:13px;display:none;}
+            .auth-hint{margin-top:16px;color:var(--ink-3);font-size:13px;text-align:center;}
+            """;
+    }
+
+    /** Showcase and home rendering for the reader tab and the overview tab; reads cachedCards and blankChip from the main script. */
+    private static String adminLayoutScript() {
+        return """
+            let showcaseSid='';let showcaseActiveSid='';
+            function avatarHue(v){let h=0;for(const ch of String(v||''))h=(h*31+ch.charCodeAt(0))%360;return h;}
+            function nameInitials(n){const w=String(n||'').trim().split(/\\s+/).filter(Boolean);return w.length?(w.length>1?w[w.length-2][0]+w[w.length-1][0]:w[0].slice(0,2)).toUpperCase():'?';}
+            function bigCardHtml(c,isCur){
+              return `<div class='card-btn card-hero${isCur?' active-card':''}'><div class='card-top'><span class='card-org'>Thẻ sinh viên</span>${statusPillHtml(c)}</div><svg class='chip' aria-hidden='true'><use href='#i-chip'/></svg><div class='name'>${escHtml(c.fullName)}</div><div class='sid'>${escHtml(c.studentId)}</div><div class='card-foot'><div class='sub'>Lớp ${escHtml(c.className)}<br>${escHtml(c.department)}</div>${isCur?"<span class='card-now'>Đang trên đầu đọc</span>":''}</div></div>`;
+            }
+            function renderCardsShowcase(activeSid){
+              showcaseActiveSid=activeSid||'';
+              const rail=document.getElementById('cardsListContainer');const stage=document.getElementById('cardsShowcase');if(!rail||!stage)return;
+              if(!cachedCards.length){rail.innerHTML='';stage.innerHTML="<div class='showcase-empty'>Chưa có thẻ nào. Hãy phát hành thẻ ở mục Phát hành thẻ.</div>";return;}
+              let i=cachedCards.findIndex(c=>c.studentId===showcaseSid);
+              if(i<0){i=Math.max(0,cachedCards.findIndex(c=>c.studentId===showcaseActiveSid));showcaseSid=cachedCards[i].studentId;}
+              const sl=rail.scrollLeft;
+              rail.innerHTML=cachedCards.map((c,k)=>`<button type='button' class='rail-item${k===i?' sel':''}${c.studentId===showcaseActiveSid?' cur':''}' title='${escHtml(c.studentId)} - ${escHtml(c.fullName)}' onclick='showcaseSelect(${k})'><span class='rail-av' style='--h:${avatarHue(c.studentId)}'>${escHtml(nameInitials(c.fullName))}</span><span class='rail-name'>${escHtml(c.fullName)}</span></button>`).join('');
+              rail.scrollLeft=sl;
+              const c=cachedCards[i];const isCur=c.studentId===showcaseActiveSid;
+              const kv=(k,v)=>`<div><dt>${k}</dt><dd>${v}</dd></div>`;
+              const main=isCur?"<button class='btn-primary btn-lg' disabled>Đang trên đầu đọc</button>":`<button class='btn-primary btn-lg' onclick='activateCardByIndex(${i})'>${blankChip?'Ghi lên thẻ trắng':'Nạp thẻ lên đầu đọc'}</button>`;
+              stage.innerHTML=`<div class='showcase-info'><div class='eyebrow'>Thẻ sinh viên · ${i+1} / ${cachedCards.length}</div><h2 class='showcase-name'>${escHtml(c.fullName)}</h2><div class='row'><span class='code-pill'>${escHtml(c.studentId)}</span>${statusPillHtml(c)}</div><p class='showcase-lead'>Lớp ${escHtml(c.className)} · ${escHtml(c.department)}</p><dl class='showcase-kv'>${kv('Ngày sinh',escHtml(c.dob))}${kv('Số dư ví',(c.walletBalance??0).toLocaleString('vi-VN')+' đ')}${kv('Điểm rèn luyện',escHtml(c.trainingScore??'-'))}${kv('Buổi điểm danh',escHtml(c.attendanceCount??'-'))}${kv('Serial thẻ',escHtml(c.cardSerial||'-'))}</dl><div class='row'>${main}<button class='btn-soft btn-lg' data-sid='${escHtml(c.studentId)}' onclick='showcaseDetail(this.dataset.sid)'>Xem chi tiết</button></div></div><div class='showcase-visual'>${bigCardHtml(c,isCur)}</div>`;
+            }
+            function showcaseSelect(k){
+              const c=cachedCards[k];if(!c)return;showcaseSid=c.studentId;renderCardsShowcase(showcaseActiveSid);
+              const el=document.querySelector('#cardsListContainer .rail-item.sel');if(el)el.scrollIntoView({block:'nearest',inline:'center',behavior:'smooth'});
+            }
+            function showcaseStep(d){if(!cachedCards.length)return;const i=cachedCards.findIndex(c=>c.studentId===showcaseSid);showcaseSelect((i+d+cachedCards.length)%cachedCards.length);}
+            function showcaseDetail(sid){switchTab('manage');admOpenCard(sid);}
+            function renderHome(d){
+              const set=(id,v)=>{const el=document.getElementById(id);if(el)el.textContent=v;};
+              set('homeStCards',d.totalCards??0);set('homeStAtt',d.totalAttendance??0);set('homeStBooks',d.borrowedBooks??0);set('homeStAudit',d.totalAuditLogs??0);
+              const box=document.getElementById('homeReaderCard');if(!box)return;
+              const c=cachedCards.find(x=>x.studentId===d.activeStudentId);
+              box.innerHTML=c?bigCardHtml(c,true):`<div class='reader-empty'><svg class='ico' aria-hidden='true'><use href='#i-card'/></svg><b>Chưa có thẻ trên đầu đọc</b><span>${d.physicalReader?'Đặt thẻ lên đầu đọc PC/SC hoặc chọn thẻ để ghi.':'Chọn một thẻ sinh viên để gắn lên đầu đọc.'}</span><button class='btn-soft' onclick="switchTab('cards')">Chọn thẻ</button></div>`;
+            }
+            """;
+    }
+
+    /** Top floating navigation, page header, overview and showcase layouts; it must stay the last stylesheet block. */
+    private static String adminLayoutCss() {
+        return """
+            body{background:radial-gradient(1100px 480px at 50% -140px,#dbeafe 0,transparent 70%) no-repeat,var(--bg);}
+            .app{display:block;min-height:100vh;}
+            .side{position:sticky;top:14px;z-index:60;height:auto;width:calc(100% - 48px);max-width:1440px;margin:14px auto 0;flex-direction:row;align-items:center;gap:18px;padding:10px 12px 10px 16px;border-radius:18px;overflow:visible;background:rgba(15,23,42,.95);backdrop-filter:blur(10px);box-shadow:0 18px 40px rgba(15,23,42,.22);}
+            .side .brand{padding:0;border:none;flex-shrink:0;}
+            .tab-bar{flex:1;flex-direction:row;align-items:center;justify-content:center;gap:4px;min-width:0;}
+            .tab-bar>.tab-btn,.nav-top{display:flex;align-items:center;gap:8px;padding:10px 16px;border:none;border-radius:11px;background:transparent;font-size:15px;font-weight:600;color:#cbd5e1;white-space:nowrap;box-shadow:none;transition:background .15s,color .15s;}
+            .nav-top .ico{color:#94a3b8;}
+            .nav-top:hover{background:rgba(148,163,184,.14);color:#fff;}
+            .nav-top.active{background:var(--brand);color:#fff;box-shadow:0 6px 16px rgba(37,99,235,.35);}
+            .nav-top.active .ico{color:#fff;}
+            .page-body{display:grid;grid-template-columns:270px minmax(0,1fr);gap:32px;align-items:start;}
+            body:not(.has-subnav) .page-body{grid-template-columns:minmax(0,1fr);}
+            body:not(.has-subnav) .subnav{display:none;}
+            .page-main{min-width:0;}
+            .subnav{position:sticky;top:106px;margin-top:36px;padding:18px 14px;border:1px solid var(--line);border-radius:18px;background:#fff;box-shadow:0 1px 2px rgba(15,23,42,.04),0 10px 30px rgba(15,23,42,.05);}
+            .subnav .nav-group{display:none;flex-direction:column;}
+            .subnav .nav-group.cur{display:flex;}
+            .subnav .nav-label{padding:4px 12px 14px;margin-bottom:8px;border-bottom:1px solid var(--line);font-size:12.5px;font-weight:700;letter-spacing:.12em;text-transform:uppercase;color:var(--brand);}
+            .subnav .nav-menu{display:flex;flex-direction:column;gap:4px;}
+            .subnav .tab-btn{width:100%;gap:12px;padding:12px 14px;border-radius:12px;font-size:15px;font-weight:600;color:var(--ink-2);}
+            .subnav .tab-btn .ico{width:20px;height:20px;color:var(--ink-3);}
+            .subnav .tab-btn:hover{background:var(--soft);color:var(--ink);}
+            .subnav .tab-btn.active{background:var(--brand-50);color:var(--brand-d);box-shadow:none;}
+            .subnav .tab-btn.active .ico{color:var(--brand);}
+            .subnav .tab-badge{background:var(--soft);color:var(--ink-2);}
+            .subnav .tab-btn.active .tab-badge{background:#fff;color:var(--brand-d);}
+            .staff-box{margin:0;padding:0 0 0 14px;background:transparent;border-left:1px solid rgba(148,163,184,.18);border-radius:0;flex-shrink:0;}
+            .role-pill{max-width:170px;}
+            .main{width:calc(100% - 48px);max-width:1440px;margin:0 auto;}
+            .topbar{position:static;min-height:0;padding:36px 4px 20px;background:transparent;backdrop-filter:none;border:none;align-items:flex-end;}
+            .crumb{font-size:11.5px;font-weight:700;letter-spacing:.12em;text-transform:uppercase;color:var(--brand);}
+            .crumb i{color:#93c5fd;}
+            .page-title{font-size:34px;font-weight:800;letter-spacing:-.03em;margin-top:6px;}
+            .main-wrap{max-width:none;padding:0 0 56px;}
+            body.on-home .topbar{display:none;}
+            .eyebrow{font-size:12px;font-weight:700;letter-spacing:.14em;text-transform:uppercase;color:var(--brand);}
+            .btn-lg{height:46px;padding:0 22px;font-size:14.5px;border-radius:12px;}
+            .card-hero{cursor:default;min-height:240px;padding:24px 26px;}
+            .card-hero:hover{transform:none;}
+            .card-hero .name{font-size:24px;}
+            .card-hero .sid{font-size:15px;}
+            .home-hero{position:relative;overflow:hidden;display:grid;grid-template-columns:minmax(0,1.25fr) minmax(320px,.75fr);gap:48px;align-items:center;margin-top:30px;padding:52px 56px;border-radius:26px;color:#fff;background:radial-gradient(circle at 88% 12%,rgba(56,189,248,.38),transparent 45%),linear-gradient(135deg,#0f172a 0%,#1e3a8a 62%,#2563eb 125%);box-shadow:0 30px 60px rgba(30,58,138,.22);}
+            .home-hero::after{content:'';position:absolute;left:-140px;bottom:-200px;width:420px;height:420px;border-radius:50%;border:70px solid rgba(255,255,255,.04);pointer-events:none;}
+            .home-hero>*{position:relative;z-index:1;}
+            .home-hero .eyebrow{color:#93c5fd;}
+            .home-title{font-size:46px;line-height:1.1;font-weight:800;letter-spacing:-.03em;margin:14px 0 16px;}
+            .home-lead{font-size:16px;line-height:1.65;color:#cbd5e1;max-width:560px;margin:0 0 30px;}
+            .home-hero .btn-soft{background:rgba(255,255,255,.1);border-color:rgba(255,255,255,.3);color:#fff;box-shadow:none;}
+            .home-hero .btn-soft:hover:not(:disabled){background:rgba(255,255,255,.2);border-color:rgba(255,255,255,.5);}
+            .home-reader{margin-top:14px;}
+            .reader-empty{min-height:240px;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:8px;padding:24px;text-align:center;border:1.5px dashed rgba(255,255,255,.3);border-radius:18px;color:#cbd5e1;font-size:13.5px;}
+            .reader-empty .ico{width:34px;height:34px;color:#93c5fd;}
+            .reader-empty b{color:#fff;font-size:15px;}
+            .reader-empty .btn-soft{margin-top:8px;}
+            .home-stats{margin:24px 0 40px;}
+            .home-stats .stat-card{padding:20px 22px 20px 24px;}
+            .home-stats .stat-val{font-size:32px;}
+            .home-sec-title{font-size:22px;font-weight:800;letter-spacing:-.02em;margin:0 0 16px;}
+            .home-tiles{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:16px;}
+            .home-tile{display:flex;gap:16px;align-items:flex-start;padding:20px 22px;text-align:left;border:1px solid var(--line);border-radius:16px;background:#fff;transition:transform .15s,box-shadow .15s,border-color .15s;}
+            .home-tile:hover{transform:translateY(-3px);border-color:#bfdbfe;box-shadow:0 16px 30px rgba(15,23,42,.08);}
+            .tile-ico{width:46px;height:46px;flex-shrink:0;display:flex;align-items:center;justify-content:center;border-radius:12px;background:var(--brand-50);color:var(--brand);}
+            .tile-ico .ico{width:22px;height:22px;}
+            .home-tile b{display:block;margin-bottom:4px;font-size:15px;color:var(--ink);}
+            .home-tile b+span{display:block;font-size:13px;line-height:1.5;color:var(--ink-3);}
+            .showcase{padding:44px 48px 28px;}
+            .showcase-stage{display:grid;grid-template-columns:minmax(0,1.1fr) minmax(320px,.9fr);gap:56px;align-items:center;min-height:360px;}
+            .showcase-name{font-size:48px;line-height:1.08;font-weight:800;letter-spacing:-.03em;margin:12px 0 16px;}
+            .showcase-lead{font-size:16px;color:var(--ink-2);margin:16px 0 24px;}
+            .showcase-kv{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:18px 28px;margin:0 0 30px;padding:22px 0;border-top:1px solid var(--line);border-bottom:1px solid var(--line);}
+            .showcase-kv dt{margin-bottom:4px;font-size:12px;font-weight:600;color:var(--ink-3);}
+            .showcase-kv dd{margin:0;font-size:15.5px;font-weight:700;font-variant-numeric:tabular-nums;overflow-wrap:anywhere;}
+            .showcase-visual{display:flex;justify-content:center;padding:20px 0;}
+            .showcase-visual .card-hero{width:100%;max-width:440px;min-height:270px;transform:rotate(-3deg);box-shadow:0 30px 60px rgba(30,58,138,.3);}
+            .showcase-visual .card-hero.active-card{box-shadow:0 0 0 3px #a7f3d0,0 30px 60px rgba(5,150,105,.3);}
+            .showcase-empty{grid-column:1/-1;text-align:center;color:var(--ink-3);}
+            .rail{display:flex;align-items:center;gap:12px;margin-top:36px;padding:10px;border:1px solid var(--line);border-radius:999px;background:var(--soft);}
+            .rail-nav{width:44px;height:44px;flex-shrink:0;display:flex;align-items:center;justify-content:center;padding:0;border:1px solid var(--line-2);border-radius:50%;background:#fff;color:var(--ink-2);transition:background .15s,color .15s,border-color .15s;}
+            .rail-nav:hover{background:var(--brand);border-color:var(--brand);color:#fff;}
+            .rail-nav.prev .ico{transform:rotate(90deg);}
+            .rail-nav.next .ico{transform:rotate(-90deg);}
+            .rail-track{flex:1;min-width:0;display:flex;gap:8px;overflow-x:auto;scrollbar-width:none;padding:6px 4px 2px;}
+            .rail-track::-webkit-scrollbar{display:none;}
+            .rail-track>:first-child{margin-left:auto;}
+            .rail-track>:last-child{margin-right:auto;}
+            .rail-item{width:84px;flex-shrink:0;display:flex;flex-direction:column;align-items:center;gap:7px;padding:2px;border:none;background:none;}
+            .rail-av{position:relative;width:56px;height:56px;display:flex;align-items:center;justify-content:center;border-radius:50%;font-size:17px;font-weight:700;color:#fff;background:linear-gradient(135deg,hsl(var(--h) 70% 56%),hsl(calc(var(--h) + 40) 65% 40%));box-shadow:0 0 0 3px #fff,0 0 0 4px var(--line-2);transition:transform .15s,box-shadow .15s;}
+            .rail-item:hover .rail-av{transform:translateY(-2px);}
+            .rail-item.sel .rail-av{box-shadow:0 0 0 3px #fff,0 0 0 6px var(--brand);}
+            .rail-item.cur .rail-av::after{content:'';position:absolute;right:-1px;bottom:1px;width:14px;height:14px;border-radius:50%;background:#10b981;border:2px solid #fff;}
+            .rail-name{max-width:84px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:12px;color:var(--ink-3);}
+            .rail-item.sel .rail-name{color:var(--ink);font-weight:700;}
+            body{font-size:15px;}
+            .panel-card{padding:26px 28px;}
+            .panel-title{font-size:19px;}
+            .panel-sub{font-size:14px;margin-top:4px;}
+            .field,.lbl{font-size:13.5px;}
+            .ctl{height:44px;font-size:15px;}
+            .toolbar .btn-primary,.toolbar .btn-danger,.toolbar .btn-soft{height:44px;}
+            .btn-primary,.btn-soft,.btn-danger{padding:9px 16px;font-size:14.5px;border-radius:10px;}
+            .btn-sm{padding:6px 12px;font-size:13.5px;border-radius:9px;}
+            table{font-size:14.5px;}
+            th{font-size:12.5px;}
+            th,td{padding:14px 16px;}
+            .cell-sub{font-size:13.5px;}
+            .code-pill{font-size:13px;}
+            .pill-ok,.pill-wait,.pill-warn,.pill-info,.adm-st{font-size:13px;padding:3px 11px;}
+            .adm-v{font-size:15px;}
+            .crumb{font-size:12.5px;}
+            .page-title{font-size:36px;}
+            .stats{gap:16px;}
+            .stats .stat-card{--acc:#2563eb;--acc-50:#eff6ff;padding:22px 24px;border:1px solid var(--line);border-radius:18px;background:#fff;box-shadow:0 1px 2px rgba(15,23,42,.04);transition:transform .15s,box-shadow .15s;}
+            .stats .stat-card:nth-child(2){--acc:#059669;--acc-50:#ecfdf5;}
+            .stats .stat-card:nth-child(3){--acc:#d97706;--acc-50:#fef3c7;}
+            .stats .stat-card:nth-child(4){--acc:#dc2626;--acc-50:#fee2e2;}
+            .stats .stat-card:nth-child(5){--acc:#64748b;--acc-50:#f1f5f9;}
+            .stats .stat-card::before{content:'';position:absolute;left:auto;bottom:auto;top:-34px;right:-34px;width:120px;height:120px;border-radius:50%;background:var(--acc-50);}
+            .stats .stat-card::after{content:'';position:absolute;top:24px;right:24px;width:10px;height:10px;border-radius:50%;background:var(--acc);box-shadow:0 0 0 5px rgba(255,255,255,.7);}
+            .stats .stat-card>*{position:relative;z-index:1;}
+            .stats .stat-card:hover{transform:translateY(-2px);box-shadow:0 14px 28px rgba(15,23,42,.08);}
+            .stats .stat-lbl{font-size:14px;font-weight:600;color:var(--ink-2);}
+            .stats .stat-val{margin-top:12px;font-size:34px;font-weight:800;letter-spacing:-.03em;color:var(--ink);}
+            .stats .stat-card:first-child{border-color:transparent;background:linear-gradient(135deg,#1e3a8a 0%,#2563eb 100%);box-shadow:0 14px 30px rgba(37,99,235,.25);}
+            .stats .stat-card:first-child::before{background:rgba(255,255,255,.09);}
+            .stats .stat-card:first-child::after{background:#fff;box-shadow:0 0 0 5px rgba(255,255,255,.2);}
+            .stats .stat-card:first-child .stat-lbl{color:#bfdbfe;}
+            .stats .stat-card:first-child .stat-val{color:#fff;}
+            .home-stats .stat-card{padding:24px 26px;}
+            .home-stats .stat-val{font-size:38px;}
+            @media(max-width:1280px){.side .brand-sub{display:none;}.role-pill{display:none!important;}}
+            @media(max-width:1180px){.home-hero,.showcase-stage{grid-template-columns:minmax(0,1fr);gap:32px;}.home-tiles{grid-template-columns:repeat(2,minmax(0,1fr));}.showcase-visual .card-hero{transform:none;}}
+            @media(max-width:1180px){.page-body{grid-template-columns:230px minmax(0,1fr);gap:24px;}}
+            @media(max-width:1060px){.tab-bar>.tab-btn,.nav-top{padding:9px 11px;font-size:14px;}.side .brand-title{display:none;}}
+            @media(max-width:900px){
+              .side{position:sticky;top:0;width:100%;margin:0;border-radius:0;display:grid;grid-template-columns:minmax(0,1fr) auto;gap:10px;padding:10px 16px;}
+              .side .brand-title{display:block;}
+              .staff-box{border-left:none;padding:0;}
+              .tab-bar{grid-column:1/-1;grid-row:2;justify-content:flex-start;overflow-x:auto;scrollbar-width:none;}
+              .page-body{grid-template-columns:minmax(0,1fr);gap:0;}
+              .subnav{position:static;margin-top:16px;padding:8px;overflow-x:auto;scrollbar-width:none;}
+              .subnav .nav-label{display:none;}
+              .subnav .nav-menu{flex-direction:row;}
+              .subnav .tab-btn{width:auto;white-space:nowrap;padding:10px 12px;}
+              .main{width:calc(100% - 32px);}
+              .topbar{padding:22px 2px 14px;}
+              .page-title{font-size:26px;}
+              .home-hero{margin-top:16px;padding:28px 24px;}
+              .home-title,.showcase-name{font-size:32px;}
+              .showcase{padding:24px 20px 18px;}
+              .showcase-kv{grid-template-columns:repeat(2,minmax(0,1fr));}
+            }
+            @media(max-width:600px){.home-tiles{grid-template-columns:minmax(0,1fr);}.rail{border-radius:18px;}}
+            """;
+    }
+
+    /** Narrow-screen rules; they come after every base rule they override. */
+    private static String adminResponsiveCss() {
+        return """
+            @media(max-width:1180px){.split{grid-template-columns:minmax(0,1fr);}}
+            @media(max-width:1100px){.stats{grid-template-columns:repeat(2,minmax(0,1fr));}}
+            @media(max-width:900px){
+              .app{display:block;}
+              .side{position:static;height:auto;display:grid;grid-template-columns:minmax(0,1fr) auto;gap:10px;padding:12px 16px;}
+              .side .brand{padding:0;border:none;}
+              .staff-box{margin:0;padding:6px;}
+              .tab-bar{grid-column:1/-1;grid-row:2;flex-direction:row;gap:4px;overflow-x:auto;scrollbar-width:none;}
+              .nav-group{flex-direction:row;}
+              .nav-label{display:none;}
+              .topbar{position:static;padding:12px 16px;min-height:0;}
+              .main-wrap{padding:16px 16px 32px;}
+              .proj-grid,.db-explorer-grid{grid-template-columns:minmax(0,1fr);}
+              .db-table-list{max-height:190px;}
+              .auth-shell{grid-template-columns:minmax(0,1fr);max-width:440px;min-height:0;}
+              .auth-hero{display:none;}
+              .auth-card{padding:32px 28px;}
+            }
+            @media(max-width:600px){
+              .role-pill{display:none!important;}
+              .panel-card{padding:16px;}
+              .panel-head{flex-wrap:wrap;}
+              .topbar{flex-wrap:wrap;}
+              .top-pill{max-width:100%;}
+            }
+            """;
+    }
+
     private static String adminPortalSections() {
         return """
             <svg class='sprite' aria-hidden='true'>
             <symbol id='i-plus' viewBox='0 0 24 24' fill='none' stroke='currentColor' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'><rect x='3' y='3' width='18' height='18' rx='4'/><path d='M12 8v8M8 12h8'/></symbol>
+            <symbol id='i-home' viewBox='0 0 24 24' fill='none' stroke='currentColor' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'><path d='M3 10.5 12 3l9 7.5'/><path d='M5 9.5V20h5v-6h4v6h5V9.5'/></symbol>
+            <symbol id='i-chev' viewBox='0 0 24 24' fill='none' stroke='currentColor' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'><path d='m6 9 6 6 6-6'/></symbol>
             <symbol id='i-list' viewBox='0 0 24 24' fill='none' stroke='currentColor' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'><path d='M9 6h11M9 12h11M9 18h11'/><circle cx='4.5' cy='6' r='1'/><circle cx='4.5' cy='12' r='1'/><circle cx='4.5' cy='18' r='1'/></symbol>
             <symbol id='i-key' viewBox='0 0 24 24' fill='none' stroke='currentColor' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'><circle cx='8' cy='15' r='4'/><path d='M11 12l9-9M17 6l3 3M15 8l2 2'/></symbol>
             </svg>
@@ -5581,7 +5778,7 @@ public class BridgeServer {
                     <div class='adm-grid'>
                       <label class='field'>Mã sinh viên<input id='admIssueSid' class='ctl' maxlength='20' placeholder='VD: CT060101'/></label>
                       <label class='field'>Họ và tên<input id='admIssueName' class='ctl' maxlength='60' oninput='admIssuePlaceholder()'/></label>
-                      <label class='field'>Ngày sinh (dd/MM/yyyy)<input id='admIssueDob' class='ctl' maxlength='10' placeholder='01/09/2004'/></label>
+                      <label class='field'>Ngày sinh<input id='admIssueDob' class='ctl' type='date'/></label>
                       <label class='field'>Lớp<input id='admIssueClass' class='ctl' maxlength='30' placeholder='CT6A'/></label>
                       <label class='field'>Khoa<select id='admIssueDept' class='ctl'></select></label>
                       <label class='field'>Số dư ban đầu (đ)<input id='admIssueBalance' class='ctl' type='number' min='0' max='50000000' step='1000' value='0'/></label>
@@ -5650,10 +5847,24 @@ public class BridgeServer {
             function admCloseModal(){const m=document.getElementById('admModal');if(m)m.style.display='none';admDetail=null;}
             function admClearState(){admCards=[];admCloseModal();['admCardsBody','admAuditBody','admIssueResult'].forEach(id=>{const el=document.getElementById(id);if(el)el.innerHTML='';});}
             function admDeptOptions(selected){const list=ADM_DEPTS.slice();if(selected&&!list.includes(selected))list.push(selected);return list.map(d=>`<option ${d===selected?'selected':''}>${escHtml(d)}</option>`).join('');}
-            function admValidDob(s){
-              const m=/^([0-9]{2})[/]([0-9]{2})[/]([0-9]{4})$/.exec(s);if(!m)return false;
-              const d=+m[1],mo=+m[2],y=+m[3];const dt=new Date(y,mo-1,d);
-              return dt.getFullYear()===y&&dt.getMonth()===mo-1&&dt.getDate()===d;
+            function admIsoDate(d){return d.getFullYear()+'-'+String(d.getMonth()+1).padStart(2,'0')+'-'+String(d.getDate()).padStart(2,'0');}
+            function admAge(y,mo,d,t){let a=t.getFullYear()-y;if(t.getMonth()+1<mo||(t.getMonth()+1===mo&&t.getDate()<d))a--;return a;}
+            /* The picker only offers ages 16-70, the range the server accepts. */
+            function admDobBounds(){const t=new Date();return {min:admIsoDate(new Date(t.getFullYear()-71,t.getMonth(),t.getDate()+1)),max:admIsoDate(new Date(t.getFullYear()-16,t.getMonth(),t.getDate()))};}
+            function admDobAttrs(){const b=admDobBounds();return "type='date' min='"+b.min+"' max='"+b.max+"'";}
+            function admIsoToDob(iso){const p=iso.split('-');return p[2]+'/'+p[1]+'/'+p[0];}
+            function admDobToIso(s){const m=/^([0-9]{2})[/]([0-9]{2})[/]([0-9]{4})$/.exec(s||'');return m?m[3]+'-'+m[2]+'-'+m[1]:'';}
+            /* Why the yyyy-MM-dd value of a date input is not a valid birth date, or ''. */
+            function admDobError(iso){
+              if(!iso)return 'Vui lòng chọn ngày sinh.';
+              const m=/^([0-9]{4})-([0-9]{2})-([0-9]{2})$/.exec(iso);if(!m)return 'Ngày sinh không hợp lệ.';
+              const y=+m[1],mo=+m[2],d=+m[3];const dt=new Date(y,mo-1,d);
+              if(dt.getFullYear()!==y||dt.getMonth()!==mo-1||dt.getDate()!==d)return 'Ngày sinh không hợp lệ.';
+              const t=new Date();if(iso>admIsoDate(t))return 'Ngày sinh không được ở tương lai.';
+              const age=admAge(y,mo,d,t);
+              if(age<16)return 'Sinh viên phải từ 16 tuổi trở lên (ngày sinh này mới '+age+' tuổi).';
+              if(age>70)return 'Tuổi vượt quá 70, vui lòng kiểm tra lại năm sinh.';
+              return '';
             }
 
             /* ---------- Danh sách thẻ ---------- */
@@ -5730,7 +5941,7 @@ public class BridgeServer {
               const c=admDetail.card;admEditAvatarB64='';
               admSetAction(`<h4>Sửa thông tin thẻ</h4><div class='panel-sub'>Thông tin được ghi lại lên chip bằng PUK riêng của thẻ do máy chủ giữ; bạn chỉ cần nhập lại mật khẩu quản trị. Thẻ phải đang ở trên đầu đọc (thẻ ảo được tự đặt lên).</div>
               <div class='adm-grid' style='margin-top:12px;'><label class='field'>Họ và tên<input id='admEditName' class='ctl' maxlength='60' value='${escHtml(c.fullName)}'/></label>
-              <label class='field'>Ngày sinh (dd/MM/yyyy)<input id='admEditDob' class='ctl' maxlength='10' value='${escHtml(c.dob)}'/></label>
+              <label class='field'>Ngày sinh<input id='admEditDob' class='ctl' ${admDobAttrs()} value='${admDobToIso(c.dob)}'/></label>
               <label class='field'>Lớp<input id='admEditClass' class='ctl' maxlength='30' value='${escHtml(c.className)}'/></label>
               <label class='field'>Khoa<select id='admEditDept' class='ctl'>${admDeptOptions(c.department)}</select></label>
               <label class='field'>Điểm rèn luyện (0-100)<input id='admEditScore' class='ctl' type='number' min='0' max='100' value='${Number(c.trainingScore||0)}'/></label>
@@ -5745,9 +5956,9 @@ public class BridgeServer {
               catch(e){admActionMsg('Không đọc được ảnh đã chọn.',false);}
             }
             async function admDoEdit(btn){
-              const c=admDetail.card;const name=admVal('admEditName');const dob=admVal('admEditDob');const score=Number(admVal('admEditScore'));const pass=document.getElementById('admEditPass').value;
+              const c=admDetail.card;const name=admVal('admEditName');const dobIso=admVal('admEditDob');const score=Number(admVal('admEditScore'));const pass=document.getElementById('admEditPass').value;
               if(name.length<2)return admActionMsg('Vui lòng nhập họ tên.',false);
-              if(!admValidDob(dob))return admActionMsg('Ngày sinh phải có dạng dd/MM/yyyy.',false);
+              const dobErr=admDobError(dobIso);if(dobErr)return admActionMsg(dobErr,false);const dob=admIsoToDob(dobIso);
               if(!(Number.isInteger(score)&&score>=0&&score<=100))return admActionMsg('Điểm rèn luyện phải từ 0 đến 100.',false);
               if(!pass)return admActionMsg('Nhập mật khẩu quản trị để xác nhận.',false);
               const res=await admBusy(btn,()=>admPost('/api/admin/cards/update',{studentId:c.studentId,fullName:name,dob:dob,className:admVal('admEditClass'),department:admVal('admEditDept'),trainingScore:score,avatarBase64:admEditAvatarB64,adminPassword:pass}));
@@ -5773,24 +5984,28 @@ public class BridgeServer {
             }
             function admShowReissue(){
               const c=admDetail.card;
-              admSetAction(`<h4>Cấp lại thẻ</h4><div class='panel-sub'>Ghi hồ sơ của ${escHtml(c.studentId)} lên thẻ trắng đang ở trên đầu đọc PC/SC (hoặc thẻ ảo mới). Serial và khóa RSA được tạo mới; số dư và lịch sử được giữ nguyên. Thẻ cũ không còn dùng được.</div>
+              admSetAction(`<h4>Cấp lại thẻ</h4><div class='panel-sub'>Ghi hồ sơ của ${escHtml(c.studentId)} lên thẻ trắng đang ở trên đầu đọc PC/SC (hoặc thẻ ảo mới). Serial, khóa RSA và mã PUK được tạo mới; số dư và lịch sử được giữ nguyên. Thẻ cũ không còn dùng được nên cần xác nhận bằng mật khẩu quản trị.</div>
+              <div class='adm-grid' style='margin-top:12px;'><label class='field'>Mật khẩu quản trị của bạn (xác nhận)<input id='admActPass' class='ctl' type='password' autocomplete='current-password'/></label></div>
               <div class='adm-act-row'><button class='btn-primary' onclick='admDoReissue(this)'>Cấp lại thẻ</button></div><div id='admActionMsg'></div>`);
             }
             async function admDoReissue(btn){
               const c=admDetail.card;
               if(!confirm('Cấp lại thẻ cho '+c.studentId+'? Thẻ cũ sẽ bị vô hiệu.'))return;
-              const res=await admBusy(btn,()=>admPost('/api/admin/cards/reissue',{studentId:c.studentId}));
+              const pass=document.getElementById('admActPass').value;
+              if(!pass){admToast('Nhập mật khẩu quản trị để xác nhận.',false);return;}
+              const res=await admBusy(btn,()=>admPost('/api/admin/cards/reissue',{studentId:c.studentId,adminPassword:pass}));
               await admAfter(res,'Đã cấp lại thẻ cho '+c.studentId+'.');
             }
             function admShowRevoke(){
-              admSetAction(`<h4>Thu hồi thẻ</h4><div class='panel-sub'>Thẻ bị thu hồi không dùng được để đăng nhập, thanh toán hay điểm danh.</div>
-              <div class='adm-grid' style='margin-top:12px;'><label class='field'>Lý do<select id='admRevokeReason' class='ctl'>${ADM_REASONS.map(r=>`<option>${escHtml(r)}</option>`).join('')}</select></label></div>
+              admSetAction(`<h4>Thu hồi thẻ</h4><div class='panel-sub'>Thẻ bị thu hồi không dùng được để đăng nhập, thanh toán hay điểm danh. Thao tác không hoàn tác được nên cần xác nhận bằng mật khẩu quản trị.</div>
+              <div class='adm-grid' style='margin-top:12px;'><label class='field'>Lý do<select id='admRevokeReason' class='ctl'>${ADM_REASONS.map(r=>`<option>${escHtml(r)}</option>`).join('')}</select></label><label class='field'>Mật khẩu quản trị của bạn (xác nhận)<input id='admActPass' class='ctl' type='password' autocomplete='current-password'/></label></div>
               <div class='adm-act-row'><button class='btn-danger' onclick='admDoRevoke(this)'>Xác nhận thu hồi</button></div><div id='admActionMsg'></div>`);
             }
             async function admDoRevoke(btn){
-              const c=admDetail.card;const reason=admVal('admRevokeReason');
+              const c=admDetail.card;const reason=admVal('admRevokeReason');const pass=document.getElementById('admActPass').value;
+              if(!pass){admToast('Nhập mật khẩu quản trị để xác nhận.',false);return;}
               if(!confirm('Thu hồi thẻ '+c.studentId+' với lý do "'+reason+'"?'))return;
-              const res=await admBusy(btn,()=>admPost('/api/cards/revoke',{studentId:c.studentId,reason:reason}));
+              const res=await admBusy(btn,()=>admPost('/api/cards/revoke',{studentId:c.studentId,reason:reason,adminPassword:pass}));
               await admAfter(res,'Đã thu hồi thẻ '+c.studentId+'.');
             }
 
@@ -5867,13 +6082,13 @@ public class BridgeServer {
               document.getElementById('admIssueBalance').value='0';document.getElementById('admIssueFile').value='';
               document.getElementById('admIssueResult').innerHTML='';admIssueHasPhoto=false;admIssuePlaceholder();
             }
-            function admInitIssueForm(){const sel=document.getElementById('admIssueDept');if(sel&&!sel.options.length)sel.innerHTML=admDeptOptions('');if(!admIssueAvatarB64)admIssuePlaceholder();}
+            function admInitIssueForm(){const dobEl=document.getElementById('admIssueDob');if(dobEl){const b=admDobBounds();dobEl.min=b.min;dobEl.max=b.max;}const sel=document.getElementById('admIssueDept');if(sel&&!sel.options.length)sel.innerHTML=admDeptOptions('');if(!admIssueAvatarB64)admIssuePlaceholder();}
             async function admDoIssue(btn){
               const out=document.getElementById('admIssueResult');const bad=t=>{out.innerHTML=admNote(t,'bad');};
-              const sid=admVal('admIssueSid');const name=admVal('admIssueName');const dob=admVal('admIssueDob');const cls=admVal('admIssueClass');const bal=Number(admVal('admIssueBalance')||'0');
+              const sid=admVal('admIssueSid');const name=admVal('admIssueName');const dobIso=admVal('admIssueDob');const cls=admVal('admIssueClass');const bal=Number(admVal('admIssueBalance')||'0');
               if(!/^[A-Za-z0-9_-]{4,20}$/.test(sid))return bad('Mã sinh viên dài 4-20 ký tự (chữ, số, _ hoặc -).');
               if(name.length<2)return bad('Vui lòng nhập họ tên.');
-              if(!admValidDob(dob))return bad('Ngày sinh phải có dạng dd/MM/yyyy.');
+              const dobErr=admDobError(dobIso);if(dobErr)return bad(dobErr);const dob=admIsoToDob(dobIso);
               if(!cls)return bad('Vui lòng nhập lớp.');
               if(!(Number.isInteger(bal)&&bal>=0&&bal<=ADM_MAX_BALANCE&&bal%1000===0))return bad('Số dư ban đầu từ 0 đến 50.000.000 đ và là bội số của 1.000.');
               if(!admIssueAvatarB64)await admIssuePlaceholder();
@@ -6721,6 +6936,9 @@ public class BridgeServer {
                             val = "[Khóa bí mật RSA-1024 — ẩn bảo mật]";
                         } else if ("campus.aesKey".equals(k)) {
                             val = "[Khóa bí mật AES-128 — ẩn bảo mật]";
+                        } else if (k.endsWith(".pukRecord") || k.endsWith(".pinHash") || k.endsWith(".pinSalt")) {
+                            // PIN and PUK are short numbers: their salt and hash are enough to find them offline.
+                            val = "[Bản băm PIN/PUK — ẩn bảo mật]";
                         }
                         if (!firstEntry) entries.append(",");
                         firstEntry = false;
