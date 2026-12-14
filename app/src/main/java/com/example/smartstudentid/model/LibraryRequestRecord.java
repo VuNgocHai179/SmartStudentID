@@ -3,8 +3,11 @@ package com.example.smartstudentid.model;
 import java.util.ArrayList;
 import java.util.List;
 
-/** A borrow request sent from the phone; the counter lends it after the card is tapped and the PIN typed. */
+/** A borrow or return request sent from the phone; the counter completes it after the card is tapped (no PIN required). */
 public class LibraryRequestRecord {
+    public static final String KIND_BORROW = "BORROW";
+    public static final String KIND_RETURN = "RETURN";
+
     public static final String PENDING = "PENDING";
     public static final String APPROVED = "APPROVED";
     public static final String REJECTED = "REJECTED";
@@ -13,6 +16,7 @@ public class LibraryRequestRecord {
 
     private long requestId;
     private String studentId;
+    private String kind;
     private String status;
     private long createdAt;
     private long expiresAt;
@@ -51,12 +55,39 @@ public class LibraryRequestRecord {
         return studentId;
     }
 
+    public String getKind() {
+        return KIND_RETURN.equalsIgnoreCase(kind) ? KIND_RETURN : KIND_BORROW;
+    }
+
+    public boolean isReturn() {
+        return KIND_RETURN.equals(getKind());
+    }
+
     public String getStatus() {
         return status != null ? status : "";
     }
 
     public boolean isPending() {
         return PENDING.equals(status);
+    }
+
+    public boolean containsBookCode(int bookCode) {
+        for (Item item : getItems()) {
+            if (item != null && item.getBookCode() == bookCode) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    public static LibraryRequestRecord latestOfKind(List<LibraryRequestRecord> requests, boolean returnKind) {
+        if (requests == null) return null;
+        for (LibraryRequestRecord r : requests) {
+            if (r != null && r.isReturn() == returnKind) {
+                return r;
+            }
+        }
+        return null;
     }
 
     public long getCreatedAt() {

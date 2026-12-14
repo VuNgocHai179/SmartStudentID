@@ -80,15 +80,23 @@ public class LibraryLabFragment extends Fragment {
     private BookLoanAdapter bookAdapter;
     /** Catalog titles shown in the grid; the copies (bookList) give the student's own loans. */
     private final List<LibraryTitleRecord> titleList = new ArrayList<>();
-    /** Title codes picked for the next request, in the order picked. */
+    /** Title codes picked for the next borrow request, in the order picked. */
     private final Set<Integer> selectedTitleCodes = new LinkedHashSet<>();
-    @Nullable private LibraryRequestRecord latestRequest;
-    private long dismissedRequestId = 0L;
+    /** Copy book codes picked for the next return request, in the order picked. */
+    private final Set<Integer> selectedReturnBookCodes = new LinkedHashSet<>();
+    @Nullable private LibraryRequestRecord latestBorrowRequest;
+    @Nullable private LibraryRequestRecord latestReturnRequest;
+    private long dismissedBorrowRequestId = 0L;
+    private long dismissedReturnRequestId = 0L;
     private boolean isRequestInFlight = false;
     private MaterialCardView cardLibraryRequest;
     private TextView tvRequestTitle;
     private TextView tvRequestDetail;
     private MaterialButton btnRequestAction;
+    private MaterialCardView cardReturnRequest;
+    private TextView tvReturnRequestTitle;
+    private TextView tvReturnRequestDetail;
+    private MaterialButton btnReturnRequestAction;
 
     private final Handler pollHandler = new Handler(Looper.getMainLooper());
     private int lastChipBorrowedCount = -1;
@@ -132,6 +140,10 @@ public class LibraryLabFragment extends Fragment {
         tvRequestTitle = view.findViewById(R.id.tvRequestTitle);
         tvRequestDetail = view.findViewById(R.id.tvRequestDetail);
         btnRequestAction = view.findViewById(R.id.btnRequestAction);
+        cardReturnRequest = view.findViewById(R.id.cardReturnRequest);
+        tvReturnRequestTitle = view.findViewById(R.id.tvReturnRequestTitle);
+        tvReturnRequestDetail = view.findViewById(R.id.tvReturnRequestDetail);
+        btnReturnRequestAction = view.findViewById(R.id.btnReturnRequestAction);
 
         MaterialButton btnRetryLibrarySync = view.findViewById(R.id.btnRetryLibrarySync);
         MaterialButton btnReadOnCardLogs = view.findViewById(R.id.btnReadOnCardLogs);
@@ -210,14 +222,15 @@ public class LibraryLabFragment extends Fragment {
 
                     titleList.clear();
                     titleList.addAll(snapshot.titles);
-                    latestRequest = (snapshot.requests != null && !snapshot.requests.isEmpty())
-                            ? snapshot.requests.get(0) : null;
+                    latestBorrowRequest = LibraryRequestRecord.latestOfKind(snapshot.requests, false);
+                    latestReturnRequest = LibraryRequestRecord.latestOfKind(snapshot.requests, true);
                     dropUnavailableSelections();
 
                     bookAdapter.notifyDataSetChanged();
                     renderMyBorrowedBooks();
                     updateQuotaHeader(myBorrowedList.size());
                     renderRequestCard();
+                    renderReturnRequestCard();
                     // The chip log is re-read only when the card is tapped again (Làm mới)
                     showCachedChipState();
                 }
@@ -246,6 +259,9 @@ public class LibraryLabFragment extends Fragment {
         SimpleDateFormat dateFmt = new SimpleDateFormat("dd/MM/yyyy", Locale.getDefault());
 
         for (BookLoanRecord book : myBorrowedList) {
+            boolean inPendingReturn = isInPendingReturn(book.getBookCode());
+            boolean pickedToReturn = selectedReturnBookCodes.contains(book.getBookCode());
+
             MaterialCardView card = new MaterialCardView(requireContext());
             LinearLayout.LayoutParams cardLp = new LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
@@ -254,8 +270,9 @@ public class LibraryLabFragment extends Fragment {
             card.setCardBackgroundColor(Color.WHITE);
             card.setRadius(18 * density);
             card.setCardElevation(0f);
-            card.setStrokeWidth((int) density);
-            card.setStrokeColor(ContextCompat.getColor(requireContext(), R.color.slate_200));
+            card.setStrokeWidth((int) ((pickedToReturn || inPendingReturn ? 2 : 1) * density));
+            card.setStrokeColor(ContextCompat.getColor(requireContext(),
+                    (pickedToReturn || inPendingReturn) ? R.color.amber_600 : R.color.slate_200));
             card.setClickable(true);
             card.setFocusable(true);
             card.setOnClickListener(v -> showBookReceiptDialog(book));
@@ -303,16 +320,55 @@ public class LibraryLabFragment extends Fragment {
             tvMeta.setTextColor(ContextCompat.getColor(requireContext(), R.color.slate_500));
             tvMeta.setTextSize(11.5f);
 
+            LinearLayout bottomRow = new LinearLayout(requireContext());
+            bottomRow.setOrientation(LinearLayout.HORIZONTAL);
+            bottomRow.setGravity(Gravity.CENTER_VERTICAL);
+            bottomRow.setPadding(0, (int) (8 * density), 0, 0);
+
             TextView tvHint = new TextView(requireContext());
-            tvHint.setPadding(0, (int) (6 * density), 0, 0);
-            tvHint.setText("Chạm để xem phiếu mượn →");
+            tvHint.setLayoutParams(new LinearLayout.LayoutParams(
+                    0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+            tvHint.setText("Xem phiếu mượn →");
             tvHint.setTextColor(ContextCompat.getColor(requireContext(), R.color.brand_600));
-            tvHint.setTextSize(11f);
+            tvHint.setTextSize(11.5f);
             tvHint.setTypeface(null, Typeface.BOLD);
+
+            TextView tvReturnAction = new TextView(requireContext());
+            int actionPh = (int) (10 * density);
+            int actionPv = (int) (5 * density);
+            tvReturnAction.setPadding(actionPh, actionPv, actionPh, actionPv);
+            tvReturnAction.setTextSize(11f);
+            tvReturnAction.setTypeface(null, Typeface.BOLD);
+            if (inPendingReturn) {
+                tvReturnAction.setText("Đang chờ trả");
+                tvReturnAction.setBackgroundResource(R.drawable.bg_pill_amber);
+                tvReturnAction.setTextColor(ContextCompat.getColor(requireContext(), R.color.amber_600));
+            } else if (hasPendingReturnRequest()) {
+                tvReturnAction.setText("Đang có YC trả");
+                tvReturnAction.setBackgroundResource(R.drawable.bg_pill_slate);
+                tvReturnAction.setTextColor(ContextCompat.getColor(requireContext(), R.color.slate_400));
+            } else if (pickedToReturn) {
+                tvReturnAction.setText("✓ Bỏ chọn trả");
+                tvReturnAction.setBackgroundResource(R.drawable.bg_pill_amber);
+                tvReturnAction.setTextColor(ContextCompat.getColor(requireContext(), R.color.amber_600));
+                tvReturnAction.setClickable(true);
+                tvReturnAction.setFocusable(true);
+                tvReturnAction.setOnClickListener(v -> toggleReturnSelection(book));
+            } else {
+                tvReturnAction.setText("Chọn trả");
+                tvReturnAction.setBackgroundResource(R.drawable.bg_pill_slate);
+                tvReturnAction.setTextColor(ContextCompat.getColor(requireContext(), R.color.slate_700));
+                tvReturnAction.setClickable(true);
+                tvReturnAction.setFocusable(true);
+                tvReturnAction.setOnClickListener(v -> toggleReturnSelection(book));
+            }
+
+            bottomRow.addView(tvHint);
+            bottomRow.addView(tvReturnAction);
 
             row.addView(topRow);
             row.addView(tvMeta);
-            row.addView(tvHint);
+            row.addView(bottomRow);
             card.addView(row);
             llMyBorrowedBooks.addView(card);
         }
@@ -337,7 +393,7 @@ public class LibraryLabFragment extends Fragment {
         android.content.Context appContext = requireContext().getApplicationContext();
         ApduThreadPool.getInstance().execute(() -> {
             ApduClient client = ApduClient.getInstance();
-            client.ensureCampusAppletSelected(sessionPin);
+            client.selectCampusAppletWithPin(sessionPin);
             CardResponse status = client.sendApdu(ApduCommands.CLA_SMART_STUDENT,
                     ApduCommands.INS_GET_ACADEMIC_LIBRARY_STATUS, (byte) 0x00, (byte) 0x00, null);
             CardResponse log = client.sendApdu(ApduCommands.CLA_SMART_STUDENT,
@@ -482,7 +538,7 @@ public class LibraryLabFragment extends Fragment {
         tvTitle.setMaxLines(2);
         tvTitle.setEllipsize(TextUtils.TruncateAt.END);
 
-        SimpleDateFormat sdf = new SimpleDateFormat("HH:mm:ss", Locale.getDefault());
+        SimpleDateFormat sdf = new SimpleDateFormat("HH:mm dd/MM", Locale.getDefault());
         String timeStr = log.getTimestampSeconds() > 1_000_000_000L
                 ? sdf.format(new Date(log.getTimestampSeconds() * 1000L))
                 : "Gần đây";
@@ -599,7 +655,7 @@ public class LibraryLabFragment extends Fragment {
                 R.drawable.bg_pill_blue,
                 R.color.brand_600,
                 "PHIẾU MƯỢN SÁCH",
-                "Để trả sách, vui lòng đặt thẻ sinh viên lên Đầu đọc tại Quầy Thư viện.",
+                "Chọn trả sách trên ứng dụng rồi gửi yêu cầu, hoặc đến quầy thư viện đặt thẻ lên đầu đọc để trả sách, không cần nhập mã PIN.",
                 "Đóng",
                 true
         );
@@ -625,8 +681,16 @@ public class LibraryLabFragment extends Fragment {
         }
     }
 
-    private boolean hasPendingRequest() {
-        return latestRequest != null && latestRequest.isPending();
+    private boolean hasPendingBorrowRequest() {
+        return latestBorrowRequest != null && latestBorrowRequest.isPending();
+    }
+
+    private boolean hasPendingReturnRequest() {
+        return latestReturnRequest != null && latestReturnRequest.isPending();
+    }
+
+    private boolean isInPendingReturn(int bookCode) {
+        return hasPendingReturnRequest() && latestReturnRequest.containsBookCode(bookCode);
     }
 
     private int heldForMeCount() {
@@ -635,7 +699,7 @@ public class LibraryLabFragment extends Fragment {
         return held;
     }
 
-    /** Picked titles that went out of stock, or that the student now has, are unpicked. */
+    /** Picked titles/copies that went out of stock, or are no longer eligible, are unpicked. */
     private void dropUnavailableSelections() {
         Set<Integer> keep = new LinkedHashSet<>();
         for (LibraryTitleRecord t : titleList) {
@@ -644,8 +708,17 @@ public class LibraryLabFragment extends Fragment {
                 keep.add(t.getTitleCode());
             }
         }
-        if (hasPendingRequest()) keep.clear();
+        if (hasPendingBorrowRequest()) keep.clear();
         selectedTitleCodes.retainAll(keep);
+
+        Set<Integer> keepReturn = new LinkedHashSet<>();
+        for (BookLoanRecord b : myBorrowedList) {
+            if (selectedReturnBookCodes.contains(b.getBookCode())) {
+                keepReturn.add(b.getBookCode());
+            }
+        }
+        if (hasPendingReturnRequest()) keepReturn.clear();
+        selectedReturnBookCodes.retainAll(keepReturn);
     }
 
     private void toggleSelection(LibraryTitleRecord title) {
@@ -664,17 +737,26 @@ public class LibraryLabFragment extends Fragment {
         renderRequestCard();
     }
 
+    private void toggleReturnSelection(BookLoanRecord book) {
+        if (hasPendingReturnRequest()) return;
+        if (!selectedReturnBookCodes.remove(book.getBookCode())) {
+            selectedReturnBookCodes.add(book.getBookCode());
+        }
+        renderMyBorrowedBooks();
+        renderReturnRequestCard();
+    }
+
     @Nullable
     private LibraryTitleRecord titleByCode(int code) {
         for (LibraryTitleRecord t : titleList) if (t.getTitleCode() == code) return t;
         return null;
     }
 
-    /** The request waiting at the counter, the books picked for a new one, or the last refusal. */
+    /** The borrow request waiting at the counter, the books picked for a new one, or the last refusal. */
     private void renderRequestCard() {
         if (!isAdded() || cardLibraryRequest == null) return;
         SimpleDateFormat timeFmt = new SimpleDateFormat("HH:mm dd/MM", Locale.getDefault());
-        LibraryRequestRecord req = latestRequest;
+        LibraryRequestRecord req = latestBorrowRequest;
         if (req != null && req.isPending()) {
             StringBuilder books = new StringBuilder();
             for (LibraryRequestRecord.Item item : req.getItems()) books.append("• ").append(item.getBookTitle()).append('\n');
@@ -683,7 +765,7 @@ public class LibraryLabFragment extends Fragment {
                     + ". Đến quầy thư viện và đặt thẻ lên đầu đọc để nhận sách, không cần nhập mã PIN.");
             btnRequestAction.setText("Huỷ yêu cầu");
             btnRequestAction.setEnabled(!isRequestInFlight);
-            btnRequestAction.setOnClickListener(v -> cancelRequest(req.getRequestId()));
+            btnRequestAction.setOnClickListener(v -> cancelRequest(req.getRequestId(), false));
             cardLibraryRequest.setVisibility(View.VISIBLE);
             return;
         }
@@ -702,7 +784,7 @@ public class LibraryLabFragment extends Fragment {
             cardLibraryRequest.setVisibility(View.VISIBLE);
             return;
         }
-        boolean refused = req != null && req.getRequestId() != dismissedRequestId
+        boolean refused = req != null && req.getRequestId() != dismissedBorrowRequestId
                 && (LibraryRequestRecord.REJECTED.equals(req.getStatus()) || LibraryRequestRecord.EXPIRED.equals(req.getStatus()));
         if (refused) {
             boolean rejected = LibraryRequestRecord.REJECTED.equals(req.getStatus());
@@ -713,7 +795,7 @@ public class LibraryLabFragment extends Fragment {
             btnRequestAction.setText("Đã hiểu");
             btnRequestAction.setEnabled(true);
             btnRequestAction.setOnClickListener(v -> {
-                dismissedRequestId = req.getRequestId();
+                dismissedBorrowRequestId = req.getRequestId();
                 renderRequestCard();
             });
             cardLibraryRequest.setVisibility(View.VISIBLE);
@@ -722,10 +804,69 @@ public class LibraryLabFragment extends Fragment {
         cardLibraryRequest.setVisibility(View.GONE);
     }
 
+    /** The return request waiting at the counter, the borrowed books picked to return, or the last refusal. */
+    private void renderReturnRequestCard() {
+        if (!isAdded() || cardReturnRequest == null) return;
+        SimpleDateFormat timeFmt = new SimpleDateFormat("HH:mm dd/MM", Locale.getDefault());
+        LibraryRequestRecord req = latestReturnRequest;
+        if (req != null && req.isPending()) {
+            StringBuilder books = new StringBuilder();
+            for (LibraryRequestRecord.Item item : req.getItems()) {
+                books.append("• ").append(item.getBookTitle())
+                        .append(String.format(Locale.US, " (0x%04X)", item.getBookCode())).append('\n');
+            }
+            tvReturnRequestTitle.setText("Yêu cầu trả #" + req.getRequestId() + " đang chờ quầy nhận");
+            tvReturnRequestDetail.setText(books + "Hiệu lực tới " + timeFmt.format(new Date(req.getExpiresAt() * 1000L))
+                    + ". Đến quầy thư viện và đặt thẻ lên đầu đọc để trả sách, không cần nhập mã PIN.");
+            btnReturnRequestAction.setText("Huỷ yêu cầu trả");
+            btnReturnRequestAction.setEnabled(!isRequestInFlight);
+            btnReturnRequestAction.setOnClickListener(v -> cancelRequest(req.getRequestId(), true));
+            cardReturnRequest.setVisibility(View.VISIBLE);
+            return;
+        }
+        if (!selectedReturnBookCodes.isEmpty()) {
+            StringBuilder books = new StringBuilder();
+            for (Integer code : selectedReturnBookCodes) {
+                BookLoanRecord b = findBookByCode(code);
+                if (b != null) {
+                    books.append("• ").append(b.getBookTitle())
+                            .append(" (").append(b.getBookCodeHex()).append(")\n");
+                }
+            }
+            tvReturnRequestTitle.setText("Đã chọn trả " + selectedReturnBookCodes.size() + " cuốn");
+            tvReturnRequestDetail.setText(books
+                    + "Sau khi gửi, mang sách đến quầy thư viện và đặt thẻ lên đầu đọc để trả sách, không cần nhập mã PIN.");
+            btnReturnRequestAction.setText("Gửi yêu cầu trả");
+            btnReturnRequestAction.setEnabled(!isRequestInFlight);
+            btnReturnRequestAction.setOnClickListener(v -> sendReturnRequest());
+            cardReturnRequest.setVisibility(View.VISIBLE);
+            return;
+        }
+        boolean refused = req != null && req.getRequestId() != dismissedReturnRequestId
+                && (LibraryRequestRecord.REJECTED.equals(req.getStatus()) || LibraryRequestRecord.EXPIRED.equals(req.getStatus()));
+        if (refused) {
+            boolean rejected = LibraryRequestRecord.REJECTED.equals(req.getStatus());
+            tvReturnRequestTitle.setText("Yêu cầu trả #" + req.getRequestId() + (rejected ? " bị từ chối" : " đã hết hạn"));
+            tvReturnRequestDetail.setText(rejected
+                    ? ("Lý do: " + (req.getNote().isEmpty() ? "không ghi" : req.getNote()))
+                    : "Bạn chưa đến quầy trả sách kịp. Hãy chọn lại sách đang mượn và gửi yêu cầu trả mới.");
+            btnReturnRequestAction.setText("Đã hiểu");
+            btnReturnRequestAction.setEnabled(true);
+            btnReturnRequestAction.setOnClickListener(v -> {
+                dismissedReturnRequestId = req.getRequestId();
+                renderReturnRequestCard();
+            });
+            cardReturnRequest.setVisibility(View.VISIBLE);
+            return;
+        }
+        cardReturnRequest.setVisibility(View.GONE);
+    }
+
     private void sendRequest() {
         if (isRequestInFlight || selectedTitleCodes.isEmpty()) return;
         isRequestInFlight = true;
         renderRequestCard();
+        renderReturnRequestCard();
         List<Integer> codes = new ArrayList<>(selectedTitleCodes);
         ApduThreadPool.getInstance().execute(
                 () -> ApduClient.getInstance().createLibraryRequest(codes),
@@ -742,14 +883,44 @@ public class LibraryLabFragment extends Fragment {
                                 android.widget.Toast.LENGTH_LONG).show();
                     }
                     renderRequestCard();
+                    renderReturnRequestCard();
                     syncLibraryState(false);
                 });
     }
 
-    private void cancelRequest(long requestId) {
+    private void sendReturnRequest() {
+        if (isRequestInFlight || selectedReturnBookCodes.isEmpty()) return;
+        isRequestInFlight = true;
+        renderRequestCard();
+        renderReturnRequestCard();
+        List<Integer> codes = new ArrayList<>(selectedReturnBookCodes);
+        ApduThreadPool.getInstance().execute(
+                () -> ApduClient.getInstance().createLibraryReturnRequest(codes),
+                (result, mainBlockedMs, totalMs) -> {
+                    isRequestInFlight = false;
+                    if (!isAdded()) return;
+                    if (result != null && result.isOk()) {
+                        selectedReturnBookCodes.clear();
+                        android.widget.Toast.makeText(requireContext(),
+                                "Đã gửi yêu cầu trả. Đến quầy, đặt thẻ lên đầu đọc để trả sách.",
+                                android.widget.Toast.LENGTH_LONG).show();
+                    } else {
+                        android.widget.Toast.makeText(requireContext(), result != null
+                                ? result.extractMessage("Không gửi được yêu cầu trả sách.") : "Không gửi được yêu cầu trả sách.",
+                                android.widget.Toast.LENGTH_LONG).show();
+                    }
+                    renderMyBorrowedBooks();
+                    renderRequestCard();
+                    renderReturnRequestCard();
+                    syncLibraryState(false);
+                });
+    }
+
+    private void cancelRequest(long requestId, boolean isReturn) {
         if (isRequestInFlight) return;
         isRequestInFlight = true;
         renderRequestCard();
+        renderReturnRequestCard();
         ApduThreadPool.getInstance().execute(
                 () -> ApduClient.getInstance().cancelLibraryRequest(requestId),
                 (result, mainBlockedMs, totalMs) -> {
@@ -759,10 +930,14 @@ public class LibraryLabFragment extends Fragment {
                         android.widget.Toast.makeText(requireContext(), result != null
                                 ? result.extractMessage("Không huỷ được yêu cầu.") : "Không huỷ được yêu cầu.",
                                 android.widget.Toast.LENGTH_LONG).show();
+                    } else if (isReturn) {
+                        dismissedReturnRequestId = requestId;
                     } else {
-                        dismissedRequestId = requestId;
+                        dismissedBorrowRequestId = requestId;
                     }
+                    renderMyBorrowedBooks();
                     renderRequestCard();
+                    renderReturnRequestCard();
                     syncLibraryState(false);
                 });
     }
@@ -800,7 +975,11 @@ public class LibraryLabFragment extends Fragment {
                     ColorStateList.valueOf(coverColors[Math.abs(position) % coverColors.length]));
 
             if (item.isBorrowedByMe()) {
-                setStatus(holder, "Bạn đang mượn", "#2563EB", R.drawable.bg_pill_blue);
+                if (myCopy != null && isInPendingReturn(myCopy.getBookCode())) {
+                    setStatus(holder, "Đang chờ trả", "#D97706", R.drawable.bg_pill_amber);
+                } else {
+                    setStatus(holder, "Bạn đang mượn", "#2563EB", R.drawable.bg_pill_blue);
+                }
                 setAction(holder, "Xem phiếu mượn", true, "#EFF6FF", "#2563EB",
                         myCopy != null ? v -> showBookReceiptDialog(myCopy) : null);
             } else if (item.isHeldForMe()) {
@@ -812,7 +991,7 @@ public class LibraryLabFragment extends Fragment {
             } else if (item.getAvailable() <= 0) {
                 setStatus(holder, "Hết sách", "#64748B", R.drawable.bg_pill_slate);
                 setAction(holder, "Hết sách", false, "#F1F5F9", "#94A3B8", null);
-            } else if (hasPendingRequest()) {
+            } else if (hasPendingBorrowRequest()) {
                 setStatus(holder, "Có sẵn", "#059669", R.drawable.bg_pill_green);
                 setAction(holder, "Đang có yêu cầu", false, "#F1F5F9", "#94A3B8", null);
             } else {

@@ -157,15 +157,34 @@ public class ApduClientTransportTest {
     }
 
     @Test
-    public void walletTransactionTheBridgeDidNotStoreIsReported() {
-        com.example.smartstudentid.model.WalletTransactionRecord tx = new com.example.smartstudentid.model.WalletTransactionRecord(
-                "CT1", "CREDIT", 1000, 0, 1000, "REF-LOST", "Counter", "TopUp", 1L, "AB", true);
-        dropRequestsContaining = "REF-LOST";
-        assertFalse(client.syncWalletTransactionToServerDb(tx));
-        // Edge: a stored transaction is reported as synced
-        dropRequestsContaining = null;
-        assertTrue(client.syncWalletTransactionToServerDb(tx));
-        assertFalse(client.syncWalletTransactionToServerDb(null));
+    public void aWalletPaymentGoesToTheServerWithTheMerchantAmountAndPin() {
+        requestLines.clear();
+        requests.clear();
+        client.payWallet("CANTEEN_A", 25000, "Com trua", "246813"); // ASCII: this fake bridge reads chars, not bytes
+        assertTrue(requestLines.get(0).startsWith("POST /api/wallet/pay"));
+        assertEquals("{\"merchantCode\":\"CANTEEN_A\",\"amount\":25000,\"note\":\"Com trua\",\"walletPin\":\"246813\"}",
+                requests.get(0));
+        client.fetchWalletAccount();
+        assertTrue(requestLines.get(1).startsWith("GET /api/wallet/account"));
+        // Edge: a quote in the note cannot add a field to the JSON
+        client.payWallet("CANTEEN_A", 1000, "a\",\"amount\":1", "246813");
+        assertEquals("{\"merchantCode\":\"CANTEEN_A\",\"amount\":1000,\"note\":\"a\\\",\\\"amount\\\":1\",\"walletPin\":\"246813\"}",
+                requests.get(2));
+    }
+
+    @Test
+    public void aPaymentRequestIsPaidByItsIdAndTheOpenOnesAreFetched() {
+        requestLines.clear();
+        requests.clear();
+        client.payWallet("PARKING", 5000, "Gui xe", "246813", "PRAB23CD45EF");
+        assertEquals("{\"merchantCode\":\"PARKING\",\"amount\":5000,\"note\":\"Gui xe\",\"walletPin\":\"246813\","
+                + "\"requestId\":\"PRAB23CD45EF\"}", requests.get(0));
+        // Edge: an empty id sends no requestId field at all
+        client.payWallet("PARKING", 5000, "", "246813", "");
+        assertEquals("{\"merchantCode\":\"PARKING\",\"amount\":5000,\"note\":\"\",\"walletPin\":\"246813\"}",
+                requests.get(1));
+        client.fetchPaymentRequests();
+        assertTrue(requestLines.get(2).startsWith("GET /api/wallet/payment-requests"));
     }
 
     @Test
@@ -356,6 +375,33 @@ public class ApduClientTransportTest {
         assertFalse(client.phoneCardTappedSince(0L));
     }
 
+    /** As when the app starts: it has not yet seen any tap from the bridge. */
+    private void forgetLastTap() throws Exception {
+        java.lang.reflect.Field f = ApduClient.class.getDeclaredField("lastSeenTapEventId");
+        f.setAccessible(true);
+        f.set(client, -1L);
+    }
+
+    @Test
+    public void aCardAlreadyOnThePhoneWhenTheBridgeIsFirstFoundCountsAsATap() throws Exception {
+        forgetLastTap();
+        // Over a hotspot the app finds the PC a few seconds after start; a card dragged on before that must not be lost
+        String info = "CT070301|An|01/01/2003|CT7C|CNTT";
+        statusJson = "{\"tapEventId\":5,\"cardPresent\":true,\"cardSlot\":\"PHONE\",\"activeStudentInfo\":\"" + info + "\"}";
+        assertTrue(client.pollBridgeCardTapEvent());
+        assertFalse("the same tap is not reported twice", client.pollBridgeCardTapEvent());
+    }
+
+    @Test
+    public void aCardOnTheCounterOrNoCardWhenTheBridgeIsFirstFoundIsNoTap() throws Exception {
+        forgetLastTap();
+        statusJson = "{\"tapEventId\":5,\"cardPresent\":true,\"cardSlot\":\"COUNTER\",\"activeStudentInfo\":\"CT070301|An|x|y|z\"}";
+        assertFalse(client.pollBridgeCardTapEvent());
+        forgetLastTap();
+        statusJson = "{\"tapEventId\":5,\"cardPresent\":false,\"activeStudentInfo\":\"\"}";
+        assertFalse(client.pollBridgeCardTapEvent());
+    }
+
     @Test
     public void loginPollIgnoresACardTappedAtTheCounter() {
         String info = "CT070301|An|01/01/2003|CT7C|CNTT";
@@ -462,6 +508,39 @@ public class ApduClientTransportTest {
         client.setTransientWalletPin("222222");
         assertTrue(client.openWalletWithKnownPin("123456").isSuccess());
         assertEquals(1, requestsContaining("8010000006" + hex("222222")));
+    }
+
+    @Test
+    public void createLibraryReturnRequestSendsReturnKindAndBookCodes() {
+        verifyJson = "{\"verified\":true,\"studentId\":\"CT1\",\"studentToken\":\"tok123\"}";
+        assertTrue(client.verifyServerAuthChallenge("c1", "CT1", "00").isOk());
+        requestLines.clear();
+        requests.clear();
+        authHeaders.clear();
+
+        ApduClient.HttpJsonResult res = client.createLibraryReturnRequest(java.util.Arrays.asList(2817, 2818));
+
+        assertTrue(res.isOk());
+        assertEquals(1, requestLines.size());
+        assertTrue(requestLines.get(0), requestLines.get(0).startsWith("POST /api/library/requests "));
+        assertEquals("Bearer tok123", authHeaders.get(0));
+        assertTrue(requests.get(0), requests.get(0).contains("\"kind\":\"RETURN\""));
+        assertTrue(requests.get(0), requests.get(0).contains("\"bookCodes\":[2817,2818]"));
+    }
+
+    @Test
+    public void finishingPhoneCardWaitClearsTheSelectedAppletSoTheNextActionVerifiesPinAgain() {
+        client.selectCampusAppletWithPin("123456");
+        requests.clear();
+        client.ensureCampusAppletSelected("123456");
+        assertEquals(0, requestsContaining("00A404000A" + ApduCommands.APPLET_AID_HEX));
+
+        client.finishPhoneCardWait(true);
+        requests.clear();
+        client.ensureCampusAppletSelected("123456");
+
+        assertEquals(1, requestsContaining("00A404000A" + ApduCommands.APPLET_AID_HEX));
+        assertEquals(1, requestsContaining("8010000006" + hex("123456")));
     }
 
     private static String hex(String text) {

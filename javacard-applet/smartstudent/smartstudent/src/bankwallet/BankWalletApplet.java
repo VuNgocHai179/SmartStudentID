@@ -7,8 +7,8 @@ import javacard.framework.ISOException;
 import javacard.framework.JCSystem;
 
 /**
- * Independent E-Wallet Applet (Co-branded Bank / EMV e-Purse) isolated by
- * Java Card Package-level Applet Firewall.
+ * Independent e-wallet applet, isolated by the Java Card package firewall. The money is kept by the
+ * server (account based, like a debit card); the chip holds the wallet PIN and signs each payment.
  * AID: A0 00 00 00 62 03 01 0C 07 01 | CLA: 0x80
  */
 public class BankWalletApplet extends Applet {
@@ -70,24 +70,13 @@ public class BankWalletApplet extends Applet {
             case WalletConstants.INS_PERSONALIZE:
                 pinCrypto.handlePersonalize(apdu);
                 break;
-            case WalletConstants.INS_GET_CREDIT_CHALLENGE:
-                pinCrypto.handleGetCreditChallenge(apdu);
-                break;
             case WalletConstants.INS_GET_TX_LOG:
                 pinCrypto.requirePinValidated();
                 ledgerStore.handleGetTxLog(apdu);
                 break;
-            case WalletConstants.INS_WALLET_CREDIT:
+            case WalletConstants.INS_AUTHORIZE_PAYMENT:
                 pinCrypto.requireTransactionAuthorized();
-                ledgerStore.handleCredit(apdu, pinCrypto, transientBuffer);
-                break;
-            case WalletConstants.INS_WALLET_DEBIT:
-                pinCrypto.requireTransactionAuthorized();
-                ledgerStore.handleDebit(apdu, pinCrypto, transientBuffer);
-                break;
-            case WalletConstants.INS_WALLET_GET_BALANCE:
-                pinCrypto.requirePinValidated();
-                ledgerStore.handleGetBalance(apdu);
+                ledgerStore.handleAuthorizePayment(apdu, pinCrypto, transientBuffer);
                 break;
             default:
                 ISOException.throwIt(ISO7816.SW_INS_NOT_SUPPORTED);

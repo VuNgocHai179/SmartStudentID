@@ -107,26 +107,11 @@ public class LocalCacheManager {
             record.setAttendanceCount(attCount);
         }
 
-        // 6. Query e-wallet balance from independent BankWalletApplet (AID ...07 01), then restore Campus applet
-        CardResponse walletResp = apduClient.openWalletWithKnownPin(pin);
-        if (walletResp != null) {
-            apduCount += 2;
-            if (walletResp.isSuccess()) {
-                CardResponse balResp = apduClient.sendApdu(ApduCommands.CLA_SMART_STUDENT,
-                        ApduCommands.INS_WALLET_GET_BALANCE, (byte) 0x00, (byte) 0x00, null);
-                apduCount++;
-                byte[] balData = balResp.getData();
-                if (balResp.isSuccess() && balData.length >= 4) {
-                    int balance = ((balData[0] & 0xFF) << 24)
-                            | ((balData[1] & 0xFF) << 16)
-                            | ((balData[2] & 0xFF) << 8)
-                            | (balData[3] & 0xFF);
-                    record.setWalletBalance(balance);
-                }
-            }
+        // 6. The chip keeps no wallet balance; keep the one the server last reported for this student
+        StudentCardRecord previous = encryptedCache.getStudentProfile();
+        if (previous != null && StudentCardRecord.idOf(previous).equalsIgnoreCase(StudentCardRecord.idOf(record))) {
+            record.setWalletBalance(previous.getWalletBalance());
         }
-        apduClient.selectCampusAppletWithPin(pin);
-        apduCount += 2;
 
         // Save into EncryptedSharedPreferences for subsequent fast loads
         encryptedCache.saveStudentProfile(record);

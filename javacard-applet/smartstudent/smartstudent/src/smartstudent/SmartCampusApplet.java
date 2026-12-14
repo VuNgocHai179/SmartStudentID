@@ -100,7 +100,7 @@ public class SmartCampusApplet extends Applet {
                 campusServiceManager.handleGetAcademicAndLibraryStatus(apdu);
                 break;
             case ApduConstants.INS_BORROW_OR_ATTENDANCE:
-                // Lending a book needs only the card on the counter reader; attendance still needs the PIN
+                // Lending or returning a book needs only a usable card on the counter reader; attendance still needs the PIN
                 if (buffer[ISO7816.OFFSET_P1] == ApduConstants.P1_ACTION_BORROW_BOOK) {
                     pinCryptoManager.requireCardUsable();
                 } else {
@@ -109,7 +109,7 @@ public class SmartCampusApplet extends Applet {
                 campusServiceManager.handleBorrowOrAttendance(apdu, pinCryptoManager, activityLogStore);
                 break;
             case ApduConstants.INS_RETURN_BOOK:
-                pinCryptoManager.requirePinValidated();
+                pinCryptoManager.requireCardUsable();
                 campusServiceManager.handleReturnBook(apdu, pinCryptoManager, activityLogStore);
                 break;
             case ApduConstants.INS_GET_ACTIVITY_LOG:

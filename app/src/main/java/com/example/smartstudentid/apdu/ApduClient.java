@@ -324,7 +324,7 @@ public class ApduClient {
         }
     }
 
-    private void endCardSession() {
+    private synchronized void endCardSession() {
         cardSession = null;
         activeSelectedAidHex = "";
     }
@@ -834,7 +834,7 @@ public class ApduClient {
         }
     }
 
-    /** The student's last borrow requests, newest first; null when the bridge is out of reach. */
+    /** The student's last borrow and return requests, newest first; null when the bridge is out of reach. */
     public List<LibraryRequestRecord> fetchMyLibraryRequests() {
         String resp = getJsonSilently("/api/library/requests");
         if (resp == null || resp.isEmpty()) return null;
@@ -855,16 +855,47 @@ public class ApduClient {
         return postJsonWithResult("/api/library/requests", body.toString());
     }
 
+    /** Asks the counter to take these borrowed copies back; completed once the student taps the card at the counter. */
+    public HttpJsonResult createLibraryReturnRequest(List<Integer> bookCodes) {
+        JsonObject body = new JsonObject();
+        body.addProperty("kind", "RETURN");
+        JsonArray codes = new JsonArray();
+        for (Integer code : bookCodes) codes.add(code);
+        body.add("bookCodes", codes);
+        return postJsonWithResult("/api/library/requests", body.toString());
+    }
+
     public HttpJsonResult cancelLibraryRequest(long requestId) {
         JsonObject body = new JsonObject();
         body.addProperty("requestId", requestId);
         return postJsonWithResult("/api/library/requests/cancel", body.toString());
     }
 
-    /** True when the bridge stored the transaction; the card has already applied it either way. */
-    public boolean syncWalletTransactionToServerDb(WalletTransactionRecord tx) {
-        if (tx == null) return false;
-        return postJsonWithResult("/api/wallet", gson.toJson(tx)).isOk();
+    /** The wallet account the server holds for the logged-in student: {studentId, balance, maxBalance, cardStatus}. */
+    public HttpJsonResult fetchWalletAccount() {
+        return getJsonWithResult("/api/wallet/account");
+    }
+
+    /**
+     * Pays a merchant from the wallet. The server has the card on the phone check the wallet PIN and sign the
+     * payment, checks the signature and debits the account; the answer carries balanceAfter and txRef.
+     */
+    public HttpJsonResult payWallet(String merchantCode, int amount, String note, String walletPin) {
+        return payWallet(merchantCode, amount, note, walletPin, null);
+    }
+
+    /** As above for a payment request: the server charges the request's merchant and amount, not the ones sent. */
+    public HttpJsonResult payWallet(String merchantCode, int amount, String note, String walletPin, String requestId) {
+        String request = requestId != null && !requestId.isEmpty()
+                ? ",\"requestId\":\"" + escapeJsonString(requestId) + "\"" : "";
+        return postJsonWithResult("/api/wallet/pay", "{\"merchantCode\":\"" + escapeJsonString(merchantCode)
+                + "\",\"amount\":" + amount + ",\"note\":\"" + escapeJsonString(note)
+                + "\",\"walletPin\":\"" + escapeJsonString(walletPin) + "\"" + request + "}");
+    }
+
+    /** The open payment requests the service counter sent to the logged-in student: {requests:[...]}. */
+    public HttpJsonResult fetchPaymentRequests() {
+        return getJsonWithResult("/api/wallet/payment-requests");
     }
 
     public List<WalletTransactionRecord> fetchWalletTransactionsByStudent(String studentId) {
@@ -998,7 +1029,7 @@ public class ApduClient {
                 + "\",\"otp\":\"" + escapeJsonString(otp) + "\"}");
     }
 
-    /** Online top-up orders of the logged-in student, with the amount paid but not on the card yet. */
+    /** Online top-up orders of the logged-in student, with the amount paid but not in the account yet. */
     public HttpJsonResult fetchTopUpOrders() {
         return getJsonWithResult("/api/wallet/topup-orders");
     }
@@ -1006,12 +1037,6 @@ public class ApduClient {
     /** Creates an order to pay through the payment gateway; the card is not touched. */
     public HttpJsonResult createTopUpOrder(long amount) {
         return postJsonWithResult("/api/wallet/topup-orders", "{\"amount\":" + amount + "}");
-    }
-
-    /** Asks the bridge to put the paid orders on the student's own card on the reader, after the Wallet PIN. */
-    public HttpJsonResult claimTopUpOrders(String walletPin) {
-        return postJsonWithResult("/api/wallet/topup-orders/claim",
-                "{\"walletPin\":\"" + escapeJsonString(walletPin) + "\"}");
     }
 
     private static final String NO_SERVER_JSON = "{\"message\":\"Không kết nối được máy chủ. "
@@ -1186,9 +1211,15 @@ public class ApduClient {
             readerProblem = identified ? null : cardPresent
                     ? "Thẻ trên đầu đọc chưa được cấp cho sinh viên nào." : CardResponse.NO_CARD_MESSAGE;
 
-            if (lastSeenTapEventId == -1L || "COUNTER".equals(cardSlotOf(obj))) {
+            if ("COUNTER".equals(cardSlotOf(obj))) {
                 lastSeenTapEventId = remoteTapId;
                 return false;
+            }
+            if (lastSeenTapEventId == -1L) {
+                // First answer from the bridge. Over a hotspot the app finds the PC some seconds after it starts, so
+                // a card already on the phone was put there for this app and counts as a tap.
+                lastSeenTapEventId = remoteTapId;
+                return identified;
             }
             if (remoteTapId > 0L && remoteTapId != lastSeenTapEventId) {
                 lastSeenTapEventId = remoteTapId;
@@ -1210,6 +1241,7 @@ public class ApduClient {
      * no bridge answers.
      */
     public long startPhoneCardWait(String purpose) {
+        endCardSession();
         HttpJsonResult res = postJsonWithResult("/api/card-wait", "{\"slot\":\"PHONE\",\"action\":\"START\",\"purpose\":\""
                 + escapeJsonString(purpose) + "\"}");
         if (!res.isOk()) return -1L;
@@ -1229,6 +1261,7 @@ public class ApduClient {
 
     /** Ends the phone's wait. When done, the virtual card on the phone is taken off as the student would. */
     public void finishPhoneCardWait(boolean done) {
+        if (done) endCardSession();
         postJsonSilently("/api/card-wait", "{\"slot\":\"PHONE\",\"action\":\"" + (done ? "DONE" : "CANCEL") + "\"}");
     }
 

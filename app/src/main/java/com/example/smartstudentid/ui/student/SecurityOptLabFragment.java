@@ -1,11 +1,8 @@
 package com.example.smartstudentid.ui.student;
 
 import com.example.smartstudentid.ui.CardSnapshot;
-import com.example.smartstudentid.ui.CardTapPrompt;
 import android.app.Activity;
 import android.app.Dialog;
-import android.content.ClipData;
-import android.content.ClipboardManager;
 import android.content.Context;
 import android.content.Intent;
 import android.content.res.ColorStateList;
@@ -42,13 +39,11 @@ import com.example.smartstudentid.model.WalletTransactionRecord;
 import com.example.smartstudentid.optimization.ApduThreadPool;
 import com.example.smartstudentid.security.CardPin;
 import com.example.smartstudentid.security.EncryptedCacheManager;
-import com.example.smartstudentid.security.RsaCardVerifier;
 import com.example.smartstudentid.wallet.MerchantPaymentQr;
 import com.example.smartstudentid.wallet.OnlineTopUp;
-import com.example.smartstudentid.wallet.WalletChipLog;
+import com.example.smartstudentid.wallet.WalletPayment;
 import com.example.smartstudentid.wallet.WalletHistoryGroups;
 import com.example.smartstudentid.wallet.WalletMonthlySummary;
-import com.example.smartstudentid.wallet.WalletPendingStore;
 import com.example.smartstudentid.wallet.WalletRules;
 import com.example.smartstudentid.wallet.WalletTxRef;
 import com.google.android.material.button.MaterialButton;
@@ -70,8 +65,9 @@ import java.util.TimeZone;
  * E-Wallet tab (Phân hệ Ví điện tử chuẩn Nghiệp vụ Ngân hàng & EMV Smart Card).
  * Features funding-source / merchant selection, banking limits (1,000 VND step,
  * 50,000,000 VND cap), 2-step transaction confirmation with PIN verification (0x10),
- * 13-byte canonical RSA-1024 receipt signing & verification (0x40/0x41/0x42),
- * balance masking, cashflow totals, and interactive bank statement ledger.
+ * The server holds the balance; to pay, the card on the phone checks the wallet PIN and RSA-signs the
+ * payment (INS 0x44) for the server, which debits once the signature checks out. Online top-ups go into the
+ * account as soon as the gateway confirms them. Also balance masking, cashflow totals and the statement ledger.
  */
 public class SecurityOptLabFragment extends Fragment {
 
@@ -103,16 +99,16 @@ public class SecurityOptLabFragment extends Fragment {
     private TextView tvWalletLastReceiptDetail;
     private TextView tvWalletLastReceiptSig;
 
-    private TextView tvTopUpStudentId;
     private LinearLayout llTopUpPending;
     private TextView tvTopUpPendingAmount;
-    private MaterialButton btnClaimTopUp;
     /** A card operation has the card; its own end takes the card off the phone, not the PIN dialog closing. */
-    private boolean cardOpInFlight;
+    private boolean paymentInFlight;
     private EditText etTopUpAmount;
     private MaterialButton btnCreateTopUpOrder;
     private TextView tvTopUpOrdersEmpty;
     private LinearLayout llTopUpOrders;
+    private LinearLayout llPaymentRequestsBox;
+    private LinearLayout llPaymentRequests;
     private boolean topUpBusy = false;
 
     private MaterialButton btnScanPaymentQr;
@@ -129,13 +125,27 @@ public class SecurityOptLabFragment extends Fragment {
     private LinearLayout llWalletTransactions;
 
     private EncryptedCacheManager encryptedCacheManager;
-    private WalletPendingStore pendingStore;
     private final List<WalletTransactionRecord> currentDisplaySource = new ArrayList<>();
     private ActivityResultLauncher<Intent> paymentScanLauncher;
 
     /** The payment request read from the merchant's QR; nothing can be paid before one is scanned. */
     @Nullable
     private MerchantPaymentQr scannedPayment;
+    /** Merchant of the payment whose confirmation and PIN entry are on screen. */
+    private String payingMerchantCode = "";
+    /** Payment request being paid; empty for a payment from a shared QR. */
+    private String payingRequestId = "";
+    /** Requests already announced in a popup, so each pops up once. */
+    private final java.util.Set<String> announcedRequests = new java.util.HashSet<>();
+    private final android.os.Handler requestPoll = new android.os.Handler(android.os.Looper.getMainLooper());
+    private final Runnable requestPollTick = new Runnable() {
+        @Override
+        public void run() {
+            loadPaymentRequests();
+            requestPoll.postDelayed(this, REQUEST_POLL_MS);
+        }
+    };
+    private static final long REQUEST_POLL_MS = 4000L;
     private String activeFilter = FILTER_ALL;
     private boolean balanceMasked = false;
     private int currentLiveBalance = 0;
@@ -173,7 +183,6 @@ public class SecurityOptLabFragment extends Fragment {
     public void onViewCreated(@NonNull View view, @Nullable Bundle savedInstanceState) {
         super.onViewCreated(view, savedInstanceState);
         encryptedCacheManager = EncryptedCacheManager.getInstance(requireContext());
-        pendingStore = new WalletPendingStore(encryptedCacheManager.getRawSharedPreferences());
 
         bindViews(view);
         setupListeners(view);
@@ -190,10 +199,117 @@ public class SecurityOptLabFragment extends Fragment {
         if (encryptedCacheManager != null) {
             bindCachedHeader();
             showCachedBalanceState();
+            refreshAccount(false);
             loadWalletTransactions();
             // Coming back from the payment page: show whether the gateway confirmed the payment
             loadTopUpOrders(false);
+            // Payment requests from the service counter appear while this tab is open
+            requestPoll.removeCallbacks(requestPollTick);
+            requestPoll.post(requestPollTick);
         }
+    }
+
+    @Override
+    public void onPause() {
+        requestPoll.removeCallbacks(requestPollTick);
+        super.onPause();
+    }
+
+    // ---------------------------------------------------------------- payment requests from the counter
+
+    private void loadPaymentRequests() {
+        if (llPaymentRequests == null || getCurrentStudentId().isEmpty()) return;
+        ApduThreadPool.getInstance().execute(
+                () -> ApduClient.getInstance().fetchPaymentRequests(),
+                (res, mainBlockedMs, totalMs) -> {
+                    if (!isAdded() || res == null || !res.isOk()) return;
+                    List<WalletPayment.PaymentRequest> open = WalletPayment.parseRequests(res.body);
+                    if (open != null) renderPaymentRequests(open);
+                });
+    }
+
+    private void renderPaymentRequests(List<WalletPayment.PaymentRequest> open) {
+        llPaymentRequests.removeAllViews();
+        llPaymentRequestsBox.setVisibility(open.isEmpty() ? View.GONE : View.VISIBLE);
+        float density = getResources().getDisplayMetrics().density;
+        SimpleDateFormat fmt = new SimpleDateFormat("HH:mm", Locale.getDefault());
+        WalletPayment.PaymentRequest fresh = null;
+        for (WalletPayment.PaymentRequest r : open) {
+            LinearLayout row = new LinearLayout(requireContext());
+            row.setOrientation(LinearLayout.HORIZONTAL);
+            row.setGravity(Gravity.CENTER_VERTICAL);
+            row.setPadding(0, (int) (10 * density), 0, 0);
+
+            TextView tv = new TextView(requireContext());
+            tv.setText(formatVnd(r.amount) + " • " + r.merchantName
+                    + (r.note.isEmpty() ? "" : "\n" + r.note)
+                    + "\nĐơn " + r.requestId + " • Hết hạn " + fmt.format(new Date(r.expiresAt * 1000L)));
+            tv.setTextSize(12f);
+            tv.setTextColor(ContextCompat.getColor(requireContext(), R.color.slate_900));
+            tv.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+            row.addView(tv);
+
+            // Two separate ways to pay: the QR flow on the phone with the wallet PIN, or the card at the counter's POS
+            LinearLayout actions = new LinearLayout(requireContext());
+            actions.setOrientation(LinearLayout.VERTICAL);
+            MaterialButton byPin = new MaterialButton(requireContext());
+            byPin.setText("Trả bằng QR (nhập PIN)");
+            byPin.setTextSize(12f);
+            byPin.setAllCaps(false);
+            byPin.setOnClickListener(v -> payRequest(r));
+            actions.addView(byPin);
+            MaterialButton byCard = new MaterialButton(requireContext(), null,
+                    com.google.android.material.R.attr.materialButtonOutlinedStyle);
+            byCard.setText("Dùng thẻ tại quầy");
+            byCard.setTextSize(12f);
+            byCard.setAllCaps(false);
+            byCard.setOnClickListener(v -> showPayAtCounterDialog(r));
+            actions.addView(byCard);
+            row.addView(actions);
+            llPaymentRequests.addView(row);
+            if (fresh == null && !announcedRequests.contains(r.requestId)) fresh = r;
+        }
+        for (WalletPayment.PaymentRequest r : open) announcedRequests.add(r.requestId);
+        if (fresh != null && !isProcessing && !paymentInFlight) showPaymentRequestDialog(fresh);
+    }
+
+    private void showPaymentRequestDialog(WalletPayment.PaymentRequest r) {
+        SimpleDateFormat fmt = new SimpleDateFormat("HH:mm", Locale.getDefault());
+        SmartDialog.create(requireContext())
+                .icon(R.drawable.ic_bolt, SmartDialog.Tone.AMBER)
+                .title("Có đơn thanh toán mới")
+                .subtitle(r.merchantName)
+                .infoRow("Số tiền", formatVnd(r.amount), true)
+                .infoRow("Nội dung", r.note.isEmpty() ? "Thanh toán " + r.merchantName : r.note, false)
+                .infoRow("Mã đơn", r.requestId, false)
+                .infoRow("Hết hạn", fmt.format(new Date(r.expiresAt * 1000L)), false)
+                .message("Trả ngay trên điện thoại bằng PIN Ví, hoặc để sau và đưa thẻ vào máy POS tại quầy.")
+                .secondary("Để sau", null)
+                .primary("Trả bằng PIN Ví", x -> {
+                    payRequest(r);
+                    return true;
+                })
+                .show();
+    }
+
+    /** The card pays only at the counter's POS: the phone just tells the student what to do there. */
+    private void showPayAtCounterDialog(WalletPayment.PaymentRequest r) {
+        SmartDialog.create(requireContext())
+                .icon(R.drawable.ic_nav_card, SmartDialog.Tone.AMBER)
+                .title("Thanh toán bằng thẻ tại quầy")
+                .subtitle(r.merchantName)
+                .infoRow("Số tiền", formatVnd(r.amount), true)
+                .infoRow("Mã đơn", r.requestId, false)
+                .message("Đưa thẻ vào máy POS tại quầy. Nhân viên bấm Thu bằng thẻ (POS) cho đơn này, "
+                        + "bạn nhập PIN Ví trên máy POS. Không cần áp thẻ vào điện thoại; đơn tự biến mất khi đã trả.")
+                .primary("Đã hiểu", null)
+                .show();
+    }
+
+    private void payRequest(WalletPayment.PaymentRequest r) {
+        if (!isAdded()) return;
+        applyScannedPayment(r.toPayment());
+        handlePayClick();
     }
 
     private void bindViews(View view) {
@@ -221,14 +337,14 @@ public class SecurityOptLabFragment extends Fragment {
         tvWalletLastReceiptDetail = view.findViewById(R.id.tvWalletLastReceiptDetail);
         tvWalletLastReceiptSig = view.findViewById(R.id.tvWalletLastReceiptSig);
 
-        tvTopUpStudentId = view.findViewById(R.id.tvTopUpStudentId);
         llTopUpPending = view.findViewById(R.id.llTopUpPending);
         tvTopUpPendingAmount = view.findViewById(R.id.tvTopUpPendingAmount);
-        btnClaimTopUp = view.findViewById(R.id.btnClaimTopUp);
         etTopUpAmount = view.findViewById(R.id.etTopUpAmount);
         btnCreateTopUpOrder = view.findViewById(R.id.btnCreateTopUpOrder);
         tvTopUpOrdersEmpty = view.findViewById(R.id.tvTopUpOrdersEmpty);
         llTopUpOrders = view.findViewById(R.id.llTopUpOrders);
+        llPaymentRequestsBox = view.findViewById(R.id.llPaymentRequestsBox);
+        llPaymentRequests = view.findViewById(R.id.llPaymentRequests);
 
         btnScanPaymentQr = view.findViewById(R.id.btnScanPaymentQr);
         tvSelectedMerchant = view.findViewById(R.id.tvSelectedMerchant);
@@ -251,8 +367,7 @@ public class SecurityOptLabFragment extends Fragment {
             renderBalanceText();
         });
 
-        btnSyncWalletBalance.setOnClickListener(v -> CardTapPrompt.require(requireContext(),
-                "Đọc số dư ví trên thẻ", () -> syncBalanceFromCard(true, true)));
+        btnSyncWalletBalance.setOnClickListener(v -> refreshAccount(true));
         btnChangeWalletPin.setOnClickListener(v -> showChangeWalletPinDialog());
         view.findViewById(R.id.tvForgotWalletPin).setOnClickListener(v -> showForgotWalletPin());
 
@@ -262,7 +377,6 @@ public class SecurityOptLabFragment extends Fragment {
             }
         });
 
-        view.findViewById(R.id.btnCopyTopUpId).setOnClickListener(v -> copyTopUpId());
         int[][] quick = {
                 {R.id.btnTopUpQuick50, 50_000}, {R.id.btnTopUpQuick100, 100_000},
                 {R.id.btnTopUpQuick200, 200_000}, {R.id.btnTopUpQuick500, 500_000}
@@ -276,8 +390,6 @@ public class SecurityOptLabFragment extends Fragment {
         }
         btnCreateTopUpOrder.setOnClickListener(v -> handleCreateTopUpOrder());
         view.findViewById(R.id.btnRefreshTopUpOrders).setOnClickListener(v -> loadTopUpOrders(true));
-        btnClaimTopUp.setOnClickListener(v -> CardTapPrompt.require(requireContext(),
-                "Nạp tiền đã thanh toán vào thẻ", this::showClaimTopUpPinPopup));
         btnScanPaymentQr.setOnClickListener(v -> {
             Intent intent = new Intent(requireContext(), QrScannerActivity.class);
             intent.putExtra(QrScannerActivity.EXTRA_SCAN_MODE, QrScannerActivity.MODE_PAYMENT);
@@ -289,19 +401,6 @@ public class SecurityOptLabFragment extends Fragment {
         btnFilterCredit.setOnClickListener(v -> setHistoryFilter(FILTER_CREDIT));
         btnFilterDebit.setOnClickListener(v -> setHistoryFilter(FILTER_DEBIT));
         btnRefreshWalletHistory.setOnClickListener(v -> loadWalletTransactions());
-    }
-
-    private void copyTopUpId() {
-        String id = getCurrentStudentId();
-        if (id.isEmpty()) {
-            Toast.makeText(requireContext(), StudentCardRecord.NO_PROFILE_MESSAGE, Toast.LENGTH_LONG).show();
-            return;
-        }
-        ClipboardManager cm = (ClipboardManager) requireContext().getSystemService(Context.CLIPBOARD_SERVICE);
-        if (cm != null) {
-            cm.setPrimaryClip(ClipData.newPlainText("Mã nạp tiền", id));
-            Toast.makeText(requireContext(), "Đã sao chép mã " + id, Toast.LENGTH_SHORT).show();
-        }
     }
 
     // ---------------------------------------------------------------- online top-up (payment gateway)
@@ -349,10 +448,9 @@ public class SecurityOptLabFragment extends Fragment {
                 .infoRow("Nội dung chuyển khoản", order.transferContent, true)
                 .infoRow("Số tiền", formatVnd(order.amount), true)
                 .infoRow("Hạn thanh toán", expires, false)
-                .message("Thanh toán xong, bấm \"Nạp vào thẻ\" rồi áp thẻ sinh viên vào điện thoại.");
+                .message("Thanh toán xong, tiền tự vào ví, không cần chạm thẻ.");
         if (order.canOpenPaymentPage()) {
-            d.note("Cổng thanh toán THỬ NGHIỆM, không chuyển tiền thật.")
-                    .secondary("Đóng", null)
+            d.secondary("Đóng", null)
                     .primary("Mở cổng thanh toán", x -> {
                         openPaymentPage(order);
                         return true;
@@ -396,21 +494,21 @@ public class SecurityOptLabFragment extends Fragment {
                     }
                     OnlineTopUp.Listing listing = OnlineTopUp.parseListing(res.body);
                     renderTopUpOrders(listing);
+                    // Paid orders have gone into the account by now
+                    refreshAccount(false);
+                    loadWalletTransactions();
                     if (showToast) {
-                        Toast.makeText(requireContext(), listing.needsClaim()
-                                ? "Đã nhận thanh toán. Bấm \"Nạp vào thẻ\" rồi áp thẻ vào điện thoại."
-                                : "Chưa có khoản thanh toán mới.", Toast.LENGTH_SHORT).show();
+                        Toast.makeText(requireContext(), listing.hasPaidNotCredited()
+                                ? "Có khoản đã thanh toán chưa vào ví vì ví đã gần hạn mức 50.000.000 đ."
+                                : "Đã cập nhật lệnh nạp.", Toast.LENGTH_SHORT).show();
                     }
                 });
     }
 
     private void renderTopUpOrders(OnlineTopUp.Listing listing) {
-        llTopUpPending.setVisibility(listing.needsClaim() ? View.VISIBLE : View.GONE);
-        String pending = "Tiền chờ nạp vào thẻ: " + formatVnd(listing.pendingAmount);
-        if (listing.unknownCount > 0) {
-            pending += "\n" + listing.unknownCount + " lệnh mất kết nối khi nạp, sẽ được đối soát với thẻ";
-        }
-        tvTopUpPendingAmount.setText(pending);
+        llTopUpPending.setVisibility(listing.hasPaidNotCredited() ? View.VISIBLE : View.GONE);
+        tvTopUpPendingAmount.setText("Đã thanh toán " + formatVnd(listing.pendingAmount)
+                + " nhưng chưa vào ví vì số dư sẽ vượt hạn mức 50.000.000 đ. Tiền vào ví khi còn chỗ.");
 
         llTopUpOrders.removeAllViews();
         int shown = Math.min(5, listing.orders.size());
@@ -461,129 +559,18 @@ public class SecurityOptLabFragment extends Fragment {
     private void setTopUpBusy(boolean busy) {
         topUpBusy = busy;
         btnCreateTopUpOrder.setEnabled(!busy);
-        btnClaimTopUp.setEnabled(!busy && !isProcessing);
-    }
-
-    private void showClaimTopUpPinPopup() {
-        if (!isAdded() || topUpBusy) return;
-        if (isProcessing) {
-            Toast.makeText(requireContext(), "Đang xử lý giao dịch, vui lòng chờ...", Toast.LENGTH_SHORT).show();
-            return;
-        }
-        View popupView = LayoutInflater.from(requireContext()).inflate(R.layout.dialog_pin_pad, null, false);
-        Dialog pinDialog = new Dialog(requireContext());
-        pinDialog.requestWindowFeature(Window.FEATURE_NO_TITLE);
-        pinDialog.setContentView(popupView);
-        pinDialog.setCancelable(true);
-        if (pinDialog.getWindow() != null) {
-            pinDialog.getWindow().setBackgroundDrawable(new ColorDrawable(Color.TRANSPARENT));
-            int width = Math.round(getResources().getDisplayMetrics().widthPixels * 0.90f);
-            pinDialog.getWindow().setLayout(width, ViewGroup.LayoutParams.WRAP_CONTENT);
-        }
-        TextView tvTitle = popupView.findViewById(R.id.tvPinPopupTitle);
-        TextView tvSubtitle = popupView.findViewById(R.id.tvPinPopupSubtitle);
-        TextView tvError = popupView.findViewById(R.id.tvPinPopupError);
-        LinearLayout dotsContainer = popupView.findViewById(R.id.pinDotsContainer);
-        tvTitle.setText("Nạp tiền đã thanh toán vào thẻ");
-        tvSubtitle.setText("Giữ thẻ áp vào điện thoại rồi nhập PIN Ví");
-        renderWalletPinDots(dotsContainer, 0);
-
-        final char[] typedPin = new char[CardPin.LENGTH];
-        final int[] typedPinLen = {0};
-        final boolean[] submitting = {false};
-        int[] digitIds = {
-                R.id.btnPin0, R.id.btnPin1, R.id.btnPin2, R.id.btnPin3, R.id.btnPin4,
-                R.id.btnPin5, R.id.btnPin6, R.id.btnPin7, R.id.btnPin8, R.id.btnPin9
-        };
-        for (int i = 0; i < digitIds.length; i++) {
-            final char digitChar = (char) ('0' + i);
-            popupView.findViewById(digitIds[i]).setOnClickListener(v -> {
-                if (submitting[0] || typedPinLen[0] >= CardPin.LENGTH) return;
-                typedPin[typedPinLen[0]++] = digitChar;
-                tvError.setText("");
-                renderWalletPinDots(dotsContainer, typedPinLen[0]);
-                if (typedPinLen[0] == CardPin.LENGTH) {
-                    submitting[0] = true;
-                    String pin = new String(typedPin, 0, typedPinLen[0]);
-                    java.util.Arrays.fill(typedPin, '\0');
-                    typedPinLen[0] = 0;
-                    executeTopUpClaim(pin, pinDialog, dotsContainer, tvError, submitting);
-                }
-            });
-        }
-        popupView.findViewById(R.id.btnPinBackspace).setOnClickListener(v -> {
-            if (submitting[0] || typedPinLen[0] == 0) return;
-            typedPin[--typedPinLen[0]] = '\0';
-            renderWalletPinDots(dotsContainer, typedPinLen[0]);
-        });
-        popupView.findViewById(R.id.btnClosePinPopup).setOnClickListener(v -> {
-            // Once sent, the claim runs to its end on the bridge; closing only hides the keypad
-            pinDialog.dismiss();
-        });
-        pinDialog.setOnDismissListener(d -> {
-            java.util.Arrays.fill(typedPin, '\0');
-            typedPinLen[0] = 0;
-            // Given up before the claim was sent; a running claim takes the card off itself
-            if (!cardOpInFlight) CardTapPrompt.release();
-        });
-        com.example.smartstudentid.security.BaseSecureActivity.applyWindowFlagSecure(pinDialog.getWindow(), true);
-        pinDialog.show();
-    }
-
-    /** The bridge checks the PIN on the card and writes each paid order with an issuer-approved credit. */
-    private void executeTopUpClaim(String pin, Dialog pinDialog, LinearLayout dotsContainer,
-                                   TextView tvError, boolean[] submitting) {
-        tvError.setText("Đang nạp tiền vào thẻ, giữ thẻ áp vào điện thoại...");
-        cardOpInFlight = true;
-        setTopUpBusy(true);
-        setProcessingState(true, null);
-        ApduThreadPool.getInstance().execute(
-                () -> ApduClient.getInstance().claimTopUpOrders(pin),
-                (res, mainBlockedMs, totalMs) -> {
-                    if (!isAdded()) return;
-                    setTopUpBusy(false);
-                    setProcessingState(false, null);
-                    OnlineTopUp.ClaimResult r = res != null ? OnlineTopUp.parseClaim(res.body) : null;
-                    if (r != null && r.isWrongPin() && pinDialog.isShowing()) {
-                        cardOpInFlight = false;
-                        submitting[0] = false;
-                        renderWalletPinDots(dotsContainer, 0);
-                        tvError.setText(r.message.isEmpty() ? "Sai PIN Ví." : r.message);
-                        return;
-                    }
-                    if (pinDialog.isShowing()) pinDialog.dismiss();
-                    cardOpInFlight = false;
-
-                    if (r != null && !r.applied.isEmpty()) {
-                        if (r.balanceAfter >= 0) {
-                            currentLiveBalance = (int) r.balanceAfter;
-                            CardSnapshot.saveBalance(requireContext(), currentLiveBalance);
-                            renderBalanceText();
-                        }
-                        CardTapPrompt.release();
-                        tvWalletSyncBadge.setText("● Đang hoạt động");
-                        String extra = r.ok ? "" : "\n" + r.message;
-                        Toast.makeText(requireContext(), "Đã nạp +" + formatVnd(r.appliedTotal())
-                                + " vào thẻ (" + r.applied.size() + " lệnh)." + extra, Toast.LENGTH_LONG).show();
-                    } else {
-                        String msg = r != null && !r.message.isEmpty() ? r.message
-                                : res != null ? res.extractMessage("Chưa nạp được tiền vào thẻ, vui lòng thử lại.")
-                                : "Chưa nạp được tiền vào thẻ, vui lòng thử lại.";
-                        Toast.makeText(requireContext(), msg, Toast.LENGTH_LONG).show();
-                        syncBalanceFromCard(false, true);
-                    }
-                    loadWalletTransactions();
-                    loadTopUpOrders(false);
-                });
     }
 
     private void applyScannedPayment(MerchantPaymentQr qr) {
         scannedPayment = qr;
         tvSelectedMerchant.setText("Đơn vị nhận: " + qr.merchantName + "\nMã đơn vị: " + qr.merchantCode
-                + (qr.hasFixedAmount() ? " • Số tiền do đơn vị đặt" : " • Bạn tự nhập số tiền"));
+                + (qr.isRequest() ? " • Đơn " + qr.requestId
+                : qr.hasFixedAmount() ? " • Số tiền do đơn vị đặt" : " • Bạn tự nhập số tiền"));
         etWalletDebitAmount.setEnabled(!qr.hasFixedAmount());
         etWalletDebitAmount.setText(qr.hasFixedAmount() ? String.valueOf(qr.amount) : "");
         etWalletDebitNote.setText(qr.note);
+        // The counter set the note of a request; the server charges what the request says
+        etWalletDebitNote.setEnabled(!qr.isRequest());
         btnWalletDebit.setEnabled(!isProcessing);
         if (!qr.hasFixedAmount()) etWalletDebitAmount.requestFocus();
     }
@@ -594,6 +581,7 @@ public class SecurityOptLabFragment extends Fragment {
         etWalletDebitAmount.setText("");
         etWalletDebitAmount.setEnabled(false);
         etWalletDebitNote.setText("");
+        etWalletDebitNote.setEnabled(true);
         btnWalletDebit.setEnabled(false);
     }
 
@@ -629,7 +617,6 @@ public class SecurityOptLabFragment extends Fragment {
         currentLiveBalance = (rec != null) ? rec.getWalletBalance() : 0;
 
         tvWalletAccountNumber.setText("Số tài khoản: " + (id.isEmpty() ? "—" : id));
-        tvTopUpStudentId.setText(id.isEmpty() ? "—" : id);
         tvWalletOwnerInfo.setText("Chủ ví: " + name);
         renderBalanceText();
     }
@@ -661,6 +648,8 @@ public class SecurityOptLabFragment extends Fragment {
         }
         String customNote = etWalletDebitNote.getText().toString().trim();
         String desc = customNote.isEmpty() ? ("Thanh toán " + payment.merchantName) : customNote;
+        payingMerchantCode = payment.merchantCode;
+        payingRequestId = payment.requestId;
         showBankConfirmationDialog(false, (int) rawAmount, payment.merchantName, desc);
     }
 
@@ -718,7 +707,7 @@ public class SecurityOptLabFragment extends Fragment {
                 false);
         addLedgerSummaryRow(llRows, "Nội dung", description, false);
 
-        // The card would refuse it with 6985 anyway; do not ask for the PIN for a payment that cannot go through
+        // The server would refuse it anyway; do not ask for the PIN for a payment that cannot go through
         boolean insufficient = !isCredit && !WalletRules.canAfford(currentLiveBalance, amount);
         tvWarn.setVisibility(insufficient ? View.VISIBLE : View.GONE);
         if (insufficient) {
@@ -731,12 +720,11 @@ public class SecurityOptLabFragment extends Fragment {
         btnCancel.setOnClickListener(dismissListener);
         btnProceed.setOnClickListener(v -> {
             dialog.dismiss();
-            // Like a card terminal: the card goes on the phone first, then the student types the wallet PIN
-            CardTapPrompt.require(requireContext(), (isCredit ? "Nạp " : "Thanh toán ") + formatVnd(amount),
-                    () -> showWalletPinKeypadPopup(isCredit, amount, counterparty, description));
+            // QR payment: the wallet PIN alone approves it on the server; the card is used only at the POS
+            showWalletPinKeypadPopup(isCredit, amount, counterparty, description);
         });
 
-        com.example.smartstudentid.security.BaseSecureActivity.applyWindowFlagSecure(dialog.getWindow(), true);
+        com.example.smartstudentid.security.BaseSecureActivity.applyDialogFlagSecure(getActivity(), dialog);
         dialog.show();
     }
 
@@ -812,10 +800,8 @@ public class SecurityOptLabFragment extends Fragment {
             submitting[0] = false;
             java.util.Arrays.fill(typedPin, '\0');
             typedPinLen[0] = 0;
-            // Given up before the card was used; a running operation takes the card off itself
-            if (!cardOpInFlight) CardTapPrompt.release();
         });
-        com.example.smartstudentid.security.BaseSecureActivity.applyWindowFlagSecure(pinDialog.getWindow(), true);
+        com.example.smartstudentid.security.BaseSecureActivity.applyDialogFlagSecure(getActivity(), pinDialog);
         pinDialog.show();
     }
 
@@ -867,6 +853,10 @@ public class SecurityOptLabFragment extends Fragment {
         parent.addView(row);
     }
 
+    /**
+     * Sends the QR payment to the server, which checks the wallet PIN against the salted hash it keeps and debits the
+     * account. No card is used: paying with the card is done at the counter's POS.
+     */
     private void executeWalletOperation(boolean isCredit, int amount, String counterparty,
                                         String description, String pin,
                                         @Nullable Dialog pinDialog, @Nullable LinearLayout dotsContainer,
@@ -874,128 +864,26 @@ public class SecurityOptLabFragment extends Fragment {
         if (tvPinError != null) {
             tvPinError.setText("Đang xác thực mã PIN Ví...");
         }
-        cardOpInFlight = true;
+        paymentInFlight = true;
         setProcessingState(true, null);
+        String merchantCode = payingMerchantCode;
+        String requestId = payingRequestId;
+        String studentId = getCurrentStudentId();
 
         ApduThreadPool.getInstance().execute(() -> {
-            long startMs = System.currentTimeMillis();
-            ApduClient client = ApduClient.getInstance();
-
-            // 1. Select BankWalletApplet (AID ...07 01) and verify independent Wallet PIN (INS 0x10)
-            CardResponse selected = client.selectWalletApplet();
-            if (!selected.isSuccess()) {
-                return WalletOpResult.failure("Chưa có giao dịch nào. "
-                        + selected.failureMessage("Không đọc được ví trên thẻ."));
+            ApduClient.HttpJsonResult res = ApduClient.getInstance().payWallet(merchantCode, amount, description, pin,
+                    requestId);
+            WalletPayment.Result r = WalletPayment.parse(res.body);
+            if (r == null || !r.ok) {
+                String msg = r != null && !r.message.isEmpty() ? r.message
+                        : res.extractMessage("Thanh toán không thành công, vui lòng thử lại.");
+                return r != null && r.isWrongPin() ? WalletOpResult.retryPin(msg) : WalletOpResult.failure(msg);
             }
-            CardResponse pinResp = client.sendApdu(
-                    ApduCommands.CLA_SMART_STUDENT,
-                    ApduCommands.INS_VERIFY_PIN,
-                    (byte) 0x00,
-                    (byte) 0x00,
-                    pin.getBytes(StandardCharsets.UTF_8)
-            );
-            if (!pinResp.isSuccess()) {
-                if (pinResp.isCardLocked()) {
-                    return WalletOpResult.failure(WalletRules.LOCKED_MESSAGE);
-                }
-                int tries = pinResp.getRemainingPinTries();
-                if (tries >= 0) {
-                    return WalletOpResult.wrongPin(tries);
-                }
-                return WalletOpResult.failure("Chưa có giao dịch nào. "
-                        + pinResp.failureMessage("Xác thực mã PIN Ví thất bại."));
-            }
-            client.setTransientWalletPin(pin);
-
-            // 2. Capture balanceBefore right from card (INS 0x42) before mutation
-            StudentCardRecord cached = encryptedCacheManager.getStudentProfile();
-            int balanceBefore = cached != null ? cached.getWalletBalance() : currentLiveBalance;
-            CardResponse preBalResp = client.sendApdu(
-                    ApduCommands.CLA_SMART_STUDENT,
-                    ApduCommands.INS_WALLET_GET_BALANCE,
-                    (byte) 0x00,
-                    (byte) 0x00,
-                    null
-            );
-            if (preBalResp.isSuccess() && preBalResp.getData().length >= 4) {
-                balanceBefore = decodeBalance4Bytes(preBalResp.getData());
-            }
-
-            // 3. Send APDU 0x40 / 0x41 with [amount 4B][timestamp 4B]
-            long tsSec = System.currentTimeMillis() / 1000L;
-            int tsInt = (int) tsSec;
-            byte[] apduPayload = encodeTwoInts(amount, tsInt);
-            byte ins = isCredit ? ApduCommands.INS_WALLET_CREDIT : ApduCommands.INS_WALLET_DEBIT;
-            CardResponse opResp = client.sendApdu(
-                    ApduCommands.CLA_SMART_STUDENT,
-                    ins,
-                    (byte) 0x00,
-                    (byte) 0x00,
-                    apduPayload
-            );
-            if (opResp.getSw() == ApduCommands.SW_CONDITIONS_NOT_SATISFIED) {
-                return WalletOpResult.failure(isCredit
-                        ? "Thẻ đã bị thu hồi hoặc hết hạn, không thể thực hiện giao dịch ví."
-                        : "Số dư trong ví không đủ để thanh toán " + formatVnd(amount) + ".");
-            }
-            if (opResp.getSw() == ApduCommands.SW_FILE_FULL) {
-                return WalletOpResult.failure("Số dư ví vượt quá hạn mức tối đa 50.000.000 đ.");
-            }
-            if (opResp.isResultUnknown()) {
-                return reconcileLostAnswer(client, isCredit, amount, counterparty, description, pin,
-                        balanceBefore, tsSec, cached, startMs);
-            }
-            if (!opResp.isSuccess()) {
-                return WalletOpResult.failure(opResp.failureMessage("Giao dịch không thành công, vui lòng thử lại."));
-            }
-
-            // 4. Query authoritative post-transaction balance via INS 0x42
-            CardResponse postBalResp = client.sendApdu(
-                    ApduCommands.CLA_SMART_STUDENT,
-                    ApduCommands.INS_WALLET_GET_BALANCE,
-                    (byte) 0x00,
-                    (byte) 0x00,
-                    null
-            );
-            int balanceAfter = (postBalResp.isSuccess() && postBalResp.getData().length >= 4)
-                    ? decodeBalance4Bytes(postBalResp.getData())
-                    : Math.max(0, isCredit ? (balanceBefore + amount) : (balanceBefore - amount));
-
-            // 5. Verify canonical 13-byte RSA-1024 receipt: [INS 1B][Amount 4B][BalanceAfter 4B][Timestamp 4B]
-            byte[] sigBytes = opResp.getData();
-            String sigHex = ApduCommands.bytesToHex(sigBytes);
-            byte[] canonicalReceipt = ApduCommands.buildCanonicalWalletReceipt(ins, amount, balanceAfter, tsInt);
-            boolean rsaVerified = verifyCardTransactionSignature(client, canonicalReceipt, sigBytes);
-
-            String studentId = getCurrentStudentId();
-            if (cached != null) {
-                cached.setWalletBalance(balanceAfter);
-                encryptedCacheManager.saveStudentProfile(cached);
-            }
-
-            String txRef = WalletTxRef.of(studentId, isCredit, amount, tsSec & 0xFFFFFFFFL);
-            WalletTransactionRecord tx = new WalletTransactionRecord(
-                    studentId,
-                    isCredit ? FILTER_CREDIT : FILTER_DEBIT,
-                    amount,
-                    balanceBefore,
-                    balanceAfter,
-                    txRef,
-                    counterparty,
-                    description,
-                    tsSec & 0xFFFFFFFFL,
-                    sigHex,
-                    rsaVerified
-            );
-            boolean serverSynced = client.syncWalletTransactionToServerDb(tx);
-            if (!serverSynced) {
-                // Keep the signed receipt so it is sent again on the next refresh, even after a restart
-                tx.setSyncState(WalletTransactionRecord.SYNC_PENDING_UPLOAD);
-                pendingStore.add(tx);
-            }
-
-            long elapsedMs = System.currentTimeMillis() - startMs;
-            return WalletOpResult.success(tx, balanceAfter, rsaVerified, opResp.getSwHex(), elapsedMs, serverSynced);
+            long ts = nowSeconds();
+            WalletTransactionRecord tx = new WalletTransactionRecord(studentId, FILTER_DEBIT, amount,
+                    (int) r.balanceBefore, (int) r.balanceAfter, r.txRef,
+                    r.merchant.isEmpty() ? counterparty : r.merchant, description, ts, "", true);
+            return WalletOpResult.success(tx, (int) r.balanceAfter);
         }, (result, mainBlockedMs, totalMs) -> {
             if (submitting != null && submitting.length > 0) {
                 submitting[0] = false;
@@ -1003,9 +891,8 @@ public class SecurityOptLabFragment extends Fragment {
             if (!isAdded()) return;
             setProcessingState(false, null);
 
-            if (result != null && !result.success && result.remainingPinTries >= 0
-                    && pinDialog != null && pinDialog.isShowing()) {
-                cardOpInFlight = false;
+            if (result != null && result.retryPin && pinDialog != null && pinDialog.isShowing()) {
+                paymentInFlight = false;
                 renderWalletPinDots(dotsContainer, 0);
                 if (tvPinError != null) {
                     tvPinError.setText(result.errorMessage);
@@ -1016,141 +903,34 @@ public class SecurityOptLabFragment extends Fragment {
             if (pinDialog != null && pinDialog.isShowing()) {
                 pinDialog.dismiss();
             }
-            cardOpInFlight = false;
+            paymentInFlight = false;
 
-            if (result == null) {
-                CardTapPrompt.release();
-                tvWalletStatus.setVisibility(View.GONE);
-                Toast.makeText(requireContext(), "Giao dịch thất bại, vui lòng thử lại.", Toast.LENGTH_SHORT).show();
-                return;
-            }
-            if (!result.success) {
+            if (result == null || !result.success) {
                 tvWalletSyncBadge.setText("● Không thành công");
                 tvWalletStatus.setVisibility(View.GONE);
-                Toast.makeText(requireContext(), result.errorMessage, Toast.LENGTH_LONG).show();
-                syncBalanceFromCard(false, true);
+                Toast.makeText(requireContext(), result != null ? result.errorMessage
+                        : "Giao dịch thất bại, vui lòng thử lại.", Toast.LENGTH_LONG).show();
+                // A lost answer may still have been charged: show what the server holds
+                refreshAccount(false);
+                loadWalletTransactions();
+                loadPaymentRequests();
                 return;
             }
 
             currentLiveBalance = result.newBalance;
             CardSnapshot.saveBalance(requireContext(), currentLiveBalance);
-            CardTapPrompt.release();
             renderBalanceText();
-            // The card has applied the transaction; the bridge may not have recorded it
-            tvWalletSyncBadge.setText(result.serverSynced ? "● Đang hoạt động" : "● Chờ đồng bộ máy chủ");
+            tvWalletSyncBadge.setText("● Đang hoạt động");
             tvWalletStatus.setVisibility(View.GONE);
 
             lastCompletedTx = result.tx;
             showReceiptBanner(result);
-
-            if (!result.tx.isCredit()) {
-                resetPaymentForm();
-            }
-
+            resetPaymentForm();
             loadWalletTransactions();
-            String syncState = result.tx.getSyncState();
-            String note;
-            if (WalletTransactionRecord.SYNC_PENDING_RECONCILE.equals(syncState)) {
-                note = ". Mất kết nối giữa chừng nhưng chip đã ghi giao dịch; biên lai đang chờ đối soát.";
-            } else if (WalletTransactionRecord.SYNC_PENDING_UPLOAD.equals(syncState)) {
-                note = ". Thẻ đã ghi giao dịch; biên lai sẽ được gửi lại lên máy chủ khi có kết nối.";
-            } else {
-                note = "";
-            }
-            Toast.makeText(requireContext(),
-                    (result.tx.isCredit() ? "Nạp +" : "Thanh toán -")
-                            + formatVnd(result.tx.getAmount()) + " (" + result.tx.getTxRef() + ")" + note,
-                    note.isEmpty() ? Toast.LENGTH_SHORT : Toast.LENGTH_LONG).show();
+            loadPaymentRequests();
+            Toast.makeText(requireContext(), "Thanh toán -" + formatVnd(result.tx.getAmount())
+                    + " (" + result.tx.getTxRef() + ")", Toast.LENGTH_SHORT).show();
         });
-    }
-
-    /**
-     * The debit/credit command got no answer, so the card may or may not have applied it. Read the wallet log on
-     * the chip (INS 0x33) to find out instead of leaving the student to guess. Runs on the APDU thread.
-     */
-    private WalletOpResult reconcileLostAnswer(ApduClient client, boolean isCredit, int amount, String counterparty,
-                                               String description, String pin, int balanceBefore, long tsSec,
-                                               @Nullable StudentCardRecord cached, long startMs) {
-        String unknown = "Mất kết nối khi đang giao dịch và chưa kiểm tra được thẻ. "
-                + "Hãy bấm cập nhật số dư trước khi thử lại để tránh trừ tiền hai lần.";
-        WalletChipLog.Outcome outcome = WalletChipLog.Outcome.UNKNOWN;
-        int balanceAfter = -1;
-        if (client.selectWalletApplet().isSuccess()
-                && client.sendApdu(ApduCommands.CLA_SMART_STUDENT, ApduCommands.INS_VERIFY_PIN,
-                (byte) 0x00, (byte) 0x00, pin.getBytes(StandardCharsets.UTF_8)).isSuccess()) {
-            CardResponse log = client.sendApdu(ApduCommands.CLA_SMART_STUDENT, ApduCommands.INS_GET_ACTIVITY_LOG,
-                    (byte) 0x00, (byte) 0x00, null);
-            if (log.isSuccess()) {
-                outcome = WalletChipLog.find(log.getData(), isCredit, (int) tsSec);
-            }
-            CardResponse bal = client.sendApdu(ApduCommands.CLA_SMART_STUDENT, ApduCommands.INS_WALLET_GET_BALANCE,
-                    (byte) 0x00, (byte) 0x00, null);
-            if (bal.isSuccess() && bal.getData().length >= 4) {
-                balanceAfter = decodeBalance4Bytes(bal.getData());
-            }
-        }
-        if (outcome == WalletChipLog.Outcome.NOT_APPLIED) {
-            return WalletOpResult.failure("Mất kết nối khi đang giao dịch. Đã kiểm tra nhật ký trên chip: "
-                    + "giao dịch chưa được thực hiện, số dư không đổi. Bạn có thể thử lại.");
-        }
-        if (outcome != WalletChipLog.Outcome.APPLIED) {
-            return WalletOpResult.failure(unknown);
-        }
-        if (balanceAfter < 0) {
-            balanceAfter = Math.max(0, isCredit ? balanceBefore + amount : balanceBefore - amount);
-        }
-        if (cached != null) {
-            cached.setWalletBalance(balanceAfter);
-            encryptedCacheManager.saveStudentProfile(cached);
-        }
-        // The card applied it but its signed receipt was lost, so the server cannot accept a copy from the phone
-        WalletTransactionRecord tx = new WalletTransactionRecord(
-                getCurrentStudentId(),
-                isCredit ? FILTER_CREDIT : FILTER_DEBIT,
-                amount,
-                balanceBefore,
-                balanceAfter,
-                WalletTxRef.of(getCurrentStudentId(), isCredit, amount, tsSec & 0xFFFFFFFFL),
-                counterparty,
-                description,
-                tsSec & 0xFFFFFFFFL,
-                "",
-                false
-        );
-        tx.setSyncState(WalletTransactionRecord.SYNC_PENDING_RECONCILE);
-        pendingStore.add(tx);
-        return WalletOpResult.success(tx, balanceAfter, false, "----",
-                System.currentTimeMillis() - startMs, false);
-    }
-
-    private boolean verifyCardTransactionSignature(ApduClient client, byte[] canonicalReceipt, byte[] sigBytes) {
-        if (sigBytes == null || sigBytes.length == 0) {
-            return false;
-        }
-        CardResponse modResp = client.sendApdu(
-                ApduCommands.CLA_SMART_STUDENT,
-                ApduCommands.INS_GET_PUBLIC_KEY,
-                ApduCommands.P1_GET_MODULUS,
-                (byte) 0x00,
-                null
-        );
-        CardResponse expResp = client.sendApdu(
-                ApduCommands.CLA_SMART_STUDENT,
-                ApduCommands.INS_GET_PUBLIC_KEY,
-                ApduCommands.P1_GET_EXPONENT,
-                (byte) 0x00,
-                null
-        );
-        if (!modResp.isSuccess() || !expResp.isSuccess()
-                || modResp.getData().length == 0 || expResp.getData().length == 0) {
-            return false;
-        }
-        return new RsaCardVerifier().verifySignature(
-                modResp.getData(),
-                expResp.getData(),
-                canonicalReceipt,
-                sigBytes
-        );
     }
 
     private void showReceiptBanner(WalletOpResult result) {
@@ -1168,78 +948,39 @@ public class SecurityOptLabFragment extends Fragment {
         tvWalletLastReceiptSig.setVisibility(View.VISIBLE);
     }
 
-    /** Shows the balance kept from the last time the card was tapped, and when that was. */
+    /** Shows the balance kept from the last time the server was asked, and when that was. */
     private void showCachedBalanceState() {
         tvWalletSyncBadge.setText("● " + CardSnapshot.walletReadAt(requireContext()));
     }
 
-    /** Reads the balance from the card on the phone; releaseCard takes the card off when done. */
-    private void syncBalanceFromCard(boolean showToast, boolean releaseCard) {
-        tvWalletSyncBadge.setText("⏳ Đang cập nhật...");
+    /** Asks the server for the balance of the account; no card is needed, the server holds the money. */
+    private void refreshAccount(boolean showToast) {
+        if (getCurrentStudentId().isEmpty()) return;
+        if (showToast) tvWalletSyncBadge.setText("⏳ Đang cập nhật...");
         Context appContext = requireContext().getApplicationContext();
-        String campusSessionPin = new com.example.smartstudentid.security.PinSessionManager(requireContext())
-                .getTransientVerifiedPin();
-        final String[] cardError = new String[1];
-        ApduThreadPool.getInstance().execute(() -> {
-            ApduClient client = ApduClient.getInstance();
-            CardResponse opened = client.openWalletWithKnownPin(campusSessionPin);
-            if (opened == null) {
-                return null;
-            }
-            if (!opened.isSuccess()) {
-                if (!client.isAutoWalletPinSyncBlocked()) {
-                    cardError[0] = opened.failureMessage("Không đọc được ví trên thẻ.");
-                }
-                return null;
-            }
-
-            CardResponse resp = client.sendApdu(
-                    ApduCommands.CLA_SMART_STUDENT,
-                    ApduCommands.INS_WALLET_GET_BALANCE,
-                    (byte) 0x00,
-                    (byte) 0x00,
-                    null
-            );
-            if (resp.isSuccess() && resp.getData().length >= 4) {
-                int bal = decodeBalance4Bytes(resp.getData());
-                CardSnapshot.saveBalance(appContext, bal);
-                return bal;
-            }
-            cardError[0] = resp.failureMessage("Không đọc được số dư trên thẻ.");
-            return null;
-        }, (balance, mainBlockedMs, totalMs) -> {
-            if (releaseCard) CardTapPrompt.release();
-            if (!isAdded()) return;
-            if (balance != null) {
-                currentLiveBalance = balance;
-                renderBalanceText();
-                tvWalletSyncBadge.setText("● Đang hoạt động");
-                tvWalletStatus.setVisibility(View.GONE);
-                if (showToast) {
-                    Toast.makeText(requireContext(),
-                            "Đã cập nhật số dư mới nhất từ ví trên thẻ",
-                            Toast.LENGTH_SHORT).show();
-                }
-            } else if (cardError[0] != null) {
-                tvWalletSyncBadge.setText("● Chưa đọc được thẻ");
-                if (showToast) {
-                    Toast.makeText(requireContext(),
-                            cardError[0] + " Đang hiển thị số dư lưu gần nhất.",
-                            Toast.LENGTH_LONG).show();
-                }
-            } else {
-                tvWalletSyncBadge.setText(ApduClient.getInstance().isAutoWalletPinSyncBlocked()
-                        ? "● Cần nhập PIN Ví riêng"
-                        : "● Số dư lưu gần nhất");
-                if (showToast) {
-                    Toast.makeText(requireContext(),
-                            ApduClient.getInstance().isAutoWalletPinSyncBlocked()
-                                    ? "PIN Ví khác PIN Thẻ SV. Hãy nạp/thanh toán hoặc Đổi PIN Ví để xác thực PIN mới."
-                                    : "Đang hiển thị số dư lưu gần nhất",
-                            Toast.LENGTH_SHORT).show();
-                }
-            }
-        });
+        ApduThreadPool.getInstance().execute(
+                () -> ApduClient.getInstance().fetchWalletAccount(),
+                (res, mainBlockedMs, totalMs) -> {
+                    long balance = res != null && res.isOk() ? WalletPayment.parseBalance(res.body) : -1L;
+                    if (balance >= 0) CardSnapshot.saveBalance(appContext, (int) balance);
+                    if (!isAdded()) return;
+                    if (balance >= 0) {
+                        currentLiveBalance = (int) balance;
+                        renderBalanceText();
+                        tvWalletSyncBadge.setText("● Đang hoạt động");
+                        tvWalletStatus.setVisibility(View.GONE);
+                        if (showToast) {
+                            Toast.makeText(requireContext(), "Đã cập nhật số dư mới nhất", Toast.LENGTH_SHORT).show();
+                        }
+                    } else {
+                        tvWalletSyncBadge.setText("● Số dư lưu gần nhất");
+                        if (showToast) {
+                            Toast.makeText(requireContext(), res != null
+                                    ? res.extractMessage("Không kết nối được máy chủ.") + " Đang hiển thị số dư lưu gần nhất."
+                                    : "Không kết nối được máy chủ.", Toast.LENGTH_LONG).show();
+                        }
+                    }
+                });
     }
 
     private void showChangeWalletPinDialog() {
@@ -1319,7 +1060,7 @@ public class SecurityOptLabFragment extends Fragment {
             if (etNewPin.getText() != null) etNewPin.getText().clear();
             if (etConfirmNewPin.getText() != null) etConfirmNewPin.getText().clear();
         });
-        com.example.smartstudentid.security.BaseSecureActivity.applyWindowFlagSecure(dialog.getWindow(), true);
+        com.example.smartstudentid.security.BaseSecureActivity.applyDialogFlagSecure(getActivity(), dialog);
         dialog.show();
     }
 
@@ -1374,13 +1115,7 @@ public class SecurityOptLabFragment extends Fragment {
             return;
         }
         ApduThreadPool.getInstance().execute(
-                () -> {
-                    ApduClient client = ApduClient.getInstance();
-                    // Send the receipts the server missed before asking it for the history
-                    pendingStore.flush(studentId, client::syncWalletTransactionToServerDb);
-                    return pendingStore.mergeWithServer(studentId,
-                            client.fetchWalletTransactionsByStudent(studentId));
-                },
+                () -> ApduClient.getInstance().fetchWalletTransactionsByStudent(studentId),
                 (merged, mainBlockedMs, totalMs) -> {
                     if (!isAdded()) return;
                     currentDisplaySource.clear();
@@ -1617,26 +1352,6 @@ public class SecurityOptLabFragment extends Fragment {
         }
     }
 
-    private static byte[] encodeTwoInts(int first, int second) {
-        return new byte[]{
-                (byte) ((first >> 24) & 0xFF),
-                (byte) ((first >> 16) & 0xFF),
-                (byte) ((first >> 8) & 0xFF),
-                (byte) (first & 0xFF),
-                (byte) ((second >> 24) & 0xFF),
-                (byte) ((second >> 16) & 0xFF),
-                (byte) ((second >> 8) & 0xFF),
-                (byte) (second & 0xFF)
-        };
-    }
-
-    private static int decodeBalance4Bytes(byte[] data) {
-        return ((data[0] & 0xFF) << 24)
-                | ((data[1] & 0xFF) << 16)
-                | ((data[2] & 0xFF) << 8)
-                | (data[3] & 0xFF);
-    }
-
     private static String formatVnd(long amount) {
         DecimalFormatSymbols symbols = new DecimalFormatSymbols(Locale.US);
         symbols.setGroupingSeparator('.');
@@ -1662,38 +1377,28 @@ public class SecurityOptLabFragment extends Fragment {
         final String errorMessage;
         final WalletTransactionRecord tx;
         final int newBalance;
-        final boolean rsaVerified;
-        final String swHex;
-        final long elapsedMs;
-        final int remainingPinTries;
-        final boolean serverSynced;
+        /** Wrong wallet PIN with tries left: the keypad stays open for another try. */
+        final boolean retryPin;
 
-        private WalletOpResult(boolean success, String errorMessage, WalletTransactionRecord tx,
-                               int newBalance, boolean rsaVerified, String swHex, long elapsedMs,
-                               int remainingPinTries, boolean serverSynced) {
+        private WalletOpResult(boolean success, String errorMessage, WalletTransactionRecord tx, int newBalance,
+                               boolean retryPin) {
             this.success = success;
             this.errorMessage = errorMessage;
             this.tx = tx;
             this.newBalance = newBalance;
-            this.rsaVerified = rsaVerified;
-            this.swHex = swHex;
-            this.elapsedMs = elapsedMs;
-            this.remainingPinTries = remainingPinTries;
-            this.serverSynced = serverSynced;
+            this.retryPin = retryPin;
         }
 
-        static WalletOpResult success(WalletTransactionRecord tx, int newBalance,
-                                      boolean rsaVerified, String swHex, long elapsedMs, boolean serverSynced) {
-            return new WalletOpResult(true, null, tx, newBalance, rsaVerified, swHex, elapsedMs, -1, serverSynced);
+        static WalletOpResult success(WalletTransactionRecord tx, int newBalance) {
+            return new WalletOpResult(true, null, tx, newBalance, false);
         }
 
-        static WalletOpResult wrongPin(int tries) {
-            return new WalletOpResult(false, "Mã PIN Ví không đúng • Còn " + tries + " lần thử",
-                    null, 0, false, null, 0, tries, false);
+        static WalletOpResult retryPin(String message) {
+            return new WalletOpResult(false, message, null, 0, true);
         }
 
         static WalletOpResult failure(String errorMessage) {
-            return new WalletOpResult(false, errorMessage, null, 0, false, null, 0, -1, false);
+            return new WalletOpResult(false, errorMessage, null, 0, false);
         }
     }
 }
