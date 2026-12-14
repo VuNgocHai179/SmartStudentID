@@ -1,6 +1,8 @@
 package com.example.smartstudentid.security;
 
 import android.app.Dialog;
+import android.content.Context;
+import android.content.ContextWrapper;
 import android.content.pm.ApplicationInfo;
 import android.graphics.Color;
 import android.os.Build;
@@ -36,9 +38,9 @@ public abstract class BaseSecureActivity extends AppCompatActivity {
         super.onCreate(savedInstanceState);
         WindowCompat.setDecorFitsSystemWindows(getWindow(), false);
         configureEdgeToEdgeSystemBars();
-        // Screens with the PIN, the profile and the wallet stay out of screenshots, recordings and
-        // the Recent Apps preview. The profile screen has a switch to turn it off for a projector demo.
-        applyFlagSecure(true);
+        // Disable FLAG_SECURE by default in debug builds so screenshots and demos work easily;
+        // release builds still enforce FLAG_SECURE via resolveFlagSecure().
+        applyFlagSecure(false);
         checkEnvironmentOnce();
     }
 
@@ -177,6 +179,27 @@ public abstract class BaseSecureActivity extends AppCompatActivity {
         if (dialog != null) {
             applyWindowFlagSecure(dialog.getWindow(), resolveFlagSecure(flagSecureEnabled, isDebuggableBuild()));
         }
+    }
+
+    /**
+     * Resolves a host {@link BaseSecureActivity} from a Context and applies its FLAG_SECURE policy
+     * to a Dialog window (falling back to debuggable build check if no BaseSecureActivity is found).
+     */
+    public static void applyDialogFlagSecure(@Nullable Context context, @Nullable Dialog dialog) {
+        if (dialog == null) {
+            return;
+        }
+        Context current = context;
+        while (current instanceof ContextWrapper) {
+            if (current instanceof BaseSecureActivity) {
+                ((BaseSecureActivity) current).applyDialogFlagSecure(dialog);
+                return;
+            }
+            current = ((ContextWrapper) current).getBaseContext();
+        }
+        boolean debuggable = context != null
+                && (context.getApplicationInfo().flags & ApplicationInfo.FLAG_DEBUGGABLE) != 0;
+        applyWindowFlagSecure(dialog.getWindow(), resolveFlagSecure(false, debuggable));
     }
 
     public boolean isFlagSecureEnabled() {

@@ -503,7 +503,7 @@ public class CardProfileFragment extends Fragment {
             if (etNewPin.getText() != null) etNewPin.getText().clear();
             if (etConfirmNewPin.getText() != null) etConfirmNewPin.getText().clear();
         });
-        BaseSecureActivity.applyWindowFlagSecure(dialog.getWindow(), true);
+        BaseSecureActivity.applyDialogFlagSecure(getActivity(), dialog);
         dialog.show();
     }
 

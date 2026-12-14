@@ -53,7 +53,7 @@ public final class SmartDialog {
             int width = Math.round(context.getResources().getDisplayMetrics().widthPixels * 0.92f);
             window.setLayout(width, ViewGroup.LayoutParams.WRAP_CONTENT);
         }
-        BaseSecureActivity.applyWindowFlagSecure(window, true);
+        BaseSecureActivity.applyDialogFlagSecure(context, dialog);
         tvError = root.findViewById(R.id.tvSmartError);
         content = root.findViewById(R.id.llSmartContent);
         root.findViewById(R.id.btnSmartClose).setOnClickListener(v -> dialog.dismiss());
