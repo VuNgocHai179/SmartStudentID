@@ -18,9 +18,9 @@ import java.util.List;
 import java.util.Locale;
 
 /**
- * What the app last read about the student's card: the library part of the chip, read while the card was tapped,
- * and the wallet balance the server last reported (the chip keeps no balance). The screens show this copy and
- * say when it was read.
+ * What the app last read from the student's card while it was tapped: the wallet balance and the library
+ * part of the chip. A card is only on the phone for a moment, so the screens show this copy and say when
+ * it was read; reading again needs another tap.
  */
 public final class CardSnapshot {
 
@@ -33,7 +33,7 @@ public final class CardSnapshot {
     private CardSnapshot() {
     }
 
-    /** Reads the library part of the tapped card into the cache. Runs off the main thread. */
+    /** Reads the balance and the library part of the tapped card into the cache. Runs off the main thread. */
     public static void readTappedCard(Context context, String campusPin) {
         ApduClient client = ApduClient.getInstance();
         client.ensureCampusAppletSelected(campusPin);
@@ -44,9 +44,17 @@ public final class CardSnapshot {
         if (log.isSuccess()) {
             saveLibrary(context, borrowedCountOf(status), log.getData());
         }
+        CardResponse opened = client.openWalletWithKnownPin(campusPin);
+        if (opened != null && opened.isSuccess()) {
+            CardResponse balance = client.sendApdu(ApduCommands.CLA_SMART_STUDENT,
+                    ApduCommands.INS_WALLET_GET_BALANCE, (byte) 0x00, (byte) 0x00, null);
+            if (balance.isSuccess() && balance.getData().length >= 4) {
+                saveBalance(context, decodeBalance(balance.getData()));
+            }
+        }
     }
 
-    /** Keeps the balance the server just reported for the account. */
+    /** Keeps a balance just read from the card. */
     public static void saveBalance(Context context, int balance) {
         EncryptedCacheManager cache = EncryptedCacheManager.getInstance(context);
         StudentCardRecord rec = cache.getStudentProfile();
@@ -92,7 +100,7 @@ public final class CardSnapshot {
     }
 
     public static String walletReadAt(Context context) {
-        return balanceAtLabel(isCurrentOwner(context) ? prefs(context).getLong(KEY_WALLET_AT, 0L) : 0L);
+        return readAtLabel(isCurrentOwner(context) ? prefs(context).getLong(KEY_WALLET_AT, 0L) : 0L);
     }
 
     public static String libraryReadAt(Context context) {
@@ -103,12 +111,6 @@ public final class CardSnapshot {
     static String readAtLabel(long millis) {
         if (millis <= 0L) return "Chưa đọc từ thẻ";
         return "Đọc từ thẻ lúc " + new SimpleDateFormat("HH:mm dd/MM", Locale.getDefault()).format(new Date(millis));
-    }
-
-    /** "Số dư lúc 20:41 13/12", or "Chưa cập nhật số dư" when the server was never asked. */
-    static String balanceAtLabel(long millis) {
-        if (millis <= 0L) return "Chưa cập nhật số dư";
-        return "Số dư lúc " + new SimpleDateFormat("HH:mm dd/MM", Locale.getDefault()).format(new Date(millis));
     }
 
     /** INS 0x33 answer: [count] then count entries of [type 1B][item code 2B][timestamp 4B]. */
@@ -134,6 +136,10 @@ public final class CardSnapshot {
     public static int borrowedCountOf(CardResponse status) {
         if (status == null || !status.isSuccess() || status.getData().length < 6) return -1;
         return status.getData()[5] & 0xFF;
+    }
+
+    static int decodeBalance(byte[] data) {
+        return ((data[0] & 0xFF) << 24) | ((data[1] & 0xFF) << 16) | ((data[2] & 0xFF) << 8) | (data[3] & 0xFF);
     }
 
     private static boolean isCurrentOwner(Context context) {

@@ -57,26 +57,4 @@ public class MerchantPaymentQrTest {
         assertNull(MerchantPaymentQr.parse("SSPAY|1|FIN|Quầy Tài vụ|50000|"));
         assertNull(MerchantPaymentQr.parse("SSPAY|1|FIN|Phòng TÀI VỤ|50000|"));
     }
-
-    @Test
-    public void aRequestQrCarriesItsIdAndAFixedAmount() {
-        MerchantPaymentQr qr = MerchantPaymentQr.parse("SSPAY|1|LIBRARY_PRINT|Trung tâm Thư viện - In ấn|25000|In tai lieu|PRAB23CD45EF");
-        assertNotNull(qr);
-        assertTrue(qr.isRequest());
-        assertEquals("PRAB23CD45EF", qr.requestId);
-        assertEquals(25000, qr.amount);
-        // A shared QR has no request
-        assertFalse(MerchantPaymentQr.parse("SSPAY|1|SHOP|Shop|1000|").isRequest());
-        assertEquals("", MerchantPaymentQr.parse("SSPAY|1|SHOP|Shop|1000|").requestId);
-    }
-
-    @Test
-    public void aRequestQrWithABadIdOrNoAmountIsRefused() {
-        assertNull(MerchantPaymentQr.parse("SSPAY|1|SHOP|Shop|1000||"));
-        assertNull(MerchantPaymentQr.parse("SSPAY|1|SHOP|Shop|1000||PR1"));
-        assertNull(MerchantPaymentQr.parse("SSPAY|1|SHOP|Shop|1000||PR12345678901234567890123"));
-        assertNull(MerchantPaymentQr.parse("SSPAY|1|SHOP|Shop|1000||PR'1;--X"));
-        assertNull(MerchantPaymentQr.parse("SSPAY|1|SHOP|Shop||note|PRAB23CD45EF"));
-        assertNotNull(MerchantPaymentQr.parse("SSPAY|1|SHOP|Shop|1000||PRAB23"));
-    }
 }

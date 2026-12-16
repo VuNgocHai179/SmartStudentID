@@ -4,13 +4,14 @@ import com.google.gson.Gson;
 import com.google.gson.JsonParseException;
 
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.List;
 import java.util.regex.Pattern;
 
 /**
- * Online top-up orders as the bridge returns them. The app only creates orders; whether an order is paid is decided
- * by the bridge from the gateway's signed webhook, never by the app, and a paid order goes straight into the wallet
- * account the server holds. The limits match the bridge so most mistakes are caught before a request is sent.
+ * Online top-up orders as the bridge returns them. The app only creates orders and asks the bridge to put paid
+ * orders on the card; whether an order is paid is decided by the bridge from the gateway's signed webhook, never
+ * by the app. The limits match the bridge so most mistakes are caught before a request is sent.
  */
 public final class OnlineTopUp {
 
@@ -57,10 +58,10 @@ public final class OnlineTopUp {
 
     public static String statusLabel(String status) {
         if (AWAITING.equals(status)) return "Chờ thanh toán";
-        if (PAID.equals(status)) return "Đã thanh toán – chờ vào ví (ví gần hạn mức)";
-        if (APPLYING.equals(status)) return "Đang vào ví";
-        if (APPLIED.equals(status)) return "Đã vào ví";
-        if (UNKNOWN.equals(status)) return "Đang đối soát";
+        if (PAID.equals(status)) return "Đã thanh toán – chờ nạp vào thẻ";
+        if (APPLYING.equals(status)) return "Đang nạp vào thẻ";
+        if (APPLIED.equals(status)) return "Đã nạp vào thẻ";
+        if (UNKNOWN.equals(status)) return "Đang đối soát với thẻ";
         if (EXPIRED.equals(status)) return "Hết hạn, chưa thanh toán";
         return "Không rõ trạng thái";
     }
@@ -94,9 +95,37 @@ public final class OnlineTopUp {
         public int unknownCount;
         public boolean sandbox;
 
-        /** Money paid that could not go into the account yet, because it would pass the balance limit. */
-        public boolean hasPaidNotCredited() {
-            return pendingAmount > 0;
+        /** Money paid but not on the card yet, including orders whose credit answer was lost. */
+        public boolean needsClaim() {
+            return pendingAmount > 0 || unknownCount > 0;
+        }
+    }
+
+    public static final class AppliedOrder {
+        public String orderId = "";
+        public long amount;
+        public String txRef = "";
+        public boolean reconciled;
+    }
+
+    /** POST /api/wallet/topup-orders/claim */
+    public static final class ClaimResult {
+        public boolean ok;
+        public String errorCode = "";
+        public String message = "";
+        public List<AppliedOrder> applied = new ArrayList<>();
+        public long balanceAfter = -1;
+        public long pendingAmount;
+        public int unknownCount;
+
+        public long appliedTotal() {
+            long sum = 0;
+            for (AppliedOrder a : applied) sum += a.amount;
+            return sum;
+        }
+
+        public boolean isWrongPin() {
+            return "WALLET_PIN_WRONG".equals(errorCode);
         }
     }
 
@@ -123,6 +152,16 @@ public final class OnlineTopUp {
         CreateResponse r = parse(json, CreateResponse.class);
         if (r == null || !r.ok || r.order == null || !isValidOrderId(r.order.orderId)) return null;
         return r.order;
+    }
+
+    /** Null when the body is not the expected JSON. */
+    public static ClaimResult parseClaim(String json) {
+        ClaimResult r = parse(json, ClaimResult.class);
+        if (r == null) return null;
+        if (r.applied == null) r.applied = Collections.emptyList();
+        if (r.errorCode == null) r.errorCode = "";
+        if (r.message == null) r.message = "";
+        return r;
     }
 
     private static final class CreateResponse {

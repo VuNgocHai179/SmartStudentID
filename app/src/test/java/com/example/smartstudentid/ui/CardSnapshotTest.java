@@ -35,10 +35,4 @@ public class CardSnapshotTest {
     public void aCardNeverReadSaysSo() {
         assertEquals("Chưa đọc từ thẻ", CardSnapshot.readAtLabel(0L));
     }
-
-    @Test
-    public void theBalanceSaysItCameFromTheServerNotTheCard() {
-        assertEquals("Chưa cập nhật số dư", CardSnapshot.balanceAtLabel(0L));
-        assertEquals(true, CardSnapshot.balanceAtLabel(1_765_000_000_000L).startsWith("Số dư lúc "));
-    }
 }

@@ -41,26 +41,43 @@ public class OnlineTopUpTest {
                 + "\"pendingAmount\":100000,\"unknownCount\":0,\"sandbox\":true}");
         assertEquals(2, l.orders.size());
         assertEquals(100_000, l.pendingAmount);
-        assertTrue(l.hasPaidNotCredited());
+        assertTrue(l.needsClaim());
         assertTrue(l.sandbox);
         assertFalse(l.orders.get(0).canOpenPaymentPage());
         assertTrue(l.orders.get(1).canOpenPaymentPage());
-        assertEquals("Đã thanh toán – chờ vào ví (ví gần hạn mức)", OnlineTopUp.statusLabel(l.orders.get(0).status));
-        assertEquals("Đã vào ví", OnlineTopUp.statusLabel(OnlineTopUp.APPLIED));
+        assertEquals("Đã thanh toán – chờ nạp vào thẻ", OnlineTopUp.statusLabel(l.orders.get(0).status));
     }
 
     @Test
-    public void nothingIsWaitingWhenEveryPaidOrderIsInTheAccount() {
+    public void unknownOrdersAloneStillNeedAClaim() {
         OnlineTopUp.Listing l = OnlineTopUp.parseListing("{\"orders\":[],\"pendingAmount\":0,\"unknownCount\":1}");
-        assertFalse(l.hasPaidNotCredited());
+        assertTrue(l.needsClaim());
     }
 
     @Test
     public void malformedBodiesGiveNothingToActOn() {
         assertTrue(OnlineTopUp.parseListing("<html>").orders.isEmpty());
-        assertFalse(OnlineTopUp.parseListing("").hasPaidNotCredited());
-        assertFalse(OnlineTopUp.parseListing("{\"pendingAmount\":-5}").hasPaidNotCredited());
+        assertFalse(OnlineTopUp.parseListing("").needsClaim());
+        assertFalse(OnlineTopUp.parseListing("{\"pendingAmount\":-5}").needsClaim());
+        assertNull(OnlineTopUp.parseClaim("not json"));
         assertNull(OnlineTopUp.parseCreatedOrder("{\"ok\":false,\"errorCode\":\"INVALID_AMOUNT\"}"));
         assertNull(OnlineTopUp.parseCreatedOrder("{\"ok\":true,\"order\":{\"orderId\":\"x\"}}"));
+    }
+
+    @Test
+    public void claimResultSumsTheAppliedOrders() {
+        OnlineTopUp.ClaimResult r = OnlineTopUp.parseClaim("{\"ok\":true,\"errorCode\":\"\",\"message\":\"\","
+                + "\"applied\":[{\"orderId\":\"ABCDEFGH2345\",\"amount\":100000,\"txRef\":\"FT1\",\"reconciled\":false},"
+                + "{\"orderId\":\"KLMNPQRS6789\",\"amount\":50000,\"txRef\":\"FT2\",\"reconciled\":true}],"
+                + "\"balanceAfter\":150000,\"pendingAmount\":0,\"unknownCount\":0}");
+        assertNotNull(r);
+        assertTrue(r.ok);
+        assertEquals(150_000, r.appliedTotal());
+        assertEquals(150_000, r.balanceAfter);
+
+        OnlineTopUp.ClaimResult wrong = OnlineTopUp.parseClaim(
+                "{\"ok\":false,\"errorCode\":\"WALLET_PIN_WRONG\",\"message\":\"Sai PIN\",\"applied\":[]}");
+        assertTrue(wrong.isWrongPin());
+        assertEquals(0, wrong.appliedTotal());
     }
 }

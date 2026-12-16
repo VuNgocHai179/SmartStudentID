@@ -1736,328 +1736,124 @@ public class DatabaseManager {
         }
     }
 
-    static final long MAX_WALLET_BALANCE = 50_000_000L;
-    static final String ONLINE_TOPUP_COUNTERPARTY = "Nạp tiền online";
-
     /**
-     * Moves money on the wallet account inside the caller's transaction: the server holds the balance, the chip
-     * only signs payments. A refused entry changes nothing; the caller rolls back.
+     * Performs an authoritative Admin Counter Cash-In top-up in an ACID transaction.
      */
-    private static TopUpResult postWalletEntry(Connection conn, String studentId, boolean credit, int amount,
-                                               String counterparty, String description, String signatureHex,
-                                               long nowSec) throws SQLException {
-        String sid = studentId != null ? studentId.trim() : "";
-        if (sid.isEmpty()) return new TopUpResult(false, 400, "MISSING_STUDENT_ID", "Thiếu mã sinh viên.", "", 0, 0, "");
-        if (amount <= 0 || amount > MAX_WALLET_BALANCE) {
-            return new TopUpResult(false, 400, "INVALID_AMOUNT", "Số tiền không hợp lệ.", sid, 0, 0, "");
+    public static synchronized TopUpResult topUpCardWallet(String studentId, int amount, String note,
+                                                           String adminUsername, String adminRole) {
+        if (studentId == null || studentId.trim().isEmpty()) {
+            return new TopUpResult(false, 400, "MISSING_STUDENT_ID", "Thiếu mã sinh viên.", "", 0, 0, "");
         }
-        String canonicalId = null;
-        int balanceBefore = 0;
-        String rawStatus = "ACTIVE";
-        long expiresAt = 0;
-        try (PreparedStatement sel = conn.prepareStatement(
-                "SELECT student_id, COALESCE(wallet_balance, 0) AS wallet_balance, "
-                        + "COALESCE(card_status, 'ACTIVE') AS card_status, COALESCE(expires_at, 0) AS expires_at "
-                        + "FROM cards WHERE LOWER(student_id) = LOWER(?) LIMIT 1")) {
-            sel.setString(1, sid);
-            try (ResultSet rs = sel.executeQuery()) {
-                if (rs.next()) {
-                    canonicalId = rs.getString("student_id");
-                    balanceBefore = rs.getInt("wallet_balance");
-                    rawStatus = rs.getString("card_status");
-                    expiresAt = rs.getLong("expires_at");
-                }
-            }
-        }
-        if (canonicalId == null) {
-            return new TopUpResult(false, 404, "CARD_NOT_FOUND", "Không tìm thấy thẻ sinh viên " + sid + ".", sid, 0, 0, "");
-        }
-        if ("REVOKED".equalsIgnoreCase(rawStatus)) {
-            return new TopUpResult(false, 403, "CARD_REVOKED", "Thẻ đã bị thu hồi, ví không giao dịch được.",
-                    canonicalId, balanceBefore, balanceBefore, "");
-        }
-        if ("EXPIRED".equalsIgnoreCase(rawStatus) || (expiresAt > 0 && nowSec > expiresAt)) {
-            return new TopUpResult(false, 403, "CARD_EXPIRED", "Thẻ đã hết hạn sử dụng, ví không giao dịch được.",
-                    canonicalId, balanceBefore, balanceBefore, "");
-        }
-        long projected = credit ? (long) balanceBefore + amount : (long) balanceBefore - amount;
-        if (projected > MAX_WALLET_BALANCE) {
-            return new TopUpResult(false, 400, "OVER_LIMIT", "Số dư sau nạp vượt hạn mức 50.000.000 đ.",
-                    canonicalId, balanceBefore, balanceBefore, "");
-        }
-        if (projected < 0) {
-            return new TopUpResult(false, 409, "INSUFFICIENT_FUNDS", "Số dư ví không đủ để thanh toán.",
-                    canonicalId, balanceBefore, balanceBefore, "");
-        }
-        int balanceAfter = (int) projected;
-        String txType = credit ? "CREDIT" : "DEBIT";
-        // The reference comes from SID|type|amount|ts, so two equal entries of one card must not share a second.
-        long txTs = nowSec;
-        try (PreparedStatement last = conn.prepareStatement(
-                "SELECT MAX(timestamp_seconds) FROM wallet_transactions "
-                        + "WHERE student_id = ? AND tx_type = ? AND amount = ?")) {
-            last.setString(1, canonicalId);
-            last.setString(2, txType);
-            last.setInt(3, amount);
-            try (ResultSet rs = last.executeQuery()) {
-                if (rs.next() && rs.getObject(1) != null) txTs = Math.max(txTs, rs.getLong(1) + 1);
-            }
-        }
-        String txRef = generateBankTxRef(canonicalId, credit, txTs, amount);
-        try (PreparedStatement upd = conn.prepareStatement(
-                "UPDATE cards SET wallet_balance = ?, updated_at = CURRENT_TIMESTAMP WHERE student_id = ?")) {
-            upd.setInt(1, balanceAfter);
-            upd.setString(2, canonicalId);
-            upd.executeUpdate();
-        }
-        try (PreparedStatement insTx = conn.prepareStatement(
-                "INSERT INTO wallet_transactions (student_id, tx_type, amount, balance_before, balance_after, "
-                        + "tx_ref, counterparty, description, timestamp_seconds, rsa_signature_hex, verified_by_server) "
-                        + "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1)")) {
-            insTx.setString(1, canonicalId);
-            insTx.setString(2, txType);
-            insTx.setInt(3, amount);
-            insTx.setInt(4, balanceBefore);
-            insTx.setInt(5, balanceAfter);
-            insTx.setString(6, txRef);
-            insTx.setString(7, counterparty != null ? counterparty : "");
-            insTx.setString(8, description != null ? description : "");
-            insTx.setLong(9, txTs);
-            insTx.setString(10, signatureHex != null ? signatureHex : "");
-            insTx.executeUpdate();
-        }
-        return new TopUpResult(true, 200, "", credit ? "Đã nạp tiền vào ví." : "Thanh toán thành công.",
-                canonicalId, balanceBefore, balanceAfter, txRef);
-    }
-
-    /**
-     * Debits a card payment the wallet chip signed. The nonce of the signed approval is stored with the debit in one
-     * transaction, so the same approval can never be charged twice.
-     */
-    static synchronized TopUpResult debitSignedWalletPayment(String studentId, int amount, String counterparty,
-                                                            String description, String nonceHex, String signatureHex,
-                                                            String staffUsername, String staffRole) {
-        return debitSignedWalletPayment(studentId, amount, counterparty, description, nonceHex, signatureHex,
-                staffUsername, staffRole, null);
-    }
-
-    /**
-     * As above; with a requestId the payment request of that student is marked PAID in the same transaction, so a
-     * request is paid at most once and only while it is open.
-     */
-    static synchronized TopUpResult debitSignedWalletPayment(String studentId, int amount, String counterparty,
-                                                            String description, String nonceHex, String signatureHex,
-                                                            String staffUsername, String staffRole, String requestId) {
-        String sid = studentId != null ? studentId.trim() : "";
-        if (nonceHex == null || !nonceHex.matches("[0-9A-F]{32}")) {
-            return new TopUpResult(false, 400, "INVALID_NONCE", "Mã giao dịch không hợp lệ.", sid, 0, 0, "");
+        if (!isValidCounterTopUpAmount(amount)) {
+            return new TopUpResult(false, 400, "INVALID_AMOUNT", COUNTER_TOPUP_AMOUNT_MESSAGE,
+                    studentId.trim(), 0, 0, "");
         }
         long nowSec = System.currentTimeMillis() / 1000L;
         try (Connection conn = getConnection()) {
             conn.setAutoCommit(false);
-            try (PreparedStatement used = conn.prepareStatement(
-                    "SELECT 1 FROM wallet_payment_nonces WHERE nonce = ?")) {
-                used.setString(1, nonceHex);
-                try (ResultSet rs = used.executeQuery()) {
+            String canonicalId = null;
+            int balanceBefore = 0;
+            String rawStatus = "ACTIVE";
+            long expiresAt = 0;
+            try (PreparedStatement sel = conn.prepareStatement(
+                    "SELECT student_id, COALESCE(wallet_balance, 0) AS wallet_balance, "
+                            + "COALESCE(card_status, 'ACTIVE') AS card_status, COALESCE(expires_at, 0) AS expires_at "
+                            + "FROM cards WHERE LOWER(student_id) = LOWER(?) LIMIT 1")) {
+                sel.setString(1, studentId.trim());
+                try (ResultSet rs = sel.executeQuery()) {
                     if (rs.next()) {
-                        conn.rollback();
-                        return new TopUpResult(false, 409, "NONCE_REUSED",
-                                "Chữ ký thanh toán này đã được dùng.", sid, 0, 0, "");
+                        canonicalId = rs.getString("student_id");
+                        balanceBefore = rs.getInt("wallet_balance");
+                        rawStatus = rs.getString("card_status");
+                        expiresAt = rs.getLong("expires_at");
                     }
                 }
             }
-            TopUpResult r = postWalletEntry(conn, sid, false, amount, counterparty, description, signatureHex, nowSec);
-            if (!r.ok) {
+            if (canonicalId == null) {
                 conn.rollback();
-                return r;
+                return new TopUpResult(false, 404, "CARD_NOT_FOUND", "Không tìm thấy thẻ sinh viên " + studentId + ".",
+                        studentId.trim(), 0, 0, "");
             }
-            try (PreparedStatement ins = conn.prepareStatement(
-                    "INSERT INTO wallet_payment_nonces (nonce, student_id, created_at) VALUES (?, ?, ?)")) {
-                ins.setString(1, nonceHex);
-                ins.setString(2, r.studentId);
-                ins.setLong(3, nowSec);
-                ins.executeUpdate();
+            if ("REVOKED".equalsIgnoreCase(rawStatus)) {
+                conn.rollback();
+                return new TopUpResult(false, 403, "CARD_REVOKED", "Thẻ đã bị thu hồi, không thể nạp tiền.",
+                        canonicalId, balanceBefore, balanceBefore, "");
             }
-            if (requestId != null && !requestId.isEmpty()) {
-                try (PreparedStatement req = conn.prepareStatement("UPDATE wallet_payment_requests "
-                        + "SET status = 'PAID', paid_at = ?, tx_ref = ? WHERE request_id = ? AND LOWER(student_id) = LOWER(?) "
-                        + "AND status = 'PENDING' AND expires_at > ? AND amount = ?")) {
-                    req.setLong(1, nowSec);
-                    req.setString(2, r.txRef);
-                    req.setString(3, requestId);
-                    req.setString(4, r.studentId);
-                    req.setLong(5, nowSec);
-                    req.setInt(6, amount);
-                    if (req.executeUpdate() != 1) {
-                        conn.rollback();
-                        return new TopUpResult(false, 409, "REQUEST_NOT_PENDING",
-                                "Đơn thanh toán đã được trả, đã hết hạn hoặc không phải của bạn, chưa trừ tiền.", sid, 0, 0, "");
-                    }
+            if ("EXPIRED".equalsIgnoreCase(rawStatus) || (expiresAt > 0 && nowSec > expiresAt)) {
+                conn.rollback();
+                return new TopUpResult(false, 403, "CARD_EXPIRED", "Thẻ đã hết hạn sử dụng, không thể nạp tiền.",
+                        canonicalId, balanceBefore, balanceBefore, "");
+            }
+            long projected = (long) balanceBefore + amount;
+            if (projected > 50_000_000L) {
+                conn.rollback();
+                return new TopUpResult(false, 400, "OVER_LIMIT", "Số dư sau nạp vượt hạn mức 50.000.000 đ.",
+                        canonicalId, balanceBefore, balanceBefore, "");
+            }
+            int balanceAfter = (int) projected;
+            String actor = (adminUsername != null && !adminUsername.isEmpty()) ? adminUsername : "admin";
+            String role = (adminRole != null && !adminRole.isEmpty()) ? adminRole : ADMIN_ROLE;
+            // The reference is derived from SID|CREDIT|amount|ts (the app derives the same one), so two equal
+            // top-ups of one card must not share a second: move this one past the latest equal credit.
+            long txTs = nowSec;
+            try (PreparedStatement last = conn.prepareStatement(
+                    "SELECT MAX(timestamp_seconds) FROM wallet_transactions "
+                            + "WHERE student_id = ? AND tx_type = 'CREDIT' AND amount = ?")) {
+                last.setString(1, canonicalId);
+                last.setInt(2, amount);
+                try (ResultSet rs = last.executeQuery()) {
+                    if (rs.next() && rs.getObject(1) != null) txTs = Math.max(txTs, rs.getLong(1) + 1);
                 }
             }
-            if (staffUsername != null && !staffUsername.isEmpty()) {
-                insertAdminAuditLogInternal(conn, staffUsername, staffRole != null ? staffRole : ADMIN_ROLE,
-                        "WALLET_POS_PAYMENT", r.studentId, "Thu " + formatVnd(amount) + " bằng thẻ: " + counterparty);
+            String txRef = generateBankTxRef(canonicalId, true, txTs, amount);
+            String cleanNote = (note != null && !note.trim().isEmpty())
+                    ? note.trim()
+                    : "Nạp tiền mặt tại quầy quản trị";
+            String counterparty = "Quầy giao dịch - " + actor;
+
+            try (PreparedStatement upd = conn.prepareStatement(
+                    "UPDATE cards SET wallet_balance = ?, updated_at = CURRENT_TIMESTAMP WHERE student_id = ?")) {
+                upd.setInt(1, balanceAfter);
+                upd.setString(2, canonicalId);
+                upd.executeUpdate();
             }
+            try (PreparedStatement insTx = conn.prepareStatement(
+                    "INSERT INTO wallet_transactions (student_id, tx_type, amount, balance_before, balance_after, "
+                            + "tx_ref, counterparty, description, timestamp_seconds, rsa_signature_hex, verified_by_server) "
+                            + "VALUES (?, 'CREDIT', ?, ?, ?, ?, ?, ?, ?, '', 1)")) {
+                insTx.setString(1, canonicalId);
+                insTx.setInt(2, amount);
+                insTx.setInt(3, balanceBefore);
+                insTx.setInt(4, balanceAfter);
+                insTx.setString(5, txRef);
+                insTx.setString(6, counterparty);
+                insTx.setString(7, cleanNote);
+                insTx.setLong(8, txTs);
+                insTx.executeUpdate();
+            }
+            insertAdminAuditLogInternal(conn, actor, role, "ADMIN_TOPUP", canonicalId,
+                    "Nạp " + formatVnd(amount) + " tại quầy: " + cleanNote);
+
             conn.commit();
-            return r;
+            return new TopUpResult(true, 200, "", "Nạp tiền tại quầy thành công!",
+                    canonicalId, balanceBefore, balanceAfter, txRef);
         } catch (Exception e) {
-            System.err.println("[SQLite DB] Error debiting wallet payment: " + e.getMessage());
-            return new TopUpResult(false, 500, "DB_ERROR", "Máy chủ chưa ghi được thanh toán, chưa trừ tiền.", sid, 0, 0, "");
-        }
-    }
-
-    static final int WALLET_PIN_TRIES = 3;
-
-    /** Answer of the server's own wallet PIN check: OK, WRONG (triesLeft left), LOCKED or NOT_SET. */
-    static final class WalletPinCheck {
-        final String status;
-        final int triesLeft;
-
-        WalletPinCheck(String status, int triesLeft) {
-            this.status = status;
-            this.triesLeft = triesLeft;
-        }
-    }
-
-    private static String walletPinKey(String studentId) {
-        return studentId == null ? "" : studentId.trim().toLowerCase(java.util.Locale.ROOT);
-    }
-
-    /**
-     * Keeps a salted PBKDF2 hash of the wallet PIN, never the PIN, and gives it all its tries back. Called only once
-     * the chip has accepted that PIN or has just been set to it, so the hash follows the card.
-     */
-    static synchronized boolean setWalletPinHash(String studentId, String pin) {
-        String key = walletPinKey(studentId);
-        if (key.isEmpty() || pin == null || !pin.matches("[0-9]{6}")) return false;
-        String salt = generateSalt();
-        String hash = hashPassword("WALLET_PIN:" + pin, salt);
-        try (Connection conn = getConnection();
-             PreparedStatement ps = conn.prepareStatement("INSERT OR REPLACE INTO wallet_pin_credentials "
-                     + "(student_id, salt, pin_hash, tries_left, updated_at) VALUES (?, ?, ?, ?, ?)")) {
-            ps.setString(1, key);
-            ps.setString(2, salt);
-            ps.setString(3, hash);
-            ps.setInt(4, WALLET_PIN_TRIES);
-            ps.setLong(5, System.currentTimeMillis() / 1000L);
-            return ps.executeUpdate() == 1;
-        } catch (SQLException e) {
-            System.err.println("[SQLite DB] Error storing wallet PIN hash: " + e.getMessage());
-            return false;
-        }
-    }
-
-    /** Checks a wallet PIN against the stored hash. A wrong one costs a try; at zero the QR payment stays locked. */
-    static synchronized WalletPinCheck verifyWalletPinHash(String studentId, String pin) {
-        String key = walletPinKey(studentId);
-        try (Connection conn = getConnection()) {
-            String salt;
-            String hash;
-            int tries;
-            try (PreparedStatement ps = conn.prepareStatement(
-                    "SELECT salt, pin_hash, tries_left FROM wallet_pin_credentials WHERE student_id = ?")) {
-                ps.setString(1, key);
-                try (ResultSet rs = ps.executeQuery()) {
-                    if (!rs.next()) return new WalletPinCheck("NOT_SET", 0);
-                    salt = rs.getString(1);
-                    hash = rs.getString(2);
-                    tries = rs.getInt(3);
-                }
-            }
-            if (tries <= 0) return new WalletPinCheck("LOCKED", 0);
-            boolean ok = pin != null && pin.matches("[0-9]{6}") && passwordMatches(hash, "WALLET_PIN:" + pin, salt);
-            int left = ok ? WALLET_PIN_TRIES : tries - 1;
-            if (left != tries) {
-                try (PreparedStatement up = conn.prepareStatement(
-                        "UPDATE wallet_pin_credentials SET tries_left = ? WHERE student_id = ?")) {
-                    up.setInt(1, left);
-                    up.setString(2, key);
-                    up.executeUpdate();
-                }
-            }
-            if (ok) return new WalletPinCheck("OK", left);
-            return new WalletPinCheck(left == 0 ? "LOCKED" : "WRONG", left);
-        } catch (SQLException e) {
-            System.err.println("[SQLite DB] Error checking wallet PIN: " + e.getMessage());
-            return new WalletPinCheck("ERROR", 0);
-        }
-    }
-
-    /** Gives the stored wallet PIN all its tries back, after the counter unlocks the wallet with the PUK. */
-    static synchronized void resetWalletPinTries(String studentId) {
-        try (Connection conn = getConnection();
-             PreparedStatement ps = conn.prepareStatement("UPDATE wallet_pin_credentials SET tries_left = ? WHERE student_id = ?")) {
-            ps.setInt(1, WALLET_PIN_TRIES);
-            ps.setString(2, walletPinKey(studentId));
-            ps.executeUpdate();
-        } catch (SQLException e) {
-            System.err.println("[SQLite DB] Error resetting wallet PIN tries: " + e.getMessage());
-        }
-    }
-
-    /** Forgets the wallet PIN of a card that was replaced: the new card has its own PIN. */
-    static synchronized void clearWalletPinHash(String studentId) {
-        try (Connection conn = getConnection();
-             PreparedStatement ps = conn.prepareStatement("DELETE FROM wallet_pin_credentials WHERE student_id = ?")) {
-            ps.setString(1, walletPinKey(studentId));
-            ps.executeUpdate();
-        } catch (SQLException e) {
-            System.err.println("[SQLite DB] Error clearing wallet PIN hash: " + e.getMessage());
+            System.err.println("[SQLite DB] Error topping up wallet: " + e.getMessage());
+            return new TopUpResult(false, 500, "DB_ERROR", "Máy chủ không lưu được giao dịch nạp tiền.",
+                    studentId.trim(), 0, 0, "");
         }
     }
 
     /**
-     * Credits a paid online top-up to the wallet account and marks the order APPLIED, in one transaction. An order
-     * that would pass the wallet limit stays PAID and is tried again later.
+     * Records an RSA-signed E-Wallet transaction (CREDIT / DEBIT) and atomically updates `cards.wallet_balance`.
+     * A receipt that is already stored only gets its description and metadata refreshed; see the full overload.
      */
-    static synchronized TopUpOrderResult applyPaidTopUpOrder(String orderId, long nowSeconds) {
-        try (Connection conn = getConnection()) {
-            conn.setAutoCommit(false);
-            TopUpOrder order = null;
-            try (PreparedStatement ps = conn.prepareStatement("SELECT * FROM topup_orders WHERE order_id = ?")) {
-                ps.setString(1, orderId);
-                try (ResultSet rs = ps.executeQuery()) {
-                    if (rs.next()) order = readTopUpOrder(rs);
-                }
-            }
-            if (order == null || !"PAID".equals(order.status)) {
-                conn.rollback();
-                return TopUpOrderResult.error(409, "ORDER_NOT_PAID", "Lệnh nạp chưa được thanh toán.");
-            }
-            TopUpResult r = postWalletEntry(conn, order.studentId, true, order.amount, ONLINE_TOPUP_COUNTERPARTY,
-                    "Nạp online, lệnh " + order.orderId, "", nowSeconds);
-            if (!r.ok) {
-                conn.rollback();
-                return TopUpOrderResult.error(r.httpStatus, r.errorCode, r.message);
-            }
-            try (PreparedStatement ps = conn.prepareStatement("UPDATE topup_orders SET status = 'APPLIED', "
-                    + "applied_at = ?, tx_ref = ? WHERE order_id = ? AND status = 'PAID'")) {
-                ps.setLong(1, nowSeconds);
-                ps.setString(2, r.txRef);
-                ps.setString(3, order.orderId);
-                if (ps.executeUpdate() != 1) {
-                    conn.rollback();
-                    return TopUpOrderResult.error(409, "ORDER_NOT_PAID", "Lệnh nạp chưa được thanh toán.");
-                }
-            }
-            conn.commit();
-            TopUpOrder applied = new TopUpOrder(order.orderId, order.studentId, order.amount, "APPLIED",
-                    order.createdAt, order.expiresAt, order.paidAt, nowSeconds, order.gatewayTxnId, 0, r.txRef);
-            return new TopUpOrderResult(true, 200, "", "Đã cộng tiền vào ví.", applied, false);
-        } catch (Exception e) {
-            System.err.println("[SQLite DB] Error applying top-up order: " + e.getMessage());
-            return TopUpOrderResult.error(500, "DB_ERROR", "Máy chủ chưa cộng được tiền vào ví.");
-        }
-    }
-
-    /** Credits every paid order of the student that is still waiting, oldest first; returns how many went in. */
-    static synchronized int applyPaidTopUpOrders(String studentId, long nowSeconds) {
-        int applied = 0;
-        for (TopUpOrder o : listTopUpOrders(studentId, "PAID", 20, nowSeconds)) {
-            if (applyPaidTopUpOrder(o.orderId, nowSeconds).ok) applied++;
-        }
-        return applied;
+    public static synchronized boolean recordWalletTransaction(String studentId, String txType, int amount,
+                                                                 int balanceAfter, String description,
+                                                                 long timestampSeconds, String rsaSignatureHex,
+                                                                 boolean verified) {
+        return recordWalletTransaction(studentId, txType, amount, balanceAfter, description,
+                timestampSeconds, rsaSignatureHex, verified, "", 0, "");
     }
 
     /**
@@ -2072,6 +1868,12 @@ public class DatabaseManager {
     static final int TOPUP_ORDER_MAX_AMOUNT = 5_000_000;
     static final int TOPUP_ORDER_STEP = 1_000;
 
+    static final String COUNTER_TOPUP_AMOUNT_MESSAGE = "Số tiền nạp phải là bội số của 1.000 đ, từ 1.000 đến 50.000.000 đ.";
+
+    /** Counter top-ups move cash, so like online orders they go in whole steps of 1.000 đ, up to the wallet limit. */
+    public static boolean isValidCounterTopUpAmount(int amount) {
+        return amount >= TOPUP_ORDER_STEP && amount <= 50_000_000 && amount % TOPUP_ORDER_STEP == 0;
+    }
     static final int TOPUP_ORDER_MAX_OPEN = 3;
     static final long TOPUP_ORDER_TTL_SECONDS = 15 * 60L;
     static final String TOPUP_ORDER_ID_PATTERN = "[A-HJ-NP-Z2-9]{12}";
@@ -2147,33 +1949,6 @@ public class DatabaseManager {
                     + "chip_ts INTEGER NOT NULL DEFAULT 0, "
                     + "tx_ref TEXT NOT NULL DEFAULT '')");
             stmt.execute("CREATE INDEX IF NOT EXISTS idx_topup_orders_student ON topup_orders(student_id, status)");
-            // One row per card payment the wallet signed: a signed approval is charged at most once.
-            stmt.execute("CREATE TABLE IF NOT EXISTS wallet_payment_nonces ("
-                    + "nonce TEXT PRIMARY KEY, "
-                    + "student_id TEXT NOT NULL, "
-                    + "created_at INTEGER NOT NULL)");
-            // Payments the service counter asks one student for: paid from the phone by PIN or at the POS with the card.
-            stmt.execute("CREATE TABLE IF NOT EXISTS wallet_payment_requests ("
-                    + "request_id TEXT PRIMARY KEY, "
-                    + "student_id TEXT NOT NULL, "
-                    + "merchant_code TEXT NOT NULL, "
-                    + "merchant_name TEXT NOT NULL, "
-                    + "amount INTEGER NOT NULL CHECK (amount > 0), "
-                    + "note TEXT NOT NULL DEFAULT '', "
-                    + "status TEXT NOT NULL, "
-                    + "created_at INTEGER NOT NULL, "
-                    + "expires_at INTEGER NOT NULL, "
-                    + "paid_at INTEGER NOT NULL DEFAULT 0, "
-                    + "tx_ref TEXT NOT NULL DEFAULT '', "
-                    + "created_by TEXT NOT NULL DEFAULT '')");
-            stmt.execute("CREATE INDEX IF NOT EXISTS idx_payment_requests_student ON wallet_payment_requests(student_id, status)");
-            // Salted hash of the wallet PIN, so a QR payment from the phone is approved by the PIN without the card.
-            stmt.execute("CREATE TABLE IF NOT EXISTS wallet_pin_credentials ("
-                    + "student_id TEXT PRIMARY KEY, "
-                    + "salt TEXT NOT NULL, "
-                    + "pin_hash TEXT NOT NULL, "
-                    + "tries_left INTEGER NOT NULL, "
-                    + "updated_at INTEGER NOT NULL)");
         }
     }
 
@@ -2199,118 +1974,6 @@ public class DatabaseManager {
             sb.append(TOPUP_ORDER_ALPHABET.charAt(TOPUP_RANDOM.nextInt(TOPUP_ORDER_ALPHABET.length())));
         }
         return sb.toString();
-    }
-
-    static final long PAYMENT_REQUEST_TTL_SECONDS = 15 * 60;
-
-    /** A payment the service counter asked one student for. status is PENDING, PAID or EXPIRED. */
-    static final class PaymentRequest {
-        final String requestId;
-        final String studentId;
-        final String merchantCode;
-        final String merchantName;
-        final int amount;
-        final String note;
-        final String status;
-        final long createdAt;
-        final long expiresAt;
-        final long paidAt;
-        final String txRef;
-
-        PaymentRequest(String requestId, String studentId, String merchantCode, String merchantName, int amount,
-                       String note, String status, long createdAt, long expiresAt, long paidAt, String txRef) {
-            this.requestId = requestId;
-            this.studentId = studentId;
-            this.merchantCode = merchantCode;
-            this.merchantName = merchantName;
-            this.amount = amount;
-            this.note = note;
-            this.status = status;
-            this.createdAt = createdAt;
-            this.expiresAt = expiresAt;
-            this.paidAt = paidAt;
-            this.txRef = txRef;
-        }
-    }
-
-    /**
-     * Records a payment the counter asks a student for; it stays open for 15 minutes. Null when no card has that
-     * student id. The caller checks the merchant, the amount and the card status.
-     */
-    static synchronized PaymentRequest createPaymentRequest(String studentId, String merchantCode, String merchantName,
-                                                           int amount, String note, String createdBy, long nowSeconds) {
-        String sid = studentId != null ? studentId.trim() : "";
-        try (Connection conn = getConnection()) {
-            String canonicalId = null;
-            try (PreparedStatement ps = conn.prepareStatement(
-                    "SELECT student_id FROM cards WHERE LOWER(student_id) = LOWER(?) LIMIT 1")) {
-                ps.setString(1, sid);
-                try (ResultSet rs = ps.executeQuery()) {
-                    if (rs.next()) canonicalId = rs.getString("student_id");
-                }
-            }
-            if (canonicalId == null) return null;
-            PaymentRequest req = new PaymentRequest("PR" + newTopUpOrderId(), canonicalId, merchantCode, merchantName,
-                    amount, note != null ? note : "", "PENDING", nowSeconds, nowSeconds + PAYMENT_REQUEST_TTL_SECONDS, 0, "");
-            try (PreparedStatement ps = conn.prepareStatement("INSERT INTO wallet_payment_requests (request_id, "
-                    + "student_id, merchant_code, merchant_name, amount, note, status, created_at, expires_at, created_by) "
-                    + "VALUES (?, ?, ?, ?, ?, ?, 'PENDING', ?, ?, ?)")) {
-                ps.setString(1, req.requestId);
-                ps.setString(2, req.studentId);
-                ps.setString(3, req.merchantCode);
-                ps.setString(4, req.merchantName);
-                ps.setInt(5, req.amount);
-                ps.setString(6, req.note);
-                ps.setLong(7, req.createdAt);
-                ps.setLong(8, req.expiresAt);
-                ps.setString(9, createdBy != null ? createdBy : "");
-                ps.executeUpdate();
-            }
-            return req;
-        } catch (Exception e) {
-            System.err.println("[SQLite DB] Error creating payment request: " + e.getMessage());
-            return null;
-        }
-    }
-
-    /** The request with that id, its status EXPIRED once an open one runs out; null when there is none. */
-    static synchronized PaymentRequest getPaymentRequest(String requestId, long nowSeconds) {
-        if (requestId == null || requestId.trim().isEmpty()) return null;
-        List<PaymentRequest> found = queryPaymentRequests("SELECT * FROM wallet_payment_requests WHERE request_id = ?",
-                requestId.trim(), nowSeconds);
-        return found.isEmpty() ? null : found.get(0);
-    }
-
-    /** The open requests of a student, newest first. */
-    static synchronized List<PaymentRequest> listOpenPaymentRequests(String studentId, long nowSeconds) {
-        List<PaymentRequest> open = new ArrayList<>();
-        for (PaymentRequest r : queryPaymentRequests("SELECT * FROM wallet_payment_requests "
-                + "WHERE LOWER(student_id) = LOWER(?) AND status = 'PENDING' ORDER BY created_at DESC, request_id",
-                studentId != null ? studentId.trim() : "", nowSeconds)) {
-            if ("PENDING".equals(r.status)) open.add(r);
-        }
-        return open;
-    }
-
-    private static List<PaymentRequest> queryPaymentRequests(String sql, String arg, long nowSeconds) {
-        List<PaymentRequest> out = new ArrayList<>();
-        try (Connection conn = getConnection(); PreparedStatement ps = conn.prepareStatement(sql)) {
-            ps.setString(1, arg);
-            try (ResultSet rs = ps.executeQuery()) {
-                while (rs.next()) {
-                    String status = rs.getString("status");
-                    long expires = rs.getLong("expires_at");
-                    if ("PENDING".equals(status) && nowSeconds >= expires) status = "EXPIRED";
-                    out.add(new PaymentRequest(rs.getString("request_id"), rs.getString("student_id"),
-                            rs.getString("merchant_code"), rs.getString("merchant_name"), rs.getInt("amount"),
-                            rs.getString("note"), status, rs.getLong("created_at"), expires, rs.getLong("paid_at"),
-                            rs.getString("tx_ref")));
-                }
-            }
-        } catch (Exception e) {
-            System.err.println("[SQLite DB] Error reading payment requests: " + e.getMessage());
-        }
-        return out;
     }
 
     /** Opens an order that waits for payment for 15 minutes. A student has at most 3 such orders at a time. */
@@ -2433,9 +2096,6 @@ public class DatabaseManager {
                 return TopUpOrderResult.error(409, "ALREADY_PAID", "Lệnh nạp này đã được thanh toán.");
             }
             conn.commit();
-            TopUpOrderResult applied = applyPaidTopUpOrder(order.orderId, nowSeconds);
-            if (applied.ok) return applied;
-            // Paid but not credited yet (for example the wallet limit): it stays PAID and is tried again later.
             TopUpOrder paid = new TopUpOrder(order.orderId, order.studentId, order.amount, "PAID", order.createdAt,
                     order.expiresAt, nowSeconds, 0, gatewayTxnId, 0, "");
             return new TopUpOrderResult(true, 200, "", "Đã ghi nhận thanh toán.", paid, false);
@@ -2482,6 +2142,246 @@ public class DatabaseManager {
             System.err.println("[SQLite DB] Error listing top-up orders: " + e.getMessage());
         }
         return out;
+    }
+
+    /** Moves an order from one status to the next only when it still has the expected one. */
+    static synchronized boolean transitionTopUpOrder(String orderId, String fromStatus, String toStatus,
+                                                     long chipTs, String txRef, long nowSeconds) {
+        String sql = "UPDATE topup_orders SET status = ?, "
+                + "chip_ts = CASE WHEN ? > 0 THEN ? ELSE chip_ts END, "
+                + "tx_ref = CASE WHEN ? != '' THEN ? ELSE tx_ref END, "
+                + "applied_at = CASE WHEN ? = 'APPLIED' THEN ? ELSE applied_at END "
+                + "WHERE order_id = ? AND status = ?";
+        try (Connection conn = getConnection();
+             PreparedStatement ps = conn.prepareStatement(sql)) {
+            String ref = txRef != null ? txRef : "";
+            ps.setString(1, toStatus);
+            ps.setLong(2, chipTs);
+            ps.setLong(3, chipTs);
+            ps.setString(4, ref);
+            ps.setString(5, ref);
+            ps.setString(6, toStatus);
+            ps.setLong(7, nowSeconds);
+            ps.setString(8, orderId);
+            ps.setString(9, fromStatus);
+            return ps.executeUpdate() == 1;
+        } catch (Exception e) {
+            System.err.println("[SQLite DB] Error updating top-up order: " + e.getMessage());
+            return false;
+        }
+    }
+
+    /** Highest chip time used by an online top-up, so times stay unique after a restart. */
+    static synchronized long maxTopUpChipTs() {
+        try (Connection conn = getConnection();
+             Statement st = conn.createStatement();
+             ResultSet rs = st.executeQuery("SELECT COALESCE(MAX(chip_ts), 0) FROM topup_orders")) {
+            return rs.next() ? rs.getLong(1) : 0L;
+        } catch (Exception e) {
+            return 0L;
+        }
+    }
+
+    /**
+     * Stores a top-up found in the chip log after its receipt was lost. The row the virtual card wrote itself gets
+     * the reference; otherwise a row without a receipt is added (verified_by_server = 0, balances unknown = 0).
+     */
+    static synchronized boolean recordReconciledTopUp(String studentId, int amount, long ts, String txRef,
+                                                      String counterparty, String description) {
+        try (Connection conn = getConnection()) {
+            conn.setAutoCommit(false);
+            String canonicalId = null;
+            try (PreparedStatement chk = conn.prepareStatement(
+                    "SELECT student_id FROM cards WHERE LOWER(student_id) = LOWER(?) LIMIT 1")) {
+                chk.setString(1, studentId);
+                try (ResultSet rs = chk.executeQuery()) {
+                    if (rs.next()) canonicalId = rs.getString(1);
+                }
+            }
+            if (canonicalId == null) {
+                conn.rollback();
+                return false;
+            }
+            int updated;
+            try (PreparedStatement ps = conn.prepareStatement("UPDATE wallet_transactions SET "
+                    + "tx_ref = CASE WHEN COALESCE(tx_ref, '') = '' THEN ? ELSE tx_ref END, "
+                    + "counterparty = CASE WHEN COALESCE(counterparty, '') = '' THEN ? ELSE counterparty END, "
+                    + "description = CASE WHEN COALESCE(description, '') = '' THEN ? ELSE description END "
+                    + "WHERE student_id = ? AND tx_type = 'CREDIT' AND amount = ? AND timestamp_seconds = ?")) {
+                ps.setString(1, txRef);
+                ps.setString(2, counterparty);
+                ps.setString(3, description);
+                ps.setString(4, canonicalId);
+                ps.setInt(5, amount);
+                ps.setLong(6, ts);
+                updated = ps.executeUpdate();
+            }
+            if (updated == 0) {
+                try (PreparedStatement ps = conn.prepareStatement("INSERT INTO wallet_transactions (student_id, tx_type, "
+                        + "amount, balance_before, balance_after, tx_ref, counterparty, description, timestamp_seconds, "
+                        + "rsa_signature_hex, verified_by_server) VALUES (?, 'CREDIT', ?, 0, 0, ?, ?, ?, ?, '', 0)")) {
+                    ps.setString(1, canonicalId);
+                    ps.setInt(2, amount);
+                    ps.setString(3, txRef);
+                    ps.setString(4, counterparty);
+                    ps.setString(5, description);
+                    ps.setLong(6, ts);
+                    ps.executeUpdate();
+                }
+            }
+            conn.commit();
+            return true;
+        } catch (Exception e) {
+            System.err.println("[SQLite DB] Error storing reconciled top-up: " + e.getMessage());
+            return false;
+        }
+    }
+
+    static synchronized boolean recordChipWalletMutation(String studentId, String txType, int amount,
+                                                       int balanceAfter, long timestampSeconds,
+                                                       String rsaSignatureHex, int balanceBefore) {
+        return recordWalletTransactionInternal(studentId, txType, amount, balanceAfter, "",
+                timestampSeconds, rsaSignatureHex, true, "", balanceBefore, "", true);
+    }
+
+    public static synchronized boolean recordWalletTransaction(String studentId, String txType, int amount,
+                                                                 int balanceAfter, String description,
+                                                                 long timestampSeconds, String rsaSignatureHex,
+                                                                 boolean verified, String txRef,
+                                                                 int balanceBefore, String counterparty) {
+        return recordWalletTransactionInternal(studentId, txType, amount, balanceAfter, description,
+                timestampSeconds, rsaSignatureHex, verified, txRef, balanceBefore, counterparty, false);
+    }
+
+    private static synchronized boolean recordWalletTransactionInternal(String studentId, String txType, int amount,
+                                                                         int balanceAfter, String description,
+                                                                         long timestampSeconds, String rsaSignatureHex,
+                                                                         boolean verified, String txRef,
+                                                                         int balanceBefore, String counterparty,
+                                                                         boolean isChipPlaceholder) {
+        if (!verified || studentId == null || studentId.trim().isEmpty()) return false;
+        if (amount <= 0 || balanceAfter < 0 || balanceAfter > 50_000_000) return false;
+        String sid = studentId.trim();
+        String type = (txType != null && !txType.trim().isEmpty()) ? txType.trim().toUpperCase() : "";
+        if (!"CREDIT".equals(type) && !"DEBIT".equals(type)) return false;
+        boolean isCredit = "CREDIT".equals(type);
+        long ts = timestampSeconds > 0 ? timestampSeconds : (System.currentTimeMillis() / 1000L);
+        String desc = isChipPlaceholder ? "" : ((description != null && !description.trim().isEmpty())
+                ? description.trim()
+                : (isCredit ? "Nạp tiền ví điện tử" : "Thanh toán ví điện tử"));
+        String sig = rsaSignatureHex != null ? rsaSignatureHex : "";
+        String ref = isChipPlaceholder ? "" : ((txRef != null && !txRef.trim().isEmpty())
+                ? txRef.trim() : generateBankTxRef(sid, isCredit, ts, amount));
+        String party = isChipPlaceholder ? "" : ((counterparty != null && !counterparty.trim().isEmpty())
+                ? counterparty.trim()
+                : (isCredit ? DEFAULT_CREDIT_COUNTERPARTY : "POS Dịch vụ Smart Campus"));
+
+        int resolvedBalanceBefore = balanceBefore;
+        if (resolvedBalanceBefore <= 0) {
+            resolvedBalanceBefore = Math.max(0, isCredit ? (balanceAfter - amount) : (balanceAfter + amount));
+        } else {
+            int expectedAfter = isCredit ? (resolvedBalanceBefore + amount) : (resolvedBalanceBefore - amount);
+            if (expectedAfter != balanceAfter) {
+                resolvedBalanceBefore = Math.max(0, isCredit ? (balanceAfter - amount) : (balanceAfter + amount));
+            }
+        }
+
+        try (Connection conn = getConnection()) {
+            conn.setAutoCommit(false);
+            String canonicalId = null;
+            try (PreparedStatement chk = conn.prepareStatement(
+                    "SELECT student_id FROM cards WHERE LOWER(student_id) = LOWER(?) LIMIT 1")) {
+                chk.setString(1, sid);
+                try (ResultSet rs = chk.executeQuery()) {
+                    if (rs.next()) {
+                        canonicalId = rs.getString("student_id");
+                    }
+                }
+            }
+            if (canonicalId == null) {
+                conn.rollback();
+                return false;
+            }
+            sid = canonicalId;
+
+            long existingId = -1L;
+            String findSql = "SELECT id FROM wallet_transactions WHERE student_id = ? AND tx_type = ? "
+                    + "AND amount = ? AND timestamp_seconds = ? AND balance_after = ? ORDER BY id DESC LIMIT 1";
+            try (PreparedStatement ps = conn.prepareStatement(findSql)) {
+                ps.setString(1, sid);
+                ps.setString(2, type);
+                ps.setInt(3, amount);
+                ps.setLong(4, ts);
+                ps.setInt(5, balanceAfter);
+                try (ResultSet rs = ps.executeQuery()) {
+                    if (rs.next()) {
+                        existingId = rs.getLong("id");
+                    }
+                }
+            }
+
+            if (existingId > 0) {
+                String updTxSql = "UPDATE wallet_transactions SET "
+                        + "description = CASE WHEN COALESCE(description, '') = '' THEN ? ELSE description END, "
+                        + "tx_ref = CASE WHEN COALESCE(tx_ref, '') = '' AND ? != '' THEN ? ELSE tx_ref END, "
+                        + "counterparty = CASE WHEN COALESCE(counterparty, '') = '' AND ? != '' THEN ? ELSE counterparty END, "
+                        + "rsa_signature_hex = CASE WHEN COALESCE(rsa_signature_hex, '') = '' AND ? != '' THEN ? ELSE rsa_signature_hex END, "
+                        + "verified_by_server = CASE WHEN ? != 0 THEN 1 ELSE verified_by_server END WHERE id = ?";
+                try (PreparedStatement ps = conn.prepareStatement(updTxSql)) {
+                    ps.setString(1, desc);
+                    ps.setString(2, ref);
+                    ps.setString(3, ref);
+                    ps.setString(4, party);
+                    ps.setString(5, party);
+                    ps.setString(6, sig);
+                    ps.setString(7, sig);
+                    ps.setInt(8, verified ? 1 : 0);
+                    ps.setLong(9, existingId);
+                    ps.executeUpdate();
+                }
+            } else {
+                String updateCardSql = "UPDATE cards SET wallet_balance = ?, updated_at = CURRENT_TIMESTAMP "
+                        + "WHERE student_id = ? AND (COALESCE(wallet_balance, 0) = ? OR ? > "
+                        + "(SELECT COALESCE(MAX(timestamp_seconds), 0) FROM wallet_transactions WHERE student_id = ?))";
+                try (PreparedStatement ps = conn.prepareStatement(updateCardSql)) {
+                    ps.setInt(1, balanceAfter);
+                    ps.setString(2, sid);
+                    ps.setInt(3, resolvedBalanceBefore);
+                    ps.setLong(4, ts);
+                    ps.setString(5, sid);
+                    ps.executeUpdate();
+                }
+
+                String insertSql = "INSERT INTO wallet_transactions (student_id, tx_type, amount, "
+                        + "balance_before, balance_after, tx_ref, counterparty, description, "
+                        + "timestamp_seconds, rsa_signature_hex, verified_by_server) "
+                        + "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)";
+                try (PreparedStatement ps = conn.prepareStatement(insertSql)) {
+                    ps.setString(1, sid);
+                    ps.setString(2, type);
+                    ps.setInt(3, amount);
+                    ps.setInt(4, resolvedBalanceBefore);
+                    ps.setInt(5, balanceAfter);
+                    ps.setString(6, ref);
+                    ps.setString(7, party);
+                    ps.setString(8, desc);
+                    ps.setLong(9, ts);
+                    ps.setString(10, sig);
+                    ps.setInt(11, verified ? 1 : 0);
+                    ps.executeUpdate();
+                }
+
+                int itemCode = isCredit ? 0x0040 : 0x0041;
+                insertAuditLogInternal(conn, sid, "WALLET_" + type, itemCode,
+                        desc + " (" + formatVnd(amount) + ")", sig);
+            }
+
+            conn.commit();
+            return true;
+        } catch (Exception e) {
+            System.err.println("[SQLite DB] Error recording wallet transaction: " + e.getMessage());
+            return false;
+        }
     }
 
     /**

@@ -68,8 +68,12 @@ final class ApduTranslator {
                 return new String[]{p1 == 1 ? "RETURN_BOOK + RSA (0x32 P1=01)" : "UNSUPPORTED (0x32)", "CAMPUS"};
             case 0x33:
                 return new String[]{"GET_ACTIVITY_LOG (0x33)", "CAMPUS"};
-            case 0x44:
-                return new String[]{"WALLET_AUTHORIZE_PAYMENT + RSA (0x44)", "WALLET"};
+            case 0x40:
+                return new String[]{"WALLET_CREDIT + RSA (0x40)", "WALLET"};
+            case 0x41:
+                return new String[]{"WALLET_DEBIT + RSA (0x41)", "WALLET"};
+            case 0x42:
+                return new String[]{"WALLET_GET_BALANCE (0x42)", "WALLET"};
             default:
                 return new String[]{String.format("APDU INS=0x%02X P1=0x%02X", ins, p1), "OTHER"};
         }
@@ -218,7 +222,9 @@ final class ApduTranslator {
             }
             case 0x33:
                 return "Đọc tối đa 10 hoạt động gần nhất từ bộ nhớ vòng (Circular Buffer) trên chip";
-            case 0x44: {
+            case 0x40:
+            case 0x41: {
+                String verb = (ins == 0x40) ? "Nạp tiền vào ví trên chip: +" : "Thanh toán trừ tiền ví trên chip: -";
                 if (cdata.length >= 8) {
                     long amount = ((long) (cdata[0] & 0xFF) << 24)
                             | ((long) (cdata[1] & 0xFF) << 16)
@@ -229,11 +235,12 @@ final class ApduTranslator {
                             | ((long) (cdata[6] & 0xFF) << 8)
                             | (cdata[7] & 0xFF);
                     String timeStr = formatUnixTimestamp(ts);
-                    return "Chip ký duyệt khoản thanh toán " + formatVnd(amount)
-                            + (timeStr.isEmpty() ? "" : (" (" + timeStr + ")")) + " cho máy chủ trừ tiền";
+                    return verb + formatVnd(amount) + (timeStr.isEmpty() ? "" : (" (" + timeStr + ")"));
                 }
-                return "Chip ký duyệt thanh toán (" + lc + " byte)";
+                return verb + "giao dịch ví (" + lc + " byte)";
             }
+            case 0x42:
+                return "Đọc số dư ví điện tử hiện tại trên BankWalletApplet";
             default:
                 return String.format(Locale.US, "Lệnh APDU CLA=0x%02X INS=0x%02X P1=0x%02X P2=0x%02X (%d byte)",
                         cla, ins, p1, p2, lc);
@@ -355,8 +362,18 @@ final class ApduTranslator {
                 }
                 return "Nhật ký hoạt động trên chip (" + len + " byte)";
             }
-            case 0x44:
-                return "Chữ ký RSA-1024 duyệt thanh toán (" + len + " byte)";
+            case 0x40:
+            case 0x41:
+                return "Đã cập nhật số dư ví nguyên tử & chữ ký biên lai RSA-1024 (" + len + " byte)";
+            case 0x42:
+                if (len >= 4) {
+                    long bal = ((long) (dataBytes[0] & 0xFF) << 24)
+                            | ((long) (dataBytes[1] & 0xFF) << 16)
+                            | ((long) (dataBytes[2] & 0xFF) << 8)
+                            | (dataBytes[3] & 0xFF);
+                    return "Số dư ví trên chip: " + formatVnd(bal);
+                }
+                return "Số dư ví (" + len + " byte)";
             default:
                 return "Thành công (" + len + " byte dữ liệu trả về)";
         }

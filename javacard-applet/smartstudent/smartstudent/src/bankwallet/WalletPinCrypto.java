@@ -10,11 +10,12 @@ import javacard.security.KeyBuilder;
 import javacard.security.KeyPair;
 import javacard.security.RSAPrivateKey;
 import javacard.security.RSAPublicKey;
+import javacard.security.RandomData;
 import javacard.security.Signature;
 
 /**
  * Manages the independent banking OwnerPIN, the card's own PUK (lock/unlock), the dedicated RSA-1024
- * key pair that signs payment approvals.
+ * key pair for transaction receipts and the issuer public key that must sign every top-up.
  */
 class WalletPinCrypto {
 
@@ -23,8 +24,19 @@ class WalletPinCrypto {
     private final OwnerPIN puk;
     private boolean pukPersonalized;
     private boolean adminLocked;
-    /** [0] true from a correct VERIFY until one payment approval uses it. RAM only, cleared on deselect. */
+    /**
+     * [0] true from a correct VERIFY until one top-up or payment uses it;
+     * [1] true from GET_CREDIT_CHALLENGE until the next top-up attempt. RAM only, cleared on deselect.
+     */
     private final boolean[] transactionAuthorized;
+    private final byte[] creditChallenge;
+    private final RandomData rng;
+
+    /** Issuer (bridge server) RSA-1024 public key, set once at issuance; a top-up needs its signature. */
+    private final RSAPublicKey issuerKey;
+    private boolean issuerModulusSet;
+    private boolean issuerExponentSet;
+    private final Signature issuerVerifier;
 
     private final KeyPair rsaKeyPair;
     private RSAPrivateKey rsaPrivateKey;
@@ -40,7 +52,16 @@ class WalletPinCrypto {
 
         pin = new OwnerPIN(WalletConstants.PIN_TRY_LIMIT, WalletConstants.PIN_SIZE);
         pin.update(defaultPin, (short) 0, (byte) defaultPin.length);
-        transactionAuthorized = JCSystem.makeTransientBooleanArray((short) 1, JCSystem.CLEAR_ON_DESELECT);
+        transactionAuthorized = JCSystem.makeTransientBooleanArray((short) 2, JCSystem.CLEAR_ON_DESELECT);
+        creditChallenge = JCSystem.makeTransientByteArray(
+                WalletConstants.CREDIT_CHALLENGE_SIZE, JCSystem.CLEAR_ON_DESELECT);
+        rng = RandomData.getInstance(RandomData.ALG_SECURE_RANDOM);
+
+        issuerKey = (RSAPublicKey) KeyBuilder.buildKey(
+                KeyBuilder.TYPE_RSA_PUBLIC, KeyBuilder.LENGTH_RSA_1024, false);
+        issuerModulusSet = false;
+        issuerExponentSet = false;
+        issuerVerifier = Signature.getInstance(Signature.ALG_RSA_SHA_PKCS1, false);
 
         rsaKeyPair = new KeyPair(KeyPair.ALG_RSA, KeyBuilder.LENGTH_RSA_1024);
         rsaKeyPair.genKeyPair();
@@ -67,7 +88,7 @@ class WalletPinCrypto {
         }
     }
 
-    /** Each payment approval needs its own VERIFY; reading the log does not. */
+    /** Each top-up or payment needs its own VERIFY; reading the balance or the log does not. */
     void requireTransactionAuthorized() {
         requirePinValidated();
         if (!transactionAuthorized[0]) {
@@ -75,7 +96,7 @@ class WalletPinCrypto {
         }
     }
 
-    /** Called once the command is valid, so a refused amount does not use up the PIN entry. */
+    /** Called just before the balance changes, so a refused amount does not use up the PIN entry. */
     void consumeTransactionAuthorization() {
         transactionAuthorized[0] = false;
     }
@@ -224,7 +245,11 @@ class WalletPinCrypto {
         }
     }
 
-    /** INS 0x16 P1=00, one-time issuance after the PIN: stores the card's own 8-byte PUK. A later write gets 6985. */
+    /**
+     * INS 0x16, one-time issuance after the PIN: P1=00 stores the card's own 8-byte PUK,
+     * P1=01 the issuer RSA-1024 modulus (128 bytes), P1=02 the issuer public exponent.
+     * Each part can be written once; a later write is refused with 6985.
+     */
     void handlePersonalize(APDU apdu) {
         requirePinValidated();
         byte[] buffer = apdu.getBuffer();
@@ -245,11 +270,65 @@ class WalletPinCrypto {
                 puk.update(buffer, ISO7816.OFFSET_CDATA, WalletConstants.PUK_SIZE);
                 pukPersonalized = true;
                 JCSystem.commitTransaction();
+            } else if (p1 == WalletConstants.P1_SET_ISSUER_MODULUS) {
+                if (issuerModulusSet) {
+                    ISOException.throwIt(ISO7816.SW_CONDITIONS_NOT_SATISFIED);
+                }
+                if (len != WalletConstants.RSA_1024_BLOCK_SIZE) {
+                    ISOException.throwIt(ISO7816.SW_WRONG_LENGTH);
+                }
+                issuerKey.setModulus(buffer, ISO7816.OFFSET_CDATA, len);
+                issuerModulusSet = true;
+            } else if (p1 == WalletConstants.P1_SET_ISSUER_EXPONENT) {
+                if (issuerExponentSet) {
+                    ISOException.throwIt(ISO7816.SW_CONDITIONS_NOT_SATISFIED);
+                }
+                if (len <= (short) 0 || len > (short) 4) {
+                    ISOException.throwIt(ISO7816.SW_WRONG_LENGTH);
+                }
+                issuerKey.setExponent(buffer, ISO7816.OFFSET_CDATA, len);
+                issuerExponentSet = true;
             } else {
                 ISOException.throwIt(ISO7816.SW_INCORRECT_P1P2);
             }
         } finally {
             clearApduData(buffer);
+        }
+    }
+
+    /** INS 0x43: a fresh 8-byte challenge the issuer must sign together with the top-up amount. */
+    void handleGetCreditChallenge(APDU apdu) {
+        requirePinValidated();
+        if (!issuerModulusSet || !issuerExponentSet) {
+            ISOException.throwIt(ISO7816.SW_CONDITIONS_NOT_SATISFIED);
+        }
+        byte[] buffer = apdu.getBuffer();
+        rng.generateData(creditChallenge, (short) 0, WalletConstants.CREDIT_CHALLENGE_SIZE);
+        transactionAuthorized[1] = true;
+        Util.arrayCopyNonAtomic(creditChallenge, (short) 0, buffer, (short) 0, WalletConstants.CREDIT_CHALLENGE_SIZE);
+        apdu.setOutgoingAndSend((short) 0, WalletConstants.CREDIT_CHALLENGE_SIZE);
+    }
+
+    /**
+     * Checks the issuer's SHA1withRSA signature over challenge(8) || amount(4) || timestamp(4).
+     * The challenge is used up by every attempt, right or wrong, so a signature works only once.
+     */
+    void requireIssuerCreditSignature(byte[] apduBuffer, short amountOff, short sigOff,
+                                      byte[] scratch, short scratchOff) {
+        if (!transactionAuthorized[1] || !issuerModulusSet || !issuerExponentSet) {
+            ISOException.throwIt(ISO7816.SW_CONDITIONS_NOT_SATISFIED);
+        }
+        transactionAuthorized[1] = false;
+        Util.arrayCopyNonAtomic(creditChallenge, (short) 0, scratch, scratchOff, WalletConstants.CREDIT_CHALLENGE_SIZE);
+        Util.arrayFillNonAtomic(creditChallenge, (short) 0, WalletConstants.CREDIT_CHALLENGE_SIZE, (byte) 0);
+        Util.arrayCopyNonAtomic(apduBuffer, amountOff, scratch,
+                (short) (scratchOff + WalletConstants.CREDIT_CHALLENGE_SIZE), (short) 8);
+        issuerVerifier.init(issuerKey, Signature.MODE_VERIFY);
+        boolean ok = issuerVerifier.verify(scratch, scratchOff, (short) (WalletConstants.CREDIT_CHALLENGE_SIZE + 8),
+                apduBuffer, sigOff, WalletConstants.RSA_1024_BLOCK_SIZE);
+        Util.arrayFillNonAtomic(scratch, scratchOff, (short) (WalletConstants.CREDIT_CHALLENGE_SIZE + 8), (byte) 0);
+        if (!ok) {
+            ISOException.throwIt(ISO7816.SW_SECURITY_STATUS_NOT_SATISFIED);
         }
     }
 

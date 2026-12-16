@@ -157,34 +157,15 @@ public class ApduClientTransportTest {
     }
 
     @Test
-    public void aWalletPaymentGoesToTheServerWithTheMerchantAmountAndPin() {
-        requestLines.clear();
-        requests.clear();
-        client.payWallet("CANTEEN_A", 25000, "Com trua", "246813"); // ASCII: this fake bridge reads chars, not bytes
-        assertTrue(requestLines.get(0).startsWith("POST /api/wallet/pay"));
-        assertEquals("{\"merchantCode\":\"CANTEEN_A\",\"amount\":25000,\"note\":\"Com trua\",\"walletPin\":\"246813\"}",
-                requests.get(0));
-        client.fetchWalletAccount();
-        assertTrue(requestLines.get(1).startsWith("GET /api/wallet/account"));
-        // Edge: a quote in the note cannot add a field to the JSON
-        client.payWallet("CANTEEN_A", 1000, "a\",\"amount\":1", "246813");
-        assertEquals("{\"merchantCode\":\"CANTEEN_A\",\"amount\":1000,\"note\":\"a\\\",\\\"amount\\\":1\",\"walletPin\":\"246813\"}",
-                requests.get(2));
-    }
-
-    @Test
-    public void aPaymentRequestIsPaidByItsIdAndTheOpenOnesAreFetched() {
-        requestLines.clear();
-        requests.clear();
-        client.payWallet("PARKING", 5000, "Gui xe", "246813", "PRAB23CD45EF");
-        assertEquals("{\"merchantCode\":\"PARKING\",\"amount\":5000,\"note\":\"Gui xe\",\"walletPin\":\"246813\","
-                + "\"requestId\":\"PRAB23CD45EF\"}", requests.get(0));
-        // Edge: an empty id sends no requestId field at all
-        client.payWallet("PARKING", 5000, "", "246813", "");
-        assertEquals("{\"merchantCode\":\"PARKING\",\"amount\":5000,\"note\":\"\",\"walletPin\":\"246813\"}",
-                requests.get(1));
-        client.fetchPaymentRequests();
-        assertTrue(requestLines.get(2).startsWith("GET /api/wallet/payment-requests"));
+    public void walletTransactionTheBridgeDidNotStoreIsReported() {
+        com.example.smartstudentid.model.WalletTransactionRecord tx = new com.example.smartstudentid.model.WalletTransactionRecord(
+                "CT1", "CREDIT", 1000, 0, 1000, "REF-LOST", "Counter", "TopUp", 1L, "AB", true);
+        dropRequestsContaining = "REF-LOST";
+        assertFalse(client.syncWalletTransactionToServerDb(tx));
+        // Edge: a stored transaction is reported as synced
+        dropRequestsContaining = null;
+        assertTrue(client.syncWalletTransactionToServerDb(tx));
+        assertFalse(client.syncWalletTransactionToServerDb(null));
     }
 
     @Test

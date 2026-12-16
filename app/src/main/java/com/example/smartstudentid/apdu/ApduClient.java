@@ -871,31 +871,10 @@ public class ApduClient {
         return postJsonWithResult("/api/library/requests/cancel", body.toString());
     }
 
-    /** The wallet account the server holds for the logged-in student: {studentId, balance, maxBalance, cardStatus}. */
-    public HttpJsonResult fetchWalletAccount() {
-        return getJsonWithResult("/api/wallet/account");
-    }
-
-    /**
-     * Pays a merchant from the wallet. The server has the card on the phone check the wallet PIN and sign the
-     * payment, checks the signature and debits the account; the answer carries balanceAfter and txRef.
-     */
-    public HttpJsonResult payWallet(String merchantCode, int amount, String note, String walletPin) {
-        return payWallet(merchantCode, amount, note, walletPin, null);
-    }
-
-    /** As above for a payment request: the server charges the request's merchant and amount, not the ones sent. */
-    public HttpJsonResult payWallet(String merchantCode, int amount, String note, String walletPin, String requestId) {
-        String request = requestId != null && !requestId.isEmpty()
-                ? ",\"requestId\":\"" + escapeJsonString(requestId) + "\"" : "";
-        return postJsonWithResult("/api/wallet/pay", "{\"merchantCode\":\"" + escapeJsonString(merchantCode)
-                + "\",\"amount\":" + amount + ",\"note\":\"" + escapeJsonString(note)
-                + "\",\"walletPin\":\"" + escapeJsonString(walletPin) + "\"" + request + "}");
-    }
-
-    /** The open payment requests the service counter sent to the logged-in student: {requests:[...]}. */
-    public HttpJsonResult fetchPaymentRequests() {
-        return getJsonWithResult("/api/wallet/payment-requests");
+    /** True when the bridge stored the transaction; the card has already applied it either way. */
+    public boolean syncWalletTransactionToServerDb(WalletTransactionRecord tx) {
+        if (tx == null) return false;
+        return postJsonWithResult("/api/wallet", gson.toJson(tx)).isOk();
     }
 
     public List<WalletTransactionRecord> fetchWalletTransactionsByStudent(String studentId) {
@@ -1029,7 +1008,7 @@ public class ApduClient {
                 + "\",\"otp\":\"" + escapeJsonString(otp) + "\"}");
     }
 
-    /** Online top-up orders of the logged-in student, with the amount paid but not in the account yet. */
+    /** Online top-up orders of the logged-in student, with the amount paid but not on the card yet. */
     public HttpJsonResult fetchTopUpOrders() {
         return getJsonWithResult("/api/wallet/topup-orders");
     }
@@ -1037,6 +1016,12 @@ public class ApduClient {
     /** Creates an order to pay through the payment gateway; the card is not touched. */
     public HttpJsonResult createTopUpOrder(long amount) {
         return postJsonWithResult("/api/wallet/topup-orders", "{\"amount\":" + amount + "}");
+    }
+
+    /** Asks the bridge to put the paid orders on the student's own card on the reader, after the Wallet PIN. */
+    public HttpJsonResult claimTopUpOrders(String walletPin) {
+        return postJsonWithResult("/api/wallet/topup-orders/claim",
+                "{\"walletPin\":\"" + escapeJsonString(walletPin) + "\"}");
     }
 
     private static final String NO_SERVER_JSON = "{\"message\":\"Không kết nối được máy chủ. "

@@ -73,11 +73,9 @@ public class BridgeServer {
      * comes back only when staff mount a card, so it never answers for a card that was just taken out.
      */
     private static volatile boolean virtualCardInserted = false;
-    /** Where the virtual card was tapped: the phone, the library counter, the POS, or nowhere. The card itself is shared. */
+    /** Where the virtual card was tapped: the phone, the library counter, or nowhere. The card itself is shared. */
     static final String SLOT_PHONE = "PHONE";
     static final String SLOT_COUNTER = "COUNTER";
-    /** The card terminal at a service counter (Dịch vụ › Ví & thanh toán): the student pays there with the card. */
-    static final String SLOT_POS = "POS";
     private static volatile String virtualCardSlot = "";
     /** Who waits for a card on each side, so the wallet page can show it: slot -> {purpose, since ms}. */
     private static final Map<String, String[]> cardWaits = new java.util.concurrent.ConcurrentHashMap<>();
@@ -182,6 +180,7 @@ public class BridgeServer {
         DatabaseManager.initDatabase();
         dbInitialized = true;
         virtualCard.reloadAvatarFromDatabase();
+        virtualCard.reloadWalletBalanceFromDatabase();
         virtualCard.reloadBorrowedBooksFromDatabase();
         virtualCard.reloadAcademicStatusFromDatabase();
         virtualCard.applyLockState(DatabaseManager.isCardLocked(virtualCard.activeCardId)
@@ -245,8 +244,7 @@ public class BridgeServer {
                 else sendJson(exchange, 405, "{\"error\":\"Method Not Allowed\"}");
                 return;
             }
-            if (!"/api/simulator/tap".equals(path) && !"/api/simulator/remove".equals(path)
-                    && !"/api/simulator/pos-pay".equals(path)) {
+            if (!"/api/simulator/tap".equals(path) && !"/api/simulator/remove".equals(path)) {
                 sendJson(exchange, 404, "{\"error\":\"Endpoint not found\"}");
                 return;
             }
@@ -261,19 +259,13 @@ public class BridgeServer {
                 return;
             }
             String body = readBody(exchange);
-            Map.Entry<Integer, String> result;
-            if ("/api/simulator/pos-pay".equals(path)) {
-                // The student types the wallet PIN on the POS for the charge the counter set
-                result = payPosOrder(extractJsonInt(body, "orderId", -1), extractJsonString(body, "walletPin"));
-            } else {
-                result = "/api/simulator/tap".equals(path)
-                        ? simulatorTap(extractJsonString(body, "studentId"), extractJsonString(body, "slot"))
-                        : Map.entry(200, simulatorRemove());
-            }
+            Map.Entry<Integer, String> result = "/api/simulator/tap".equals(path)
+                    ? simulatorTap(extractJsonString(body, "studentId"), extractJsonString(body, "slot"))
+                    : Map.entry(200, simulatorRemove());
             sendJson(exchange, result.getKey(), result.getValue());
         });
 
-        // The app (phone side), the library counter or the POS (staff only) waits for a card to be tapped on its side
+        // The app (phone side) or the library counter (staff only) waits for a card to be tapped on its side
         server.createContext("/api/card-wait", exchange -> {
             if (handleCorsAndPreflight(exchange)) return;
             if (!"POST".equalsIgnoreCase(exchange.getRequestMethod())) {
@@ -282,7 +274,7 @@ public class BridgeServer {
             }
             String body = readBody(exchange);
             String slot = normalizeSlot(extractJsonString(body, "slot"));
-            if ((SLOT_COUNTER.equals(slot) || SLOT_POS.equals(slot)) && requireAdmin(exchange) == null) return;
+            if (SLOT_COUNTER.equals(slot) && requireAdmin(exchange) == null) return;
             Map.Entry<Integer, String> result = cardWait(extractJsonString(body, "slot"),
                     extractJsonString(body, "action"), extractJsonString(body, "purpose"));
             sendJson(exchange, result.getKey(), result.getValue());
@@ -396,7 +388,6 @@ public class BridgeServer {
             }
 
             recordApduTrace("PHONE", cmdBytes, dataBytes, sw, elapsedMs);
-            learnWalletPinFromPhone(cmdBytes, sw);
             String respJson = String.format(
                     "{\"command\":\"%s\",\"data\":\"%s\",\"sw\":\"%04X\",\"timeMs\":%d,\"reader\":\"%s\"}",
                     traceCommandHex(cmdBytes).replace(" ", ""), bytesToHex(dataBytes), sw, elapsedMs, escapeJson(readerName())
@@ -575,11 +566,42 @@ public class BridgeServer {
             sendGone(exchange, "Hãy khóa / mở khóa thẻ bằng PUK trong Quản lý thẻ (/api/admin/cards/puk) với mật khẩu quản trị.");
         });
 
-        // 5e. Counter top-up is gone: money goes in by online top-up only, and the server holds the balance.
+        // 5e. Endpoint: Authoritative Admin Counter Cash-In Top-Up
         server.createContext("/api/cards/topup", exchange -> {
             if (handleCorsAndPreflight(exchange)) return;
-            sendJson(exchange, 410, "{\"ok\":false,\"errorCode\":\"COUNTER_TOPUP_REMOVED\","
-                    + "\"message\":\"Đã bỏ nạp tiền tại quầy. Sinh viên nạp online trong ứng dụng.\"}");
+            AdminSession staff = requireAdmin(exchange);
+            if (staff == null) return;
+            if (!"POST".equalsIgnoreCase(exchange.getRequestMethod())) {
+                sendJson(exchange, 405, "{\"error\":\"Method Not Allowed\"}");
+                return;
+            }
+            String body = readBody(exchange);
+            String studentId = extractJsonString(body, "studentId");
+            int amount = extractJsonInt(body, "amount", 0);
+            String note = extractJsonString(body, "note");
+            String walletPin = extractJsonString(body, "walletPin");
+
+            DatabaseManager.TopUpResult r;
+            synchronized (BridgeServer.class) {
+                if (cardReader.isAttached()) {
+                    r = topUpPhysicalCard(studentId, amount, note, walletPin, staff.username, staff.role);
+                } else {
+                    r = DatabaseManager.topUpCardWallet(studentId, amount, note, staff.username, staff.role);
+                    if (r.ok && r.studentId.equalsIgnoreCase(virtualCard.activeCardId)) {
+                        virtualCard.walletBalance = r.balanceAfter;
+                    }
+                }
+            }
+            if (!r.ok) {
+                sendJson(exchange, r.httpStatus, String.format(
+                        "{\"ok\":false,\"errorCode\":\"%s\",\"message\":\"%s\"}",
+                        escapeJson(r.errorCode), escapeJson(r.message)));
+                return;
+            }
+            sendJson(exchange, 200, String.format(
+                    "{\"ok\":true,\"studentId\":\"%s\",\"balanceBefore\":%d,\"balanceAfter\":%d,\"txRef\":\"%s\",\"message\":\"%s\"}",
+                    escapeJson(r.studentId), r.balanceBefore, r.balanceAfter,
+                    escapeJson(r.txRef), escapeJson(r.message)));
         });
 
         // 5e2. Card administration of the web console. The app has no admin screens any more.
@@ -1017,7 +1039,7 @@ public class BridgeServer {
         });
 
         // 6e2. Endpoint: payment QR a campus merchant shows to students (staff only). Without a code it lists the
-        // merchants; with one it returns the SSPAY payload and its SVG. The student's phone reads it and pays through /api/wallet/pay.
+        // merchants; with one it returns the SSPAY payload and its SVG. The student's phone reads it and pays with INS 41.
         server.createContext("/api/wallet/merchant-qr", exchange -> {
             if (handleCorsAndPreflight(exchange)) return;
             if (!"/api/wallet/merchant-qr".equals(exchange.getRequestURI().getPath())) {
@@ -1052,143 +1074,6 @@ public class BridgeServer {
             }
             sendJson(exchange, 200, "{\"ok\":true,\"payload\":\"" + escapeJson(payload)
                     + "\",\"svg\":\"" + escapeJson(renderQrSvg(payload, 280)) + "\"}");
-        });
-
-        // 6e3. Wallet account: the balance the server holds. A student sees their own; staff give ?studentId=.
-        server.createContext("/api/wallet/account", exchange -> {
-            if (handleCorsAndPreflight(exchange)) return;
-            if (!"GET".equalsIgnoreCase(exchange.getRequestMethod())) {
-                sendJson(exchange, 405, "{\"error\":\"Method Not Allowed\"}");
-                return;
-            }
-            String requested = getQueryParam(exchange.getRequestURI().getQuery(), "studentId");
-            String viewer = requireViewer(exchange, requested != null ? requested : "");
-            if (viewer == null) return;
-            String sid = viewer.isEmpty() ? (requested != null ? requested.trim() : "") : viewer;
-            if (sid.isEmpty() || DatabaseManager.getCardStatus(sid) == null) {
-                sendJson(exchange, 404, "{\"errorCode\":\"CARD_NOT_FOUND\",\"message\":\"Không tìm thấy thẻ sinh viên.\"}");
-                return;
-            }
-            if (!viewer.isEmpty()) DatabaseManager.applyPaidTopUpOrders(sid, System.currentTimeMillis() / 1000L);
-            sendJson(exchange, 200, "{\"studentId\":\"" + escapeJson(sid) + "\",\"balance\":"
-                    + DatabaseManager.getCardWalletBalance(sid) + ",\"maxBalance\":" + DatabaseManager.MAX_WALLET_BALANCE
-                    + ",\"cardStatus\":\"" + escapeJson(DatabaseManager.getCardStatus(sid)) + "\"}");
-        });
-
-        // 6e4. The student pays a merchant QR from the phone with the wallet PIN alone; the card pays only at the POS.
-        server.createContext("/api/wallet/pay", exchange -> {
-            if (handleCorsAndPreflight(exchange)) return;
-            if (!"POST".equalsIgnoreCase(exchange.getRequestMethod())) {
-                sendJson(exchange, 405, "{\"error\":\"Method Not Allowed\"}");
-                return;
-            }
-            String sid = requireViewer(exchange, "");
-            if (sid == null) return;
-            if (sid.isEmpty()) {
-                sendJson(exchange, 403, "{\"ok\":false,\"errorCode\":\"STUDENT_ONLY\",\"message\":\"Chỉ sinh viên mới thanh toán bằng ví.\"}");
-                return;
-            }
-            String body = readBodyLimited(exchange, 1024);
-            if (body == null) {
-                sendJson(exchange, 413, "{\"ok\":false,\"errorCode\":\"BODY_TOO_LARGE\"}");
-                return;
-            }
-            Map.Entry<Integer, String> r = payWalletByPin(sid, extractJsonString(body, "merchantCode"),
-                    extractJsonInt(body, "amount", 0), extractJsonString(body, "note"),
-                    extractJsonString(body, "walletPin"), extractJsonString(body, "requestId"));
-            sendJson(exchange, r.getKey(), r.getValue());
-        });
-
-        // 6e4b. Payment requests: the counter asks one student to pay (POST, staff), and the QR it shows carries the
-        // request id. GET: a student gets their open requests, staff get one request by ?id= to see whether it is paid.
-        server.createContext("/api/wallet/payment-requests", exchange -> {
-            if (handleCorsAndPreflight(exchange)) return;
-            if (!"/api/wallet/payment-requests".equals(exchange.getRequestURI().getPath())) {
-                sendJson(exchange, 404, "{\"error\":\"Endpoint not found\"}");
-                return;
-            }
-            long now = System.currentTimeMillis() / 1000L;
-            if ("GET".equalsIgnoreCase(exchange.getRequestMethod())) {
-                String id = getQueryParam(exchange.getRequestURI().getQuery(), "id");
-                if (id != null && !id.trim().isEmpty()) {
-                    if (requireAdmin(exchange) == null) return;
-                    DatabaseManager.PaymentRequest req = DatabaseManager.getPaymentRequest(id, now);
-                    if (req == null) {
-                        sendJson(exchange, 404, "{\"errorCode\":\"REQUEST_NOT_FOUND\",\"message\":\"Không tìm thấy đơn thanh toán.\"}");
-                        return;
-                    }
-                    sendJson(exchange, 200, "{\"request\":" + paymentRequestJson(req) + "}");
-                    return;
-                }
-                String sid = requireViewer(exchange, "");
-                if (sid == null) return;
-                if (sid.isEmpty()) {
-                    sendJson(exchange, 400, "{\"errorCode\":\"ID_REQUIRED\",\"message\":\"Thiếu mã đơn thanh toán.\"}");
-                    return;
-                }
-                StringBuilder sb = new StringBuilder("{\"requests\":[");
-                List<DatabaseManager.PaymentRequest> open = DatabaseManager.listOpenPaymentRequests(sid, now);
-                for (int i = 0; i < open.size(); i++) {
-                    if (i > 0) sb.append(',');
-                    sb.append(paymentRequestJson(open.get(i)));
-                }
-                sendJson(exchange, 200, sb.append("]}").toString());
-                return;
-            }
-            if (!"POST".equalsIgnoreCase(exchange.getRequestMethod())) {
-                sendJson(exchange, 405, "{\"error\":\"Method Not Allowed\"}");
-                return;
-            }
-            AdminSession staff = requireAdmin(exchange);
-            if (staff == null) return;
-            String body = readBodyLimited(exchange, 1024);
-            if (body == null) {
-                sendJson(exchange, 413, "{\"ok\":false,\"errorCode\":\"BODY_TOO_LARGE\"}");
-                return;
-            }
-            Map.Entry<Integer, String> r = createPaymentRequest(extractJsonString(body, "studentId"),
-                    extractJsonString(body, "merchantCode"), extractJsonInt(body, "amount", 0),
-                    extractJsonString(body, "note"), staff.username, now);
-            sendJson(exchange, r.getKey(), r.getValue());
-        });
-
-        // 6e5. POS at the service counter (staff only). GET: the card on the POS and its balance. POST: charge it
-        // with the wallet PIN the student types; the chip signs, the server checks the signature and debits.
-        server.createContext("/api/wallet/pos-charge", exchange -> {
-            if (handleCorsAndPreflight(exchange)) return;
-            if (!"/api/wallet/pos-charge".equals(exchange.getRequestURI().getPath())) {
-                sendJson(exchange, 404, "{\"error\":\"Endpoint not found\"}");
-                return;
-            }
-            AdminSession staff = requireAdmin(exchange);
-            if (staff == null) return;
-            if ("GET".equalsIgnoreCase(exchange.getRequestMethod())) {
-                sendJson(exchange, 200, posStatusJson());
-                return;
-            }
-            if (!"POST".equalsIgnoreCase(exchange.getRequestMethod())) {
-                sendJson(exchange, 405, "{\"error\":\"Method Not Allowed\"}");
-                return;
-            }
-            String body = readBodyLimited(exchange, 1024);
-            if (body == null) {
-                sendJson(exchange, 413, "{\"ok\":false,\"errorCode\":\"BODY_TOO_LARGE\"}");
-                return;
-            }
-            // START puts the charge on the POS, where the student types the wallet PIN; CANCEL takes it off
-            String action = extractJsonString(body, "action");
-            Map.Entry<Integer, String> r;
-            if ("START".equalsIgnoreCase(action)) {
-                r = startPosOrder(extractJsonString(body, "merchantCode"), extractJsonInt(body, "amount", 0),
-                        extractJsonString(body, "note"), extractJsonString(body, "requestId"), staff.username, staff.role);
-            } else if ("CANCEL".equalsIgnoreCase(action)) {
-                r = cancelPosOrder();
-            } else {
-                r = chargeWalletCard(null, SLOT_POS, extractJsonString(body, "merchantCode"),
-                        extractJsonInt(body, "amount", 0), extractJsonString(body, "note"),
-                        extractJsonString(body, "walletPin"), staff.username, staff.role, extractJsonString(body, "requestId"));
-            }
-            sendJson(exchange, r.getKey(), r.getValue());
         });
 
         // 6f. Endpoint: Student active open sessions filtered by `enrollments`
@@ -1748,7 +1633,7 @@ public class BridgeServer {
             sendJson(exchange, 200, "{\"bookCode\":" + code + ",\"message\":\"Đã thêm bản mã 0x" + String.format("%04X", code) + ".\"}");
         });
 
-        // 7b. Wallet history. The balance is `cards.wallet_balance`: the server holds the money, the chip signs payments.
+        // 7b. Endpoint for E-Wallet Transactions in SQLite (`wallet_transactions` & `cards.wallet_balance`)
         server.createContext("/api/wallet", exchange -> {
             if (handleCorsAndPreflight(exchange)) return;
             if ("GET".equalsIgnoreCase(exchange.getRequestMethod())) {
@@ -1762,9 +1647,50 @@ public class BridgeServer {
                 if (!viewer.isEmpty()) studentIdFilter = viewer;
                 sendJson(exchange, 200, DatabaseManager.getWalletTransactionsJsonByStudent(studentIdFilter));
             } else if ("POST".equalsIgnoreCase(exchange.getRequestMethod())) {
-                // The chip no longer keeps a balance, so a receipt from the phone cannot move money any more
-                sendJson(exchange, 410, "{\"saved\":false,\"errorCode\":\"WALLET_RECEIPTS_REMOVED\","
-                        + "\"message\":\"Số dư ví do máy chủ giữ. Hãy thanh toán qua /api/wallet/pay.\"}");
+                String body = readBody(exchange);
+                String studentId = extractJsonString(body, "studentId");
+                String txType = extractJsonString(body, "txType");
+                int amount = extractJsonInt(body, "amount", 0);
+                int balanceBefore = extractJsonInt(body, "balanceBefore", 0);
+                int balanceAfter = extractJsonInt(body, "balanceAfter",
+                        isVirtualCardOnReader() ? virtualCard.walletBalance : 0);
+                String txRef = extractJsonString(body, "txRef");
+                String counterparty = extractJsonString(body, "counterparty");
+                String description = extractJsonString(body, "description");
+                long ts = extractJsonLong(body, "timestampSeconds", System.currentTimeMillis() / 1000L);
+                String sigHex = extractJsonString(body, "rsaSignatureHex");
+
+                String resolvedStudentId = studentId.isEmpty() ? readerStudentId() : studentId;
+                String cardStatus = DatabaseManager.getCardStatus(resolvedStudentId);
+                if (cardStatus == null) {
+                    sendJson(exchange, 404, "{\"saved\":false,\"errorCode\":\"CARD_NOT_FOUND\",\"message\":\"Không tìm thấy thẻ sinh viên.\"}");
+                    return;
+                }
+                if ("REVOKED".equals(cardStatus) || "EXPIRED".equals(cardStatus)) {
+                    sendJson(exchange, 403, "{\"saved\":false,\"errorCode\":\"CARD_REVOKED\",\"message\":\"Thẻ đã bị thu hồi hoặc hết hạn, giao dịch ví bị từ chối.\"}");
+                    return;
+                }
+                String lowerParty = counterparty != null ? counterparty.toLowerCase(Locale.ROOT) : "";
+                if (lowerParty.contains("quầy") || lowerParty.contains("tài vụ")) {
+                    sendJson(exchange, 403, "{\"saved\":false,\"errorCode\":\"COUNTER_ADMIN_ONLY\",\"message\":\"Nạp tiền tại quầy chỉ được thực hiện bởi Quản trị viên qua /api/cards/topup.\"}");
+                    return;
+                }
+                boolean isCredit = !"DEBIT".equalsIgnoreCase(txType);
+                boolean rsaVerified = verifyWalletReceiptOnServer(resolvedStudentId, isCredit, amount, balanceAfter, ts, sigHex);
+                if (!rsaVerified) {
+                    sendJson(exchange, 403, "{\"saved\":false,\"verifiedByServer\":false,\"errorCode\":\"INVALID_RSA_SIGNATURE\",\"message\":\"Không xác nhận được giao dịch từ thẻ.\"}");
+                    return;
+                }
+
+                boolean ok = DatabaseManager.recordWalletTransaction(
+                        resolvedStudentId,
+                        txType, amount, balanceAfter, description, ts, sigHex, true,
+                        txRef, balanceBefore, counterparty);
+                if (!ok) {
+                    sendJson(exchange, 400, "{\"saved\":false,\"errorCode\":\"INVALID_TX\",\"message\":\"Tham số giao dịch ví không hợp lệ.\"}");
+                    return;
+                }
+                sendJson(exchange, 200, "{\"saved\":true,\"verifiedByServer\":true,\"db\":\"smartcard.db\"}");
             } else {
                 sendJson(exchange, 405, "{\"error\":\"Method Not Allowed\"}");
             }
@@ -1786,14 +1712,7 @@ public class BridgeServer {
                 return;
             }
             String method = exchange.getRequestMethod();
-            if (claim) {
-                sendJson(exchange, 410, "{\"ok\":false,\"errorCode\":\"CLAIM_REMOVED\","
-                        + "\"message\":\"Tiền nạp online tự vào ví ngay khi thanh toán, không cần chạm thẻ.\"}");
-                return;
-            }
-            if ("GET".equalsIgnoreCase(method)) {
-                // A paid order that could not go in before (wallet limit) is tried again
-                DatabaseManager.applyPaidTopUpOrders(sid, System.currentTimeMillis() / 1000L);
+            if (!claim && "GET".equalsIgnoreCase(method)) {
                 StringBuilder sb = new StringBuilder("{\"orders\":[");
                 List<DatabaseManager.TopUpOrder> orders = DatabaseManager.listTopUpOrders(sid, null, 20,
                         System.currentTimeMillis() / 1000L);
@@ -1812,6 +1731,11 @@ public class BridgeServer {
             String body = readBodyLimited(exchange, 1024);
             if (body == null) {
                 sendJson(exchange, 413, "{\"ok\":false,\"errorCode\":\"BODY_TOO_LARGE\"}");
+                return;
+            }
+            if (claim) {
+                Map.Entry<Integer, String> r = claimTopUpOrders(sid, extractJsonString(body, "walletPin"));
+                sendJson(exchange, r.getKey(), r.getValue());
                 return;
             }
             DatabaseManager.TopUpOrderResult r = DatabaseManager.createTopUpOrder(sid,
@@ -1875,7 +1799,7 @@ public class BridgeServer {
             }
             Map.Entry<Integer, String> r = sandboxPayOrder(m.group(1), System.currentTimeMillis() / 1000L);
             String code = extractJsonString(r.getValue(), "errorCode");
-            String notice = r.getKey() == 200 ? "Đã thanh toán. Tiền đã vào ví, hãy quay lại ứng dụng."
+            String notice = r.getKey() == 200 ? "Đã thanh toán (giả lập). Quay lại ứng dụng và bấm \"Nạp vào thẻ\"."
                     : "ORDER_EXPIRED".equals(code) ? "Lệnh nạp đã hết hạn, hãy tạo lệnh mới."
                     : "ALREADY_PAID".equals(code) ? "Lệnh nạp này đã được thanh toán."
                     : "Không thanh toán được lệnh nạp này.";
@@ -2394,7 +2318,6 @@ public class BridgeServer {
         String current = isVirtualCardOnReader() && virtualCard.activeCardId != null ? virtualCard.activeCardId.trim() : "";
         return "{\"physicalReader\":" + cardReader.isAttached() + ",\"currentStudentId\":\"" + escapeJson(current)
                 + "\",\"slot\":\"" + (current.isEmpty() ? "" : virtualCardSlot) + "\",\"waits\":" + cardWaitsJson()
-                + ",\"posOrder\":" + pendingPosOrderJson()
                 + ",\"cards\":" + DatabaseManager.getWalletCardsJson() + "}";
     }
 
@@ -2406,14 +2329,14 @@ public class BridgeServer {
 
     private static String normalizeSlot(String slot) {
         String s = slot == null ? "" : slot.trim().toUpperCase(Locale.ROOT);
-        return SLOT_PHONE.equals(s) || SLOT_COUNTER.equals(s) || SLOT_POS.equals(s) ? s : null;
+        return SLOT_PHONE.equals(s) || SLOT_COUNTER.equals(s) ? s : null;
     }
 
     private static String cardWaitsJson() {
         long now = System.currentTimeMillis();
         cardWaits.entrySet().removeIf(e -> now - Long.parseLong(e.getValue()[1]) > CARD_WAIT_TTL_MS);
         StringBuilder sb = new StringBuilder("{");
-        for (String slot : new String[]{SLOT_PHONE, SLOT_COUNTER, SLOT_POS}) {
+        for (String slot : new String[]{SLOT_PHONE, SLOT_COUNTER}) {
             String[] w = cardWaits.get(slot);
             if (w == null) continue;
             if (sb.length() > 1) sb.append(',');
@@ -2429,7 +2352,7 @@ public class BridgeServer {
      */
     static synchronized Map.Entry<Integer, String> cardWait(String slotText, String actionText, String purposeText) {
         String slot = normalizeSlot(slotText);
-        if (slot == null) return Map.entry(400, "{\"errorCode\":\"BAD_SLOT\",\"message\":\"Chỉ có khe PHONE, COUNTER hoặc POS.\"}");
+        if (slot == null) return Map.entry(400, "{\"errorCode\":\"BAD_SLOT\",\"message\":\"Chỉ có khe PHONE hoặc COUNTER.\"}");
         String action = actionText == null ? "" : actionText.trim().toUpperCase(Locale.ROOT);
         if ("START".equals(action)) {
             takeVirtualCardFrom(slot);
@@ -2463,7 +2386,7 @@ public class BridgeServer {
     /** Taps one card of the wallet on the phone; the card tapped before it is taken away. */
     private static synchronized Map.Entry<Integer, String> simulatorTap(String studentId, String slotText) {
         String slot = slotText == null || slotText.trim().isEmpty() ? SLOT_PHONE : normalizeSlot(slotText);
-        if (slot == null) return mountError(400, "BAD_SLOT", "Chỉ chạm được vào điện thoại, đầu đọc quầy thư viện hoặc máy POS.");
+        if (slot == null) return mountError(400, "BAD_SLOT", "Chỉ chạm được vào điện thoại hoặc đầu đọc quầy thư viện.");
         String sid = studentId == null ? "" : studentId.trim();
         if (sid.isEmpty()) return mountError(400, "STUDENT_ID_REQUIRED", "Hãy chọn một thẻ trong ví.");
         if (cardReader.isAttached()) {
@@ -2484,430 +2407,8 @@ public class BridgeServer {
             virtualCard.processApdu(hexToBytes(SELECT_CAMPUS_HEX));
             virtualCardInserted = false;
         }
-        walletSelectedOnTap = -1L;
         virtualCardSlot = "";
         return simulatorStateJson();
-    }
-
-    /**
-     * The charge the counter set on the POS. The student types the wallet PIN on the POS itself (the POS zone of the
-     * virtual card page), not on the counter's screen: the counter only sets the amount and sees the outcome.
-     */
-    static final class PosOrder {
-        final long id;
-        final String merchantCode;
-        final int amount;
-        final String note;
-        final String requestId;
-        final String studentId;
-        final String staffUsername;
-        final String staffRole;
-        final long expiresAtMs;
-        String status = "PENDING";
-        String message = "";
-        String resultJson = "";
-
-        PosOrder(long id, String merchantCode, int amount, String note, String requestId, String studentId,
-                 String staffUsername, String staffRole, long expiresAtMs) {
-            this.id = id;
-            this.merchantCode = merchantCode;
-            this.amount = amount;
-            this.note = note;
-            this.requestId = requestId;
-            this.studentId = studentId;
-            this.staffUsername = staffUsername;
-            this.staffRole = staffRole;
-            this.expiresAtMs = expiresAtMs;
-        }
-    }
-
-    static final long POS_ORDER_TTL_MS = 120_000L;
-    private static PosOrder posOrder;
-    private static long posOrderSeq;
-
-    /**
-     * Puts a charge on the POS and waits for a card. With a payment request the request's own terms are used and only
-     * that student's card can pay it. A card already lying on the POS stays for the new charge when it may pay it.
-     */
-    static synchronized Map.Entry<Integer, String> startPosOrder(String merchantCode, int amount, String note, String requestId,
-                                                               String staffUsername, String staffRole) {
-        String rid = requestId == null ? "" : requestId.trim();
-        String sid = "";
-        long expiresAtMs = System.currentTimeMillis() + POS_ORDER_TTL_MS;
-        if (!rid.isEmpty()) {
-            DatabaseManager.PaymentRequest request = DatabaseManager.getPaymentRequest(rid, System.currentTimeMillis() / 1000L);
-            Map.Entry<Integer, String> closed = closedRequestError(request, null);
-            if (closed != null) return closed;
-            merchantCode = request.merchantCode;
-            amount = request.amount;
-            note = request.note;
-            sid = request.studentId;
-            // A payment request stays on the POS as long as it can be paid
-            expiresAtMs = request.expiresAt * 1000L;
-        }
-        Map.Entry<Integer, String> terms = paymentTermsError(merchantName(merchantCode), amount);
-        if (terms != null) return terms;
-        String cleanNote = note == null ? "" : note.trim();
-        if (cleanNote.length() > 120) cleanNote = cleanNote.substring(0, 120);
-        if (posOrder != null && "PENDING".equals(posOrder.status)) {
-            posOrder.status = "CANCELLED";
-            posOrder.message = "Quầy đã đặt khoản thu khác lên máy POS.";
-        }
-        posOrder = new PosOrder(++posOrderSeq, merchantCode.trim(), amount, cleanNote, rid, sid, staffUsername, staffRole,
-                expiresAtMs);
-        boolean cardFits = isVirtualCardOnReader() && SLOT_POS.equals(virtualCardSlot)
-                && (sid.isEmpty() || sid.equalsIgnoreCase(readerStudentId()));
-        if (cardFits) cardWaits.remove(SLOT_POS);
-        else cardWait(SLOT_POS, "START", "Thanh toán " + DatabaseManager.formatVnd(amount));
-        return Map.entry(200, "{\"ok\":true,\"order\":" + posOrderJson(posOrder) + "}");
-    }
-
-    /**
-     * The charge on the POS, after closing it once its time is up or once its payment request was paid another way
-     * (by QR on the phone); null when none was set.
-     */
-    static synchronized PosOrder currentPosOrder() {
-        PosOrder o = posOrder;
-        if (o == null || !"PENDING".equals(o.status)) return o;
-        if (!o.requestId.isEmpty()) {
-            DatabaseManager.PaymentRequest request =
-                    DatabaseManager.getPaymentRequest(o.requestId, System.currentTimeMillis() / 1000L);
-            if (request == null || !"PENDING".equals(request.status)) {
-                o.status = "CLOSED";
-                o.message = request != null && "PAID".equals(request.status)
-                        ? "Đơn đã được trả bằng QR." : "Đơn thanh toán đã hết hạn.";
-                cardWaits.remove(SLOT_POS);
-                return o;
-            }
-        }
-        if (System.currentTimeMillis() > o.expiresAtMs) {
-            o.status = "EXPIRED";
-            o.message = "Hết thời gian chờ thẻ và PIN Ví trên máy POS.";
-            cardWaits.remove(SLOT_POS);
-        }
-        return o;
-    }
-
-    /** The counter takes the charge off the POS; a card lying there is handed back. */
-    static synchronized Map.Entry<Integer, String> cancelPosOrder() {
-        PosOrder o = currentPosOrder();
-        if (o != null && "PENDING".equals(o.status)) {
-            o.status = "CANCELLED";
-            o.message = "Quầy đã huỷ khoản thu.";
-            cardWait(SLOT_POS, "DONE", "");
-        }
-        return Map.entry(200, "{\"ok\":true,\"order\":" + (o == null ? "null" : posOrderJson(o)) + "}");
-    }
-
-    /**
-     * The student types the wallet PIN on the POS for the charge orderId. A wrong PIN, or a card that is not the
-     * right one, leaves the charge open so the student can try again; any other refusal closes it.
-     */
-    static synchronized Map.Entry<Integer, String> payPosOrder(long orderId, String walletPin) {
-        PosOrder o = currentPosOrder();
-        if (o == null || o.id != orderId || !"PENDING".equals(o.status)) {
-            return chargeError(409, "POS_ORDER_GONE", "Máy POS không còn khoản nào chờ thanh toán.");
-        }
-        Map.Entry<Integer, String> r = chargeWalletCard(o.studentId.isEmpty() ? null : o.studentId, SLOT_POS,
-                o.merchantCode, o.amount, o.note, walletPin, o.staffUsername, o.staffRole,
-                o.requestId.isEmpty() ? null : o.requestId);
-        String body = r.getValue();
-        if (r.getKey() == 200) {
-            o.status = "PAID";
-            o.resultJson = body;
-            cardWait(SLOT_POS, "DONE", "");
-            return r;
-        }
-        String code = extractJsonString(body, "errorCode");
-        if (!"WALLET_PIN_WRONG".equals(code) && !"WALLET_PIN_REQUIRED".equals(code)
-                && !"CARD_NOT_ON_READER".equals(code) && !"CARD_MISMATCH".equals(code)) {
-            o.status = "FAILED";
-            o.message = extractJsonString(body, "message");
-            cardWaits.remove(SLOT_POS);
-        }
-        return r;
-    }
-
-    private static String posOrderJson(PosOrder o) {
-        String merchant = merchantName(o.merchantCode);
-        return "{\"id\":" + o.id + ",\"status\":\"" + o.status + "\",\"amount\":" + o.amount
-                + ",\"merchantCode\":\"" + escapeJson(o.merchantCode) + "\",\"merchantName\":\"" + escapeJson(merchant == null ? "" : merchant)
-                + "\",\"note\":\"" + escapeJson(o.note) + "\",\"requestId\":\"" + escapeJson(o.requestId)
-                + "\",\"studentId\":\"" + escapeJson(o.studentId) + "\",\"message\":\"" + escapeJson(o.message)
-                + "\",\"result\":" + (o.resultJson.isEmpty() ? "null" : o.resultJson) + "}";
-    }
-
-    /** The charge waiting on the POS for the virtual card page, or null when there is none to pay. */
-    private static String pendingPosOrderJson() {
-        PosOrder o = currentPosOrder();
-        return o != null && "PENDING".equals(o.status) ? posOrderJson(o) : "null";
-    }
-
-    /** The card on the POS now: whose it is and the balance the server holds for it. */
-    private static synchronized String posStatusJson() {
-        boolean onPos = cardReader.isAttached() || (isVirtualCardOnReader() && SLOT_POS.equals(virtualCardSlot));
-        String sid = onPos ? readerStudentId() : "";
-        String name = "";
-        if (!sid.isEmpty()) {
-            String[] f = DatabaseManager.findCardInfoByStudentId(sid).split("\\|", -1);
-            name = f.length > 1 ? f[1] : "";
-        }
-        return "{\"cardSlot\":\"" + currentCardSlot() + "\",\"tapEventId\":" + tapEventId
-                + ",\"cardOnPos\":" + (onPos && !sid.isEmpty()) + ",\"studentId\":\"" + escapeJson(sid)
-                + "\",\"fullName\":\"" + escapeJson(name) + "\",\"balance\":"
-                + (sid.isEmpty() ? 0 : DatabaseManager.getCardWalletBalance(sid))
-                + ",\"order\":" + (currentPosOrder() == null ? "null" : posOrderJson(currentPosOrder())) + "}";
-    }
-
-    private static String merchantName(String code) {
-        if (code == null) return null;
-        for (String[] m : PAYMENT_MERCHANTS) {
-            if (m[0].equals(code.trim())) return m[1];
-        }
-        return null;
-    }
-
-    private static Map.Entry<Integer, String> chargeError(int status, String code, String message) {
-        return Map.entry(status, "{\"ok\":false,\"errorCode\":\"" + escapeJson(code)
-                + "\",\"message\":\"" + escapeJson(message) + "\"}");
-    }
-
-    /**
-     * Charges the wallet of the card on one side (the phone for a QR payment, the POS at the counter). The server
-     * holds the balance; the chip checks the wallet PIN and signs [0x44] || amount || time || nonce || merchant,
-     * where the nonce is fresh from this server. Money moves only after that signature checks out against the
-     * wallet key registered for the student, and the nonce is stored with the debit so it is charged once.
-     * expectedSid is the student who must own the card, or null for whoever's card is on the POS.
-     */
-    static synchronized Map.Entry<Integer, String> chargeWalletCard(String expectedSid, String slot, String merchantCode,
-                                                                    int amount, String note, String walletPin,
-                                                                    String staffUsername, String staffRole) {
-        return chargeWalletCard(expectedSid, slot, merchantCode, amount, note, walletPin, staffUsername, staffRole, null);
-    }
-
-    /**
-     * As above, for a payment request when requestId is given: the merchant, amount and note are the ones the counter
-     * set, not the ones sent, the request must be open and belong to the student, and it is marked paid with the debit.
-     */
-    static synchronized Map.Entry<Integer, String> chargeWalletCard(String expectedSid, String slot, String merchantCode,
-                                                                    int amount, String note, String walletPin,
-                                                                    String staffUsername, String staffRole,
-                                                                    String requestId) {
-        DatabaseManager.PaymentRequest request = null;
-        if (requestId != null && !requestId.trim().isEmpty()) {
-            request = DatabaseManager.getPaymentRequest(requestId, System.currentTimeMillis() / 1000L);
-            Map.Entry<Integer, String> closed = closedRequestError(request, expectedSid);
-            if (closed != null) return closed;
-            merchantCode = request.merchantCode;
-            amount = request.amount;
-            note = request.note;
-        }
-        String merchant = merchantName(merchantCode);
-        Map.Entry<Integer, String> terms = paymentTermsError(merchant, amount);
-        if (terms != null) return terms;
-        String side = SLOT_POS.equals(slot) ? "máy POS" : "điện thoại";
-        boolean onSide = cardReader.isAttached() || (isVirtualCardOnReader() && slot.equals(virtualCardSlot));
-        String sid = onSide ? readerStudentId() : "";
-        if (sid.isEmpty()) return chargeError(409, "CARD_NOT_ON_READER", "Hãy chạm thẻ sinh viên vào " + side + " rồi thử lại.");
-        if (expectedSid != null && !expectedSid.trim().equalsIgnoreCase(sid)) {
-            return chargeError(409, "CARD_MISMATCH", "Thẻ đang chạm không phải thẻ của bạn.");
-        }
-        if (request != null && !request.studentId.equalsIgnoreCase(sid)) {
-            return chargeError(409, "CARD_MISMATCH", "Thẻ đang chạm không phải thẻ của sinh viên trong đơn thanh toán.");
-        }
-        String cardStatus = DatabaseManager.getCardStatus(sid);
-        if (cardStatus == null) return chargeError(404, "CARD_NOT_FOUND", "Không tìm thấy thẻ sinh viên " + sid + ".");
-        if ("REVOKED".equals(cardStatus) || "EXPIRED".equals(cardStatus)) {
-            return chargeError(403, "CARD_NOT_ACTIVE", "Thẻ đã bị thu hồi hoặc hết hạn, ví không thanh toán được.");
-        }
-        if (DatabaseManager.getCardWalletBalance(sid) < amount) {
-            return chargeError(409, "INSUFFICIENT_FUNDS", "Số dư ví không đủ để thanh toán "
-                    + DatabaseManager.formatVnd(amount) + ".");
-        }
-        if (walletPin == null || !walletPin.matches(CARD_PIN_PATTERN)) {
-            return chargeError(400, "WALLET_PIN_REQUIRED", "Hãy nhập PIN ví (6 chữ số).");
-        }
-        DatabaseManager.CardPublicKeyRecord virtualKey = getVirtualWalletPublicKey(sid);
-        DatabaseManager.CardPublicKeyRecord dbKey = DatabaseManager.getWalletPublicKey(sid);
-        if (virtualKey == null && dbKey == null) {
-            return chargeError(409, "WALLET_KEY_MISSING", "Máy chủ chưa có khóa ví của thẻ này, hãy cấp lại thẻ.");
-        }
-        try {
-            if (extractSw(transmitAndTraceInspect(hexToBytes(SELECT_WALLET_HEX))) != 0x9000) {
-                return chargeError(502, "WALLET_NOT_AVAILABLE", "Không mở được ví trên thẻ.");
-            }
-            int pinSw = extractSw(transmitAndTraceInspect(
-                    new CommandAPDU(0x80, 0x10, 0, 0, walletPin.getBytes(StandardCharsets.UTF_8)).getBytes()));
-            if ((pinSw & 0xFFF0) == 0x63C0) {
-                int left = pinSw & 0x0F;
-                return chargeError(403, left == 0 ? "WALLET_LOCKED" : "WALLET_PIN_WRONG", left == 0
-                        ? "Sai PIN ví quá 3 lần, ví đã bị khóa. Hãy mở khóa bằng PUK."
-                        : "PIN ví không đúng, còn " + left + " lần thử.");
-            }
-            if (pinSw != 0x9000) {
-                return chargeError(403, "WALLET_LOCKED", "Ví trên thẻ đang bị khóa. Hãy mở khóa bằng PUK.");
-            }
-            // The chip has just accepted this PIN: the server learns it for QR payments and gives back its tries
-            DatabaseManager.setWalletPinHash(sid, walletPin);
-            byte[] nonce = new byte[16];
-            SECURE_RANDOM.nextBytes(nonce);
-            byte[] code = merchantCode.trim().getBytes(StandardCharsets.US_ASCII);
-            int ts = (int) (System.currentTimeMillis() / 1000L);
-            byte[] data = ByteBuffer.allocate(24 + code.length).putInt(amount).putInt(ts).put(nonce).put(code).array();
-            byte[] resp = transmitAndTraceInspect(new CommandAPDU(0x80, 0x44, 0, 0, data, 256).getBytes());
-            int sw = extractSw(resp);
-            if (sw != 0x9000) {
-                return chargeError(502, "CHIP_REFUSED", "Thẻ không ký duyệt thanh toán, chưa trừ tiền. " + readerSwMessage(sw));
-            }
-            byte[] sig = stripSw(resp);
-            byte[] message = new byte[1 + data.length];
-            message[0] = 0x44;
-            System.arraycopy(data, 0, message, 1, data.length);
-            boolean valid = (virtualKey != null && verifyWithHexKey(virtualKey.modulusHex, virtualKey.exponentHex, message, sig))
-                    || (dbKey != null && verifyWithHexKey(dbKey.modulusHex, dbKey.exponentHex, message, sig));
-            if (!valid) {
-                return chargeError(502, "BAD_SIGNATURE", "Chữ ký của thẻ không khớp khóa ví đã đăng ký, chưa trừ tiền.");
-            }
-            String cleanNote = note == null ? "" : note.replaceAll("[\\p{Cntrl}]", " ").trim();
-            if (cleanNote.length() > 120) cleanNote = cleanNote.substring(0, 120).trim();
-            String description = (SLOT_POS.equals(slot) ? "Thanh toán bằng thẻ tại máy POS" : "Thanh toán quét QR")
-                    + (cleanNote.isEmpty() ? "" : ": " + cleanNote);
-            DatabaseManager.TopUpResult r = DatabaseManager.debitSignedWalletPayment(sid, amount, merchant, description,
-                    bytesToHex(nonce).toUpperCase(Locale.ROOT), bytesToHex(sig), staffUsername, staffRole,
-                    request != null ? request.requestId : null);
-            return paymentResult(r, amount, merchant, request);
-        } finally {
-            // Ends the wallet PIN session and goes back to the applet selected by default
-            if (isCardOnReader()) transmitAndTraceInspect(hexToBytes(SELECT_CAMPUS_HEX));
-        }
-    }
-
-    private static Map.Entry<Integer, String> paymentResult(DatabaseManager.TopUpResult r, int amount, String merchant,
-                                                            DatabaseManager.PaymentRequest request) {
-        if (!r.ok) return chargeError(r.httpStatus, r.errorCode, r.message);
-        return Map.entry(200, "{\"ok\":true,\"studentId\":\"" + escapeJson(r.studentId) + "\",\"amount\":" + amount
-                + (request != null ? ",\"requestId\":\"" + escapeJson(request.requestId) + "\"" : "")
-                + ",\"merchant\":\"" + escapeJson(merchant) + "\",\"balanceBefore\":" + r.balanceBefore
-                + ",\"balanceAfter\":" + r.balanceAfter + ",\"txRef\":\"" + escapeJson(r.txRef)
-                + "\",\"message\":\"Đã thanh toán " + escapeJson(DatabaseManager.formatVnd(amount)) + ".\"}");
-    }
-
-    /** Why a payment request cannot be paid (missing, someone else's, paid or expired), or null when it is open. */
-    private static Map.Entry<Integer, String> closedRequestError(DatabaseManager.PaymentRequest request, String expectedSid) {
-        if (request == null) return chargeError(404, "REQUEST_NOT_FOUND", "Không tìm thấy đơn thanh toán.");
-        if (expectedSid != null && !expectedSid.trim().equalsIgnoreCase(request.studentId)) {
-            return chargeError(403, "REQUEST_NOT_YOURS", "Đơn thanh toán này không phải của bạn.");
-        }
-        if ("PAID".equals(request.status)) return chargeError(409, "REQUEST_NOT_PENDING", "Đơn thanh toán này đã được trả.");
-        if (!"PENDING".equals(request.status)) {
-            return chargeError(410, "REQUEST_EXPIRED", "Đơn thanh toán đã hết hạn, hãy nhờ quầy tạo đơn mới.");
-        }
-        return null;
-    }
-
-    private static Map.Entry<Integer, String> paymentTermsError(String merchant, int amount) {
-        if (merchant == null) return chargeError(400, "UNKNOWN_MERCHANT", "Đơn vị thu không có trong danh mục.");
-        if (amount < 1_000 || amount > 10_000_000 || amount % 1_000 != 0) {
-            return chargeError(400, "INVALID_AMOUNT", "Số tiền phải là bội số 1.000 đ, từ 1.000 đến 10.000.000 đ.");
-        }
-        return null;
-    }
-
-    /**
-     * QR payment from the phone: no card is used. The student's session and the wallet PIN, checked against the salted
-     * hash the server learnt when the chip last accepted that PIN, approve the debit, so it carries no chip signature.
-     * Three wrong PINs lock QR payment until the PIN is used on the card at the POS, reset by email or unlocked by PUK.
-     */
-    static synchronized Map.Entry<Integer, String> payWalletByPin(String studentId, String merchantCode, int amount,
-                                                                  String note, String walletPin, String requestId) {
-        String sid = studentId == null ? "" : studentId.trim();
-        if (sid.isEmpty()) return chargeError(403, "STUDENT_ONLY", "Chỉ sinh viên mới thanh toán bằng ví.");
-        DatabaseManager.PaymentRequest request = null;
-        if (requestId != null && !requestId.trim().isEmpty()) {
-            request = DatabaseManager.getPaymentRequest(requestId, System.currentTimeMillis() / 1000L);
-            Map.Entry<Integer, String> closed = closedRequestError(request, sid);
-            if (closed != null) return closed;
-            merchantCode = request.merchantCode;
-            amount = request.amount;
-            note = request.note;
-        }
-        String merchant = merchantName(merchantCode);
-        Map.Entry<Integer, String> terms = paymentTermsError(merchant, amount);
-        if (terms != null) return terms;
-        String cardStatus = DatabaseManager.getCardStatus(sid);
-        if (cardStatus == null) return chargeError(404, "CARD_NOT_FOUND", "Không tìm thấy thẻ sinh viên " + sid + ".");
-        if ("REVOKED".equals(cardStatus) || "EXPIRED".equals(cardStatus)) {
-            return chargeError(403, "CARD_NOT_ACTIVE", "Thẻ đã bị thu hồi hoặc hết hạn, ví không thanh toán được.");
-        }
-        if (DatabaseManager.isCardLocked(sid)) {
-            return chargeError(403, "CARD_LOCKED", "Thẻ đang bị khóa, ví không thanh toán được. Hãy đến quầy Tài vụ.");
-        }
-        if (DatabaseManager.getCardWalletBalance(sid) < amount) {
-            return chargeError(409, "INSUFFICIENT_FUNDS", "Số dư ví không đủ để thanh toán "
-                    + DatabaseManager.formatVnd(amount) + ".");
-        }
-        if (walletPin == null || !walletPin.matches(CARD_PIN_PATTERN)) {
-            return chargeError(400, "WALLET_PIN_REQUIRED", "Hãy nhập PIN ví (6 chữ số).");
-        }
-        DatabaseManager.WalletPinCheck pin = DatabaseManager.verifyWalletPinHash(sid, walletPin);
-        switch (pin.status) {
-            case "OK":
-                break;
-            case "NOT_SET":
-                return chargeError(409, "WALLET_PIN_NOT_SET", "Máy chủ chưa có PIN Ví của bạn. Hãy đổi PIN Ví trong "
-                        + "ứng dụng, hoặc thanh toán một lần bằng thẻ tại máy POS, để bật thanh toán QR.");
-            case "WRONG":
-                return chargeError(403, "WALLET_PIN_WRONG", "PIN ví không đúng, còn " + pin.triesLeft + " lần thử.");
-            case "LOCKED":
-                return chargeError(403, "WALLET_LOCKED", "Sai PIN ví quá 3 lần, thanh toán QR đã bị khóa. Hãy thanh toán "
-                        + "bằng thẻ tại máy POS với PIN đúng, hoặc đặt lại PIN Ví.");
-            default:
-                return chargeError(500, "DB_ERROR", "Máy chủ chưa kiểm tra được PIN ví, chưa trừ tiền.");
-        }
-        byte[] nonce = new byte[16];
-        SECURE_RANDOM.nextBytes(nonce);
-        String cleanNote = note == null ? "" : note.replaceAll("[\\p{Cntrl}]", " ").trim();
-        if (cleanNote.length() > 120) cleanNote = cleanNote.substring(0, 120).trim();
-        String description = "Thanh toán quét QR" + (cleanNote.isEmpty() ? "" : ": " + cleanNote);
-        DatabaseManager.TopUpResult r = DatabaseManager.debitSignedWalletPayment(sid, amount, merchant, description,
-                bytesToHex(nonce).toUpperCase(Locale.ROOT), "", null, null, request != null ? request.requestId : null);
-        return paymentResult(r, amount, merchant, request);
-    }
-
-    /**
-     * The counter asks a student to pay: checks the card, the merchant and the amount, records the request and
-     * returns it with the QR that carries its id (SSPAY|1|code|name|amount|note|requestId).
-     */
-    static Map.Entry<Integer, String> createPaymentRequest(String studentId, String merchantCode, int amount, String note,
-                                                          String staffUsername, long nowSeconds) {
-        String sid = studentId != null ? studentId.trim() : "";
-        if (sid.isEmpty()) return chargeError(400, "STUDENT_ID_REQUIRED", "Hãy nhập mã sinh viên cần thanh toán.");
-        String status = DatabaseManager.getCardStatus(sid);
-        if (status == null) return chargeError(404, "CARD_NOT_FOUND", "Không tìm thấy thẻ sinh viên " + sid + ".");
-        if ("REVOKED".equals(status) || "EXPIRED".equals(status)) {
-            return chargeError(403, "CARD_NOT_ACTIVE", "Thẻ đã bị thu hồi hoặc hết hạn, ví không thanh toán được.");
-        }
-        String code = merchantCode != null ? merchantCode.trim() : "";
-        String payload = amount > 0 ? buildMerchantPaymentQr(code, amount, note) : null;
-        if (payload == null) {
-            return chargeError(400, "INVALID_PAYMENT_QR", "Đơn vị thu không có trong danh mục, hoặc số tiền không phải "
-                    + "bội số 1.000 đ trong khoảng 1.000 - 10.000.000 đ.");
-        }
-        String[] parts = payload.split("\\|", -1);
-        DatabaseManager.PaymentRequest req = DatabaseManager.createPaymentRequest(sid, code, parts[3], amount, parts[5],
-                staffUsername, nowSeconds);
-        if (req == null) return chargeError(500, "DB_ERROR", "Máy chủ chưa ghi được đơn thanh toán.");
-        String qr = payload + "|" + req.requestId;
-        return Map.entry(200, "{\"ok\":true,\"request\":" + paymentRequestJson(req) + ",\"payload\":\"" + escapeJson(qr)
-                + "\",\"svg\":\"" + escapeJson(renderQrSvg(qr, 280)) + "\"}");
-    }
-
-    static String paymentRequestJson(DatabaseManager.PaymentRequest r) {
-        return "{\"requestId\":\"" + escapeJson(r.requestId) + "\",\"studentId\":\"" + escapeJson(r.studentId)
-                + "\",\"merchantCode\":\"" + escapeJson(r.merchantCode) + "\",\"merchantName\":\"" + escapeJson(r.merchantName)
-                + "\",\"amount\":" + r.amount + ",\"note\":\"" + escapeJson(r.note) + "\",\"status\":\"" + escapeJson(r.status)
-                + "\",\"createdAt\":" + r.createdAt + ",\"expiresAt\":" + r.expiresAt + ",\"paidAt\":" + r.paidAt
-                + ",\"txRef\":\"" + escapeJson(r.txRef != null ? r.txRef : "") + "\"}";
     }
 
     /** Runs a .scr file on the card on the reader. Without a PC/SC card, that is the virtual card. */
@@ -2920,6 +2421,7 @@ public class BridgeServer {
             virtualCard.applyLockState(DatabaseManager.isCardLocked(virtualCard.activeCardId));
             syncActiveCardInfoToDatabase();
             virtualCard.reloadAvatarFromDatabase();
+            virtualCard.reloadWalletBalanceFromDatabase();
             virtualCard.reloadBorrowedBooksFromDatabase();
             virtualCard.reloadAcademicStatusFromDatabase();
         }
@@ -3036,46 +2538,6 @@ public class BridgeServer {
      * virtual card.
      */
     private static synchronized byte[] transmitApdu(byte[] cmdBytes) {
-        byte[] response = transmitApduRaw(cmdBytes);
-        noteSelectedApplet(cmdBytes, response);
-        return response;
-    }
-
-    /** Tap on which the wallet applet was selected last, or -1: tells a wallet VERIFY from a campus one. */
-    private static long walletSelectedOnTap = -1L;
-
-    private static synchronized void noteSelectedApplet(byte[] cmd, byte[] response) {
-        if (cmd == null || cmd.length < 4 || cmd[0] != 0x00 || cmd[1] != (byte) 0xA4) return;
-        boolean ok = response != null && response.length >= 2 && extractSw(response) == 0x9000;
-        walletSelectedOnTap = ok && bytesToHex(cmd).toUpperCase(Locale.ROOT).contains(VirtualSmartCardEmulator.WALLET_AID_HEX) ? tapEventId : -1L;
-    }
-
-    /**
-     * The phone changed or verified the wallet PIN on the card and the chip said yes: the server keeps a salted hash
-     * of that PIN, so the student can pay a QR with it later without the card.
-     */
-    private static synchronized void learnWalletPinFromPhone(byte[] cmd, int sw) {
-        if (sw != 0x9000 || walletSelectedOnTap != tapEventId || cmd == null || cmd.length < 6) return;
-        if (cmd[0] != (byte) 0x80 || (cmd[1] != 0x10 && cmd[1] != 0x11)) return;
-        int lc = cmd[4] & 0xFF;
-        if (cmd.length < 5 + lc) return;
-        byte[] data = Arrays.copyOfRange(cmd, 5, 5 + lc);
-        String pin = null;
-        if (cmd[1] == 0x10) {
-            pin = new String(data, StandardCharsets.US_ASCII);
-        } else if (data.length >= 2) {
-            int oldLen = data[0] & 0xFF;
-            if (1 + oldLen < data.length) {
-                int newLen = data[1 + oldLen] & 0xFF;
-                if (2 + oldLen + newLen == data.length) pin = new String(data, 2 + oldLen, newLen, StandardCharsets.US_ASCII);
-            }
-        }
-        Arrays.fill(data, (byte) 0);
-        String sid = readerStudentId();
-        if (pin != null && pin.matches(CARD_PIN_PATTERN) && !sid.isEmpty()) DatabaseManager.setWalletPinHash(sid, pin);
-    }
-
-    private static synchronized byte[] transmitApduRaw(byte[] cmdBytes) {
         if (isVirtualCardOnReader()) return virtualCard.processApdu(cmdBytes);
         CommandAPDU command;
         try {
@@ -3113,16 +2575,122 @@ public class BridgeServer {
         return isSelect && !isCardOnReader() ? null : response;
     }
 
+    /**
+     * Counter top-up for the card on the PC/SC reader: credits the chip first (INS 0x40), then stores the
+     * signed receipt, so the chip and the DB hold the same balance.
+     */
+    private static synchronized DatabaseManager.TopUpResult topUpPhysicalCard(
+            String studentId, int amount, String note, String walletPin, String actor, String role) {
+        String sid = studentId != null ? studentId.trim() : "";
+        if (!DatabaseManager.isValidCounterTopUpAmount(amount)) {
+            return topUpError(400, "INVALID_AMOUNT", DatabaseManager.COUNTER_TOPUP_AMOUNT_MESSAGE, sid);
+        }
+        String cardStatus = DatabaseManager.getCardStatus(sid);
+        if (cardStatus == null) {
+            return topUpError(404, "CARD_NOT_FOUND", "Không tìm thấy thẻ sinh viên " + sid + ".", sid);
+        }
+        if ("REVOKED".equals(cardStatus) || "EXPIRED".equals(cardStatus)) {
+            return topUpError(403, "CARD_" + cardStatus, "Thẻ đã bị thu hồi hoặc hết hạn, không thể nạp tiền.", sid);
+        }
+        if (walletPin == null || !walletPin.matches(CARD_PIN_PATTERN)) {
+            return topUpError(400, "WALLET_PIN_REQUIRED",
+                    "Đang có thẻ trên đầu đọc: sinh viên cần nhập PIN ví (6 chữ số) để nạp tiền vào chip.", sid);
+        }
+
+        boolean creditSent = false;
+        try {
+            cardReader.transmit(new CommandAPDU(hexToBytes("00A404000AA00000006203010C060100")));
+            DatabaseManager.CardPublicKeyRecord campusKey = readChipPublicKey();
+            ResponseAPDU select = cardReader.transmit(new CommandAPDU(hexToBytes("00A404000AA00000006203010C070100")));
+            DatabaseManager.CardPublicKeyRecord walletKey = select.getSW() == 0x9000 ? readChipPublicKey() : null;
+            if (walletKey == null) {
+                return topUpError(502, "WALLET_NOT_AVAILABLE", "Không đọc được ví trên thẻ.", sid);
+            }
+            if (!isSameKey(campusKey, DatabaseManager.getCardPublicKey(sid))
+                    && !isSameKey(walletKey, DatabaseManager.getWalletPublicKey(sid))) {
+                return topUpError(409, "CARD_MISMATCH", "Thẻ trên đầu đọc không phải thẻ đã đăng ký của " + sid
+                        + ". Hãy đặt đúng thẻ, hoặc đăng nhập một lần bằng thẻ này để máy chủ ghi nhận.", sid);
+            }
+
+            int pinSw = cardReader.transmit(new CommandAPDU(0x80, 0x10, 0, 0,
+                    walletPin.getBytes(StandardCharsets.UTF_8))).getSW();
+            if ((pinSw & 0xFFF0) == 0x63C0) {
+                return topUpError(403, "WALLET_PIN_WRONG",
+                        "PIN ví không đúng, còn " + (pinSw & 0x0F) + " lần thử.", sid);
+            }
+            if (pinSw != 0x9000) {
+                return topUpError(403, "WALLET_LOCKED",
+                        "Ví trên thẻ đang bị khóa.", sid);
+            }
+
+            ResponseAPDU balance = cardReader.transmit(new CommandAPDU(hexToBytes("8042000000")));
+            if (balance.getSW() != 0x9000 || balance.getData().length < 4) {
+                return topUpError(502, "WALLET_NOT_AVAILABLE", "Không đọc được số dư trên thẻ.", sid);
+            }
+            int before = ByteBuffer.wrap(balance.getData()).getInt();
+            if ((long) before + amount > 50_000_000L) {
+                return topUpError(400, "OVER_LIMIT", "Số dư sau nạp vượt hạn mức 50.000.000 đ.", sid);
+            }
+            int after = before + amount;
+            long ts = nextCreditTs();
+
+            CreditApproval approval = approveCredit(c -> cardReader.transmit(new CommandAPDU(c)).getBytes(),
+                    amount, (int) ts);
+            if (approval.data == null) {
+                return topUpError(502, "CHIP_REFUSED",
+                        "Ví trên thẻ không nhận khóa phát hành của máy chủ, số dư không đổi. " + readerSwMessage(approval.sw), sid);
+            }
+            creditSent = true;
+            ResponseAPDU credit = cardReader.transmit(new CommandAPDU(0x80, 0x40, 0, 0, approval.data, 256));
+            if (credit.getSW() != 0x9000 && credit.getSW() != 0x6F00) {
+                return topUpError(502, "CHIP_REFUSED",
+                        "Thẻ từ chối nạp tiền, số dư không đổi.", sid);
+            }
+            if (credit.getSW() == 0x6F00 || !verifyWithHexKey(walletKey.modulusHex, walletKey.exponentHex,
+                    buildCanonicalWalletReceipt((byte) 0x40, amount, after, (int) ts), credit.getData())) {
+                return topUpError(502, "RESULT_UNKNOWN",
+                        "Thẻ không trả biên lai hợp lệ, chưa biết kết quả. Hãy kiểm tra số dư trên thẻ trước khi nạp lại.", sid);
+            }
+
+            String txRef = DatabaseManager.generateBankTxRef(sid, true, ts, amount);
+            String cleanNote = note != null && !note.trim().isEmpty() ? note.trim() : "Nạp tiền mặt tại quầy quản trị";
+            DatabaseManager.updateWalletPublicKey(sid, walletKey.modulusHex, walletKey.exponentHex);
+            boolean stored = DatabaseManager.updateCardWalletBalance(sid, before)
+                    && DatabaseManager.recordWalletTransaction(sid, "CREDIT", amount, after, cleanNote, ts,
+                    bytesToHex(credit.getData()), true, txRef, before, "Quầy giao dịch - " + actor);
+            if (!stored) {
+                return topUpError(500, "DB_ERROR",
+                        "Thẻ ĐÃ được nạp tiền nhưng máy chủ chưa lưu được giao dịch. Không nạp lại.", sid);
+            }
+            DatabaseManager.insertAdminAuditLog(actor, role, "ADMIN_TOPUP", sid,
+                    "Nạp " + DatabaseManager.formatVnd(amount) + " vào thẻ tại quầy: " + cleanNote);
+            return new DatabaseManager.TopUpResult(true, 200, "", "Nạp tiền vào thẻ thành công!",
+                    sid, before, after, txRef);
+        } catch (Exception e) {
+            dropPcscReader();
+            return creditSent
+                    ? topUpError(502, "RESULT_UNKNOWN", "Mất kết nối thẻ khi đang nạp, chưa biết kết quả. "
+                            + "Hãy kiểm tra số dư trên thẻ trước khi nạp lại.", sid)
+                    : topUpError(502, "READER_LOST", "Mất kết nối với thẻ trên đầu đọc, chưa nạp tiền.", sid);
+        } finally {
+            if (cardReader.isAttached()) {
+                // Ends the wallet PIN session and goes back to the applet that is selected by default.
+                transmitApdu(hexToBytes("00A404000AA00000006203010C060100"));
+            }
+        }
+    }
+
     // ---- Online top-up through a payment gateway. This project ships a sandbox gateway only: no real money. ----
 
     private static final File PAYMENT_GATEWAY_FILE = new File("bridge-server/data/payment-gateway.properties");
     static final long GATEWAY_MAX_SKEW_SECONDS = 300L;
-    static final String ONLINE_TOPUP_COUNTERPARTY = DatabaseManager.ONLINE_TOPUP_COUNTERPARTY;
+    static final String ONLINE_TOPUP_COUNTERPARTY = "Nạp online (cổng thử nghiệm)";
     private static final String GATEWAY_WEBHOOK_PATTERN = "\\{\"orderId\":\"(" + DatabaseManager.TOPUP_ORDER_ID_PATTERN
             + ")\",\"amount\":([0-9]{1,9}),\"gatewayTxnId\":\"([A-Z0-9]{8,40})\",\"status\":\"([A-Z]{1,16})\",\"paidAt\":([0-9]{1,12})\\}";
     private static final Object GATEWAY_LOCK = new Object();
     private static byte[] gatewaySecret;
     private static boolean sandboxGatewayEnabled = true;
+    private static long lastCreditTs = -1L;
 
     /** HMAC key shared with the gateway: 32 random bytes made on first use and kept in bridge-server/data. */
     private static byte[] gatewaySecret() {
@@ -3235,6 +2803,13 @@ public class BridgeServer {
         return handleGatewayWebhook(String.valueOf(nowSeconds), signGatewayWebhook(nowSeconds, body), body, nowSeconds);
     }
 
+    /** Chip time of a credit: never the same twice, so a credit can be found again in the chip log. */
+    static synchronized long nextCreditTs() {
+        if (lastCreditTs < 0) lastCreditTs = DatabaseManager.maxTopUpChipTs();
+        lastCreditTs = Math.max(System.currentTimeMillis() / 1000L, lastCreditTs + 1);
+        return lastCreditTs;
+    }
+
     static String topUpOrderJson(DatabaseManager.TopUpOrder o) {
         return "{\"orderId\":\"" + escapeJson(o.orderId) + "\",\"amount\":" + o.amount
                 + ",\"status\":\"" + escapeJson(o.status) + "\",\"createdAt\":" + o.createdAt
@@ -3244,7 +2819,7 @@ public class BridgeServer {
                 ? "/sandbox-bank/pay?order=" + escapeJson(o.orderId) : "") + "\"}";
     }
 
-    /** "pendingAmount" (paid, not yet in the wallet) and "unknownCount" fields for this student. */
+    /** "pendingAmount" (paid, not yet on the card) and "unknownCount" fields for this student. */
     private static String topUpPendingFields(String sid) {
         long now = System.currentTimeMillis() / 1000L;
         long pending = 0;
@@ -3254,6 +2829,191 @@ public class BridgeServer {
             if ("UNKNOWN".equals(o.status)) unknown++;
         }
         return "\"pendingAmount\":" + pending + ",\"unknownCount\":" + unknown;
+    }
+
+    private static Map.Entry<Integer, String> claimResult(int status, String errorCode, String message,
+                                                          List<String> applied, int balance, String sid) {
+        return Map.entry(status, "{\"ok\":" + errorCode.isEmpty() + ",\"errorCode\":\"" + escapeJson(errorCode)
+                + "\",\"message\":\"" + escapeJson(message) + "\",\"applied\":[" + String.join(",", applied)
+                + "],\"balanceAfter\":" + balance + "," + topUpPendingFields(sid) + "}");
+    }
+
+    private static int verifyWalletPinOnCard(byte[] pin) {
+        return extractSw(transmitApdu(new CommandAPDU(0x80, 0x10, 0, 0, pin).getBytes()));
+    }
+
+    /**
+     * Puts the paid online top-ups of the student on their own card on the reader. Each order is credited with
+     * a fresh issuer approval and becomes APPLIED only with a valid chip receipt. When the answer of a credit is
+     * lost the order becomes UNKNOWN; the next claim looks for its chip time in the wallet log before trying again.
+     */
+    static synchronized Map.Entry<Integer, String> claimTopUpOrders(String studentId, String walletPin) {
+        String sid = studentId == null ? "" : studentId.trim();
+        long now = System.currentTimeMillis() / 1000L;
+        List<String> applied = new ArrayList<>();
+        String cardStatus = DatabaseManager.getCardStatus(sid);
+        if (cardStatus == null) return claimResult(404, "CARD_NOT_FOUND", "Không tìm thấy thẻ sinh viên.", applied, -1, sid);
+        if ("REVOKED".equals(cardStatus) || "EXPIRED".equals(cardStatus)) {
+            return claimResult(403, "CARD_NOT_ACTIVE", "Thẻ đã bị thu hồi hoặc hết hạn. Khoản đã thanh toán vẫn được giữ "
+                    + "trên máy chủ, hãy liên hệ Quầy Tài vụ.", applied, -1, sid);
+        }
+        List<DatabaseManager.TopUpOrder> unknown = DatabaseManager.listTopUpOrders(sid, "UNKNOWN", 50, now);
+        List<DatabaseManager.TopUpOrder> paid = DatabaseManager.listTopUpOrders(sid, "PAID", 50, now);
+        if (unknown.isEmpty() && paid.isEmpty()) {
+            return claimResult(200, "", "Không có khoản nào chờ nạp vào thẻ.", applied, -1, sid);
+        }
+        if (!isCardOnReader() || !sid.equalsIgnoreCase(readerStudentId())) {
+            return claimResult(409, "CARD_NOT_ON_READER", "Hãy đặt thẻ sinh viên của bạn lên đầu đọc rồi thử lại.", applied, -1, sid);
+        }
+        if (walletPin == null || !walletPin.matches(CARD_PIN_PATTERN)) {
+            return claimResult(400, "WALLET_PIN_REQUIRED", "Cần PIN ví (6 chữ số) để nạp tiền vào thẻ.", applied, -1, sid);
+        }
+        byte[] pin = walletPin.getBytes(StandardCharsets.UTF_8);
+        String applying = null;
+        int balance = -1;
+        String errorCode = "";
+        String message = "";
+        int status = 200;
+        try {
+            if (extractSw(transmitApdu(hexToBytes("00A404000AA00000006203010C070100"))) != 0x9000) {
+                return claimResult(502, "WALLET_NOT_AVAILABLE", "Không đọc được ví trên thẻ.", applied, -1, sid);
+            }
+            byte[] mod = transmitApdu(hexToBytes("8013010000"));
+            byte[] exp = transmitApdu(hexToBytes("8013020000"));
+            DatabaseManager.CardPublicKeyRecord chipKey = extractSw(mod) == 0x9000 && extractSw(exp) == 0x9000
+                    ? new DatabaseManager.CardPublicKeyRecord(bytesToHex(stripSw(mod)), bytesToHex(stripSw(exp))) : null;
+            int pinSw = verifyWalletPinOnCard(pin);
+            if ((pinSw & 0xFFF0) == 0x63C0) {
+                return claimResult(403, "WALLET_PIN_WRONG", "PIN ví không đúng, còn " + (pinSw & 0x0F) + " lần thử.", applied, -1, sid);
+            }
+            if (pinSw != 0x9000) {
+                return claimResult(403, "WALLET_LOCKED", "Ví trên thẻ đang bị khóa.", applied, -1, sid);
+            }
+
+            boolean reconciled = false;
+            if (!unknown.isEmpty()) {
+                byte[] log = transmitApdu(hexToBytes("8033000000"));
+                byte[] data = extractSw(log) == 0x9000 ? stripSw(log) : new byte[0];
+                int count = data.length > 0 ? Math.min(data[0] & 0xFF, (data.length - 1) / 7) : -1;
+                long oldestTs = Long.MAX_VALUE;
+                for (int i = 0; i < count; i++) {
+                    oldestTs = ByteBuffer.wrap(data, 1 + i * 7 + 3, 4).getInt() & 0xFFFFFFFFL;
+                }
+                for (DatabaseManager.TopUpOrder o : unknown) {
+                    if (count < 0) break;
+                    boolean found = false;
+                    for (int i = 0; i < count && !found; i++) {
+                        int at = 1 + i * 7;
+                        long ts = ByteBuffer.wrap(data, at + 3, 4).getInt() & 0xFFFFFFFFL;
+                        found = data[at] == 0x05 && data[at + 2] == 0x40 && ts == o.chipTs;
+                    }
+                    if (found) {
+                        String txRef = DatabaseManager.generateBankTxRef(sid, true, o.chipTs, o.amount);
+                        DatabaseManager.recordReconciledTopUp(sid, o.amount, o.chipTs, txRef, ONLINE_TOPUP_COUNTERPARTY,
+                                "Nạp online, lệnh " + o.orderId + " (đối soát nhật ký thẻ)");
+                        if (DatabaseManager.transitionTopUpOrder(o.orderId, "UNKNOWN", "APPLIED", 0, txRef, now)) {
+                            reconciled = true;
+                            applied.add("{\"orderId\":\"" + o.orderId + "\",\"amount\":" + o.amount
+                                    + ",\"txRef\":\"" + txRef + "\",\"reconciled\":true}");
+                            DatabaseManager.insertAdminAuditLog(sid, "STUDENT", "ONLINE_TOPUP_RECONCILED", sid,
+                                    "Lệnh " + o.orderId + " đã có trên nhật ký thẻ: " + DatabaseManager.formatVnd(o.amount));
+                        }
+                    } else if (count < 10 || oldestTs < o.chipTs) {
+                        // The log still covers that time and has no such credit: the chip never added it.
+                        DatabaseManager.transitionTopUpOrder(o.orderId, "UNKNOWN", "PAID", 0, "", now);
+                    }
+                }
+                paid = DatabaseManager.listTopUpOrders(sid, "PAID", 50, now);
+            }
+
+            byte[] bal = transmitApdu(hexToBytes("8042000000"));
+            if (extractSw(bal) != 0x9000 || bal.length < 6) {
+                return claimResult(502, "WALLET_NOT_AVAILABLE", "Không đọc được số dư trên thẻ.", applied, -1, sid);
+            }
+            balance = ByteBuffer.wrap(bal).getInt();
+            if (reconciled) DatabaseManager.updateCardWalletBalance(sid, balance);
+
+            for (DatabaseManager.TopUpOrder o : paid) {
+                if ((long) balance + o.amount > 50_000_000L) {
+                    errorCode = "OVER_LIMIT";
+                    message = "Số dư trên thẻ sẽ vượt hạn mức 50.000.000 đ. Khoản " + DatabaseManager.formatVnd(o.amount)
+                            + " vẫn được giữ, hãy chi tiêu bớt rồi nạp tiếp.";
+                    break;
+                }
+                long chipTs = nextCreditTs();
+                if (!DatabaseManager.transitionTopUpOrder(o.orderId, "PAID", "APPLYING", chipTs, "", now)) continue;
+                applying = o.orderId;
+                if (verifyWalletPinOnCard(pin) != 0x9000) {
+                    DatabaseManager.transitionTopUpOrder(o.orderId, "APPLYING", "PAID", 0, "", now);
+                    applying = null;
+                    errorCode = "WALLET_LOCKED";
+                    message = "Ví trên thẻ không nhận PIN, chưa nạp thêm.";
+                    break;
+                }
+                CreditApproval approval = approveCredit(BridgeServer::transmitApdu, o.amount, (int) chipTs);
+                if (approval.data == null) {
+                    // No credit command was sent: the money cannot have reached the chip.
+                    DatabaseManager.transitionTopUpOrder(o.orderId, "APPLYING", "PAID", 0, "", now);
+                    applying = null;
+                    errorCode = "CHIP_REFUSED";
+                    message = "Ví trên thẻ không nhận khóa phát hành của máy chủ, số dư không đổi. " + readerSwMessage(approval.sw);
+                    break;
+                }
+                byte[] resp = transmitApdu(new CommandAPDU(0x80, 0x40, 0, 0, approval.data, 256).getBytes());
+                int sw = extractSw(resp);
+                if (sw == 0x6F00) {
+                    DatabaseManager.transitionTopUpOrder(o.orderId, "APPLYING", "UNKNOWN", 0, "", now);
+                    applying = null;
+                    errorCode = "RESULT_UNKNOWN";
+                    message = "Mất kết nối thẻ khi đang nạp. Hãy đặt lại thẻ và bấm Nạp vào thẻ: máy chủ sẽ đối soát, không nạp trùng.";
+                    break;
+                }
+                if (sw != 0x9000) {
+                    DatabaseManager.transitionTopUpOrder(o.orderId, "APPLYING", "PAID", 0, "", now);
+                    applying = null;
+                    errorCode = "CHIP_REFUSED";
+                    message = "Thẻ từ chối nạp tiền, số dư không đổi.";
+                    break;
+                }
+                byte[] sig = stripSw(resp);
+                int after = balance + o.amount;
+                byte[] receipt = buildCanonicalWalletReceipt((byte) 0x40, o.amount, after, (int) chipTs);
+                boolean valid = (chipKey != null && verifyWithHexKey(chipKey.modulusHex, chipKey.exponentHex, receipt, sig))
+                        || verifyWalletReceiptOnServer(sid, true, o.amount, after, chipTs, bytesToHex(sig));
+                if (!valid) {
+                    DatabaseManager.transitionTopUpOrder(o.orderId, "APPLYING", "UNKNOWN", 0, "", now);
+                    applying = null;
+                    errorCode = "RESULT_UNKNOWN";
+                    message = "Thẻ không trả biên lai hợp lệ, chưa biết kết quả. Lần sau máy chủ sẽ đối soát với nhật ký thẻ.";
+                    break;
+                }
+                String txRef = DatabaseManager.generateBankTxRef(sid, true, chipTs, o.amount);
+                DatabaseManager.recordWalletTransaction(sid, "CREDIT", o.amount, after, "Nạp online, lệnh " + o.orderId,
+                        chipTs, bytesToHex(sig), true, txRef, balance, ONLINE_TOPUP_COUNTERPARTY);
+                DatabaseManager.updateCardWalletBalance(sid, after);
+                DatabaseManager.transitionTopUpOrder(o.orderId, "APPLYING", "APPLIED", 0, txRef, now);
+                applying = null;
+                DatabaseManager.insertAdminAuditLog(sid, "STUDENT", "ONLINE_TOPUP_APPLIED", sid,
+                        "Nạp online " + DatabaseManager.formatVnd(o.amount) + " vào thẻ (lệnh " + o.orderId + ", " + txRef + ")");
+                applied.add("{\"orderId\":\"" + o.orderId + "\",\"amount\":" + o.amount + ",\"txRef\":\"" + txRef
+                        + "\",\"reconciled\":false}");
+                balance = after;
+            }
+            if (errorCode.isEmpty()) {
+                message = applied.isEmpty() ? "Không có khoản nào nạp được lúc này."
+                        : "Đã nạp " + applied.size() + " khoản vào thẻ.";
+            } else if (applied.isEmpty()) {
+                status = "OVER_LIMIT".equals(errorCode) ? 409 : 502;
+            }
+            return claimResult(status, errorCode, message, applied, balance, sid);
+        } catch (Exception e) {
+            if (applying != null) DatabaseManager.transitionTopUpOrder(applying, "APPLYING", "UNKNOWN", 0, "", now);
+            return claimResult(502, "RESULT_UNKNOWN", "Lỗi khi nạp vào thẻ, chưa biết kết quả của khoản đang nạp. "
+                    + "Lần sau máy chủ sẽ đối soát, không nạp trùng.", applied, balance, sid);
+        } finally {
+            Arrays.fill(pin, (byte) 0);
+            if (isCardOnReader()) transmitApdu(hexToBytes("00A404000AA00000006203010C060100"));
+        }
     }
 
     private static String htmlEscape(String s) {
@@ -3354,6 +3114,8 @@ public class BridgeServer {
     private static Map.Entry<Integer, String> writeOntoBlankCard(String sid, String info, String actor, String role) {
         Personalised chip = personaliseBlankCard(info, DatabaseManager.getCardAvatarBase64(sid));
         if (chip.error != null) return writeError(chip.status, chip.error);
+        String balanceError = setBalanceOfNewChip(chip.campusKey.modulusHex, DatabaseManager.getCardWalletBalance(sid));
+        if (balanceError != null) return writeError(502, balanceError);
 
         String serial = DatabaseManager.reissueCard(sid, DatabaseManager.generateCardSerial(sid),
                 chip.campusKey.modulusHex, chip.campusKey.exponentHex,
@@ -3363,7 +3125,6 @@ public class BridgeServer {
         String puk = chip.puk != null ? chip.puk : DatabaseManager.newPuk();
         if (!DatabaseManager.setCardPuk(sid, puk)) return writeError(500, "Đã ghi thẻ nhưng máy chủ chưa lưu được mã PUK. Hãy bấm ghi lại.");
         pendingChipPuk = null;
-        DatabaseManager.setWalletPinHash(sid, DEFAULT_PIN);
         virtualCard.resetCardRuntimeStateForReissue(sid);
         tapEventId = System.currentTimeMillis();
         return Map.entry(200, "{\"written\":true,\"studentId\":\"" + escapeJson(sid)
@@ -3448,6 +3209,12 @@ public class BridgeServer {
                 sw = writeChipPuk(puk, true);
                 if (sw != 0x9000) return Personalised.failed(502, "Chưa ghi được mã PUK lên ví. " + readerSwMessage(sw));
             }
+            try {
+                sw = installIssuerKey(BridgeServer::transmitAndTraceInspect);
+            } catch (CardException e) {
+                sw = 0x6F00;
+            }
+            if (sw != 0x9000) return Personalised.failed(502, "Chưa ghi được khóa phát hành lên ví. " + readerSwMessage(sw));
             return new Personalised(200, null, campusKey, walletKey, cipherHex, puk);
         } finally {
             endCardSession(physical);
@@ -3586,6 +3353,8 @@ public class BridgeServer {
         }
         Personalised chip = personaliseBlankCard(info, avatarBase64);
         if (chip.error != null) return adminCardResult(chip.status, chip.error);
+        String balanceError = setBalanceOfNewChip(chip.campusKey.modulusHex, (int) initialBalance);
+        if (balanceError != null) return adminCardResult(502, balanceError);
 
         int saved = DatabaseManager.upsertCardAtomic(sid, fullName, dob, className, department, DEFAULT_PIN,
                 false, 85, 0, chip.campusKey.modulusHex, chip.campusKey.exponentHex, chip.cipherHex,
@@ -3601,7 +3370,6 @@ public class BridgeServer {
         }
         pendingChipPuk = null;
         DatabaseManager.updateWalletPublicKey(sid, chip.walletKey.modulusHex, chip.walletKey.exponentHex);
-        DatabaseManager.setWalletPinHash(sid, DEFAULT_PIN);
         if (avatarBase64 != null && !avatarBase64.trim().isEmpty()) {
             DatabaseManager.saveCardAvatarBase64(sid, avatarBase64.trim());
         }
@@ -3609,6 +3377,7 @@ public class BridgeServer {
             virtualCard.ephemeralIssuance = false;
             virtualCard.saveActiveKeyPairsToCache();
             virtualCard.persistAvatarIfNeeded();
+            virtualCard.reloadWalletBalanceFromDatabase();
             virtualCard.reloadAcademicStatusFromDatabase();
         }
         DatabaseManager.insertAdminAuditLog(actor, role, "ISSUE_CARD", sid,
@@ -3749,7 +3518,6 @@ public class BridgeServer {
                 }
                 int sw = extractSw(cardCommand(0x12, 0x00, pukBytes));
                 if (sw != 0x9000) return adminCardResult(403, pukFailureMessage(sw));
-                DatabaseManager.resetWalletPinTries(sid);
                 return adminCardResult(200, "Đã mở khóa Ví riêng cho " + sid + " (PIN Ví và PIN Thẻ SV giữ nguyên).");
             }
             if (extractSw(transmitAndTraceInspect(hexToBytes(SELECT_CAMPUS_HEX))) != 0x9000) {
@@ -4004,7 +3772,6 @@ public class BridgeServer {
         }
         // The code is used up only now, so a lost connection to the card can be tried again with it
         pendingPinResets.remove(resetId);
-        if (reset.wallet) DatabaseManager.setWalletPinHash(sid, newPin);
         boolean stored = DatabaseManager.completePinReset(sid, reset.wallet);
         String what = reset.wallet ? "PIN Ví" : "PIN Thẻ SV";
         String email = DatabaseManager.getCardEmail(sid);
@@ -4182,6 +3949,102 @@ public class BridgeServer {
         return writeOntoBlankCard(canonical, info, actor, role);
     }
 
+    // ===== Issuer key: the wallet adds money only for a top-up the issuer signed =====
+
+    private static final File ISSUER_KEY_FILE = new File("bridge-server/data/issuer-rsa.properties");
+    private static KeyPair issuerKeyPair;
+
+    /** Sends one APDU and returns the response with its status word. */
+    interface ApduSender {
+        byte[] send(byte[] command) throws CardException;
+    }
+
+    /** Data of a top-up the issuer approved (amount, time, signature), or the status word of the step that failed. */
+    static final class CreditApproval {
+        final int sw;
+        final byte[] data;
+
+        CreditApproval(int sw, byte[] data) {
+            this.sw = sw;
+            this.data = data;
+        }
+    }
+
+    /** RSA-1024 key of the issuer, made on first use and kept in bridge-server/data so cards issued earlier still accept it. */
+    static synchronized KeyPair issuerKey() {
+        if (issuerKeyPair != null) return issuerKeyPair;
+        try {
+            if (ISSUER_KEY_FILE.isFile()) {
+                Properties props = new Properties();
+                props.load(new StringReader(new String(Files.readAllBytes(ISSUER_KEY_FILE.toPath()), StandardCharsets.UTF_8)));
+                KeyFactory kf = KeyFactory.getInstance("RSA");
+                PrivateKey priv = kf.generatePrivate(new PKCS8EncodedKeySpec(
+                        Base64.getDecoder().decode(props.getProperty("private", ""))));
+                PublicKey pub = kf.generatePublic(new X509EncodedKeySpec(
+                        Base64.getDecoder().decode(props.getProperty("public", ""))));
+                issuerKeyPair = new KeyPair(pub, priv);
+                return issuerKeyPair;
+            }
+            KeyPairGenerator kpg = KeyPairGenerator.getInstance("RSA");
+            kpg.initialize(1024);
+            KeyPair kp = kpg.generateKeyPair();
+            Properties props = new Properties();
+            props.setProperty("public", Base64.getEncoder().encodeToString(kp.getPublic().getEncoded()));
+            props.setProperty("private", Base64.getEncoder().encodeToString(kp.getPrivate().getEncoded()));
+            StringWriter out = new StringWriter();
+            props.store(out, "Issuer RSA key that signs wallet top-ups. Keep this file secret.");
+            File dir = ISSUER_KEY_FILE.getParentFile();
+            if (dir != null && !dir.exists() && !dir.mkdirs()) throw new IOException("cannot create " + dir);
+            Files.write(ISSUER_KEY_FILE.toPath(), out.toString().getBytes(StandardCharsets.UTF_8));
+            issuerKeyPair = kp;
+            return kp;
+        } catch (Exception e) {
+            throw new IllegalStateException("Issuer key unavailable: " + e.getMessage(), e);
+        }
+    }
+
+    /**
+     * Gives the wallet applet, selected and with its PIN verified, the issuer public key once (INS 16 P1=01/02).
+     * A wallet that already has one answers 6985 and keeps it. Returns 9000 or the status word that failed.
+     */
+    private static int installIssuerKey(ApduSender tx) throws CardException {
+        RSAPublicKey pub = (RSAPublicKey) issuerKey().getPublic();
+        byte[] mod = tx.send(new CommandAPDU(0x80, 0x16, 0x01, 0x00, extractRsaModulusBytes(pub)).getBytes());
+        int sw = extractSw(mod);
+        if (sw != 0x9000 && sw != 0x6985) return sw;
+        byte[] exp = tx.send(new CommandAPDU(0x80, 0x16, 0x02, 0x00, pub.getPublicExponent().toByteArray()).getBytes());
+        sw = extractSw(exp);
+        return sw == 0x9000 || sw == 0x6985 ? 0x9000 : sw;
+    }
+
+    /**
+     * Gets a fresh challenge from the wallet (INS 43) and signs challenge || amount || time with the issuer key.
+     * The wallet must be selected with its PIN verified. A wallet issued without the issuer key gets it first.
+     */
+    static CreditApproval approveCredit(ApduSender tx, int amount, int ts) throws CardException {
+        byte[] challengeCmd = new CommandAPDU(0x80, 0x43, 0x00, 0x00, 8).getBytes();
+        byte[] challenge = tx.send(challengeCmd);
+        if (extractSw(challenge) == 0x6985) {
+            int sw = installIssuerKey(tx);
+            if (sw != 0x9000) return new CreditApproval(sw, null);
+            challenge = tx.send(challengeCmd);
+        }
+        int sw = extractSw(challenge);
+        if (sw != 0x9000 || challenge.length != 8 + 2) return new CreditApproval(sw != 0x9000 ? sw : 0x6700, null);
+        byte[] amountAndTime = ByteBuffer.allocate(8).putInt(amount).putInt(ts).array();
+        try {
+            Signature signer = Signature.getInstance("SHA1withRSA");
+            signer.initSign(issuerKey().getPrivate());
+            signer.update(challenge, 0, 8);
+            signer.update(amountAndTime);
+            byte[] signature = signer.sign();
+            return new CreditApproval(0x9000, ByteBuffer.allocate(8 + signature.length)
+                    .put(amountAndTime).put(signature).array());
+        } catch (java.security.GeneralSecurityException e) {
+            throw new IllegalStateException(e);
+        }
+    }
+
     /** New key pair in the selected applet, or null when the chip does not give one. Needs the PIN of the applet. */
     private static DatabaseManager.CardPublicKeyRecord generateChipKey() {
         byte[] modulus = cardCommand(0x13, 0x00, new byte[0]);
@@ -4205,6 +4068,48 @@ public class BridgeServer {
             if (sw != 0x9000) return sw;
         }
         return 0x9000;
+    }
+
+    /**
+     * Gives the chip that was just personalised the balance of its student. The wallet applet always starts with
+     * 500,000, so the difference is credited or debited with the default wallet PIN. Does nothing when the key is
+     * not the one of the chip on the PC/SC reader. Null when done, else the message for the admin.
+     */
+    private static synchronized String setBalanceOfNewChip(String campusModulusHex, int balance) {
+        if (!cardReader.isAttached() || !isSameKey(
+                new DatabaseManager.CardPublicKeyRecord(cardReader.campusModulusHex(), ""),
+                new DatabaseManager.CardPublicKeyRecord(campusModulusHex, ""))) return null;
+        try {
+            if (extractSw(transmitAndTraceInspect(hexToBytes(SELECT_WALLET_HEX))) != 0x9000
+                    || extractSw(cardCommand(0x10, 0x00, DEFAULT_PIN.getBytes(StandardCharsets.UTF_8))) != 0x9000) {
+                return "Chưa đặt được số dư trên thẻ: không mở được ví bằng PIN mặc định.";
+            }
+            byte[] current = cardCommand(0x42, 0x00, new byte[0]);
+            if (extractSw(current) != 0x9000 || current.length != 6) return "Chưa đọc được số dư trên thẻ.";
+            int difference = balance - ByteBuffer.wrap(current).getInt();
+            if (difference == 0) return null;
+            int ts = (int) (System.currentTimeMillis() / 1000L);
+            byte[] data = ByteBuffer.allocate(8).putInt(Math.abs(difference)).putInt(ts).array();
+            if (difference > 0) {
+                // Only a top-up signed by the issuer adds money to the wallet
+                CreditApproval approval;
+                try {
+                    approval = approveCredit(BridgeServer::transmitAndTraceInspect, difference, ts);
+                } catch (CardException e) {
+                    approval = new CreditApproval(0x6F00, null);
+                }
+                if (approval.data == null) {
+                    return "Chưa đặt được số dư trên thẻ: ví không nhận khóa phát hành. " + readerSwMessage(approval.sw);
+                }
+                data = approval.data;
+            }
+            int sw = extractSw(transmitAndTraceInspect(
+                    new CommandAPDU(0x80, difference > 0 ? 0x40 : 0x41, 0, 0, data, 256).getBytes()));
+            return sw == 0x9000 ? null : "Chưa đặt được số dư trên thẻ. " + readerSwMessage(sw);
+        } finally {
+            // Ends the wallet PIN session and goes back to the applet that is selected by default.
+            if (cardReader.isAttached()) transmitAndTraceInspect(hexToBytes(SELECT_CAMPUS_HEX));
+        }
     }
 
     /**
@@ -4484,6 +4389,10 @@ public class BridgeServer {
                 : "Thẻ đang bị khóa PIN.";
     }
 
+    private static DatabaseManager.TopUpResult topUpError(int httpStatus, String code, String message, String studentId) {
+        return new DatabaseManager.TopUpResult(false, httpStatus, code, message, studentId, 0, 0, "");
+    }
+
     /** Public key of the applet selected on the PC/SC card, or null when it does not give one. */
     private static DatabaseManager.CardPublicKeyRecord readChipPublicKey() throws CardException {
         ResponseAPDU mod = cardReader.transmit(new CommandAPDU(hexToBytes("8013010000")));
@@ -4678,7 +4587,6 @@ public class BridgeServer {
                 + "<symbol id='i-card' viewBox='0 0 24 24' fill='none' stroke='currentColor' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'><rect x='2.5' y='5' width='19' height='14' rx='2.5'/><path d='M6 10h4v4H6zM14 10h4M14 14h2.5'/></symbol>"
                 + "<symbol id='i-lock' viewBox='0 0 24 24' fill='none' stroke='currentColor' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'><rect x='4.5' y='10.5' width='15' height='10' rx='2.5'/><path d='M8 10.5V7.5a4 4 0 0 1 8 0v3M12 14.5v2'/></symbol>"
                 + "<symbol id='i-book' viewBox='0 0 24 24' fill='none' stroke='currentColor' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'><path d='M12 6.5C10 5 7 4.5 3 4.5v13c4 0 7 .5 9 2 2-1.5 5-2 9-2v-13c-4 0-7 .5-9 2zM12 6.500v13'/></symbol>"
-                + "<symbol id='i-wallet' viewBox='0 0 24 24' fill='none' stroke='currentColor' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'><path d='M19 7V5a1 1 0 0 0-1-1H5a2 2 0 0 0 0 4h15a1 1 0 0 1 1 1v4h-4a2 2 0 0 0 0 4h4v2a1 1 0 0 1-1 1H5a2 2 0 0 1-2-2V6M17 15h.01'/></symbol>"
                 + "<symbol id='i-qr' viewBox='0 0 24 24' fill='none' stroke='currentColor' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'><path d='M4 4h6v6H4zM14 4h6v6h-6zM4 14h6v6H4zM14 14h2.500v2.500M20 14v6h-3M14 20h.01'/></symbol>"
                 + "<symbol id='i-db' viewBox='0 0 24 24' fill='none' stroke='currentColor' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'><ellipse cx='12' cy='5.5' rx='8' ry='3'/><path d='M4 5.500v13c0 1.7 3.6 3 8 3s8-1.3 8-3v-13M4 12c0 1.7 3.6 3 8 3s8-1.3 8-3'/></symbol>"
                 + "<symbol id='i-pulse' viewBox='0 0 24 24' fill='none' stroke='currentColor' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'><path d='M3 12h4l3-8 4 16 3-8h4'/></symbol>"
@@ -4756,7 +4664,6 @@ public class BridgeServer {
                 + "    </div></div>"
                 + "    <div class='nav-group' data-label='Dịch vụ'><div class='nav-label'>Dịch vụ</div><div class='nav-menu'>"
                 + "      <button id='tab-btn-kiosk' class='tab-btn' onclick=\"switchTab('kiosk')\"><svg class='ico' aria-hidden='true'><use href='#i-book'/></svg><span>Quầy thư viện</span><span id='tabBadgeKiosk' class='tab-badge'>0/5</span></button>"
-                + "      <button id='tab-btn-wallet' class='tab-btn' onclick=\"switchTab('wallet')\"><svg class='ico' aria-hidden='true'><use href='#i-wallet'/></svg><span>Ví & thanh toán</span></button>"
                 + "      <button id='tab-btn-attendance' class='tab-btn' onclick=\"switchTab('attendance')\"><svg class='ico' aria-hidden='true'><use href='#i-qr'/></svg><span>Điểm danh QR</span><span id='tabBadgeAtt' class='tab-badge' style='display:none;'>Đang mở</span></button>"
                 + "    </div></div>"
                 + "    <div class='nav-group' data-label='Hệ thống'><div class='nav-label'>Hệ thống</div><div class='nav-menu'>"
@@ -4799,7 +4706,6 @@ public class BridgeServer {
                 + "    <button type='button' class='home-tile' onclick=\"switchTab('cards')\"><span class='tile-ico'><svg class='ico' aria-hidden='true'><use href='#i-card'/></svg></span><span><b>Đầu đọc thẻ</b><span>Chọn thẻ sinh viên để gắn lên đầu đọc</span></span></button>"
                 + "    <button type='button' class='home-tile' onclick=\"switchTab('chip')\"><span class='tile-ico'><svg class='ico' aria-hidden='true'><use href='#i-lock'/></svg></span><span><b>Thẻ trên đầu đọc</b><span>Kiểm tra PIN, đọc hồ sơ và xác thực RSA</span></span></button>"
                 + "    <button type='button' class='home-tile' onclick=\"switchTab('kiosk')\"><span class='tile-ico'><svg class='ico' aria-hidden='true'><use href='#i-book'/></svg></span><span><b>Quầy thư viện</b><span>Mượn và trả sách bằng thẻ sinh viên</span></span></button>"
-                + "    <button type='button' class='home-tile' onclick=\"switchTab('wallet')\"><span class='tile-ico'><svg class='ico' aria-hidden='true'><use href='#i-wallet'/></svg></span><span><b>Ví & thanh toán</b><span>Thanh toán bằng thẻ tại máy POS và tạo QR thanh toán</span></span></button>"
                 + "    <button type='button' class='home-tile' onclick=\"switchTab('attendance')\"><span class='tile-ico'><svg class='ico' aria-hidden='true'><use href='#i-qr'/></svg></span><span><b>Điểm danh QR</b><span>Mở phiên điểm danh và trình chiếu mã QR</span></span></button>"
                 + "    <button type='button' class='home-tile' onclick=\"switchTab('audit')\"><span class='tile-ico'><svg class='ico' aria-hidden='true'><use href='#i-book'/></svg></span><span><b>Nhật ký quản trị</b><span>Lịch sử thao tác của quản trị viên</span></span></button>"
                 + "    <button type='button' class='home-tile' onclick=\"switchTab('database')\"><span class='tile-ico'><svg class='ico' aria-hidden='true'><use href='#i-db'/></svg></span><span><b>Cơ sở dữ liệu</b><span>Thẻ, ví, mượn sách và nhật ký bảo mật</span></span></button>"
@@ -4930,13 +4836,6 @@ public class BridgeServer {
                 + "    </div>"
                 + "  </div>"
                 + "</section>"
-                // TAB 2b: VÍ & THANH TOÁN
-                + "<section id='tab-wallet' class='tab-panel'>"
-                + "  <div class='panel-card'>"
-                + "    <div class='panel-head'><div><h2 class='panel-title'>Tạo đơn thanh toán</h2><div class='panel-sub'>Tạo một đơn; sinh viên tự chọn cách trả. Trả bằng QR: quét mã (hoặc mở đơn trên ứng dụng) và nhập PIN Ví. Trả bằng thẻ: đặt thẻ lên máy POS (Ví thẻ ảo: kéo thẻ vào ô Máy POS) và nhập PIN Ví ngay trên máy POS; chip ký duyệt, máy chủ kiểm chữ ký rồi trừ tiền. Nhập mã sinh viên để gửi đơn tới ứng dụng của người đó; để trống thì ai trả cũng được, và để trống cả số tiền để in mã QR dùng chung.</div></div></div>"
-                + "    <div id='admPayForm'></div><div id='admPayResult'></div>"
-                + "  </div>"
-                + "</section>"
                 // TAB 3: ĐIỂM DANH QR
                 + "<section id='tab-attendance' class='tab-panel'>"
                 + "  <div class='panel-card'>"
@@ -5059,7 +4958,7 @@ public class BridgeServer {
                 + "        <option value='PIN'>PIN &amp; PUK (0x10-0x12)</option>"
                 + "        <option value='DATA'>Hồ sơ AES &amp; Ảnh (0x20-0x23)</option>"
                 + "        <option value='RSA'>RSA-1024 (0x13-0x15)</option>"
-                + "        <option value='WALLET'>Ví điện tử (0x44)</option>"
+                + "        <option value='WALLET'>Ví điện tử (0x40-0x42)</option>"
                 + "        <option value='CAMPUS'>Điểm danh &amp; Thư viện (0x30-0x33)</option>"
                 + "        <option value='SELECT'>SELECT Applet (00 A4)</option>"
                 + "      </select></label>"
@@ -5145,7 +5044,7 @@ public class BridgeServer {
                 + "  finally{btns.forEach(b=>{b.disabled=false;});}"
                 + "}"
                 + "function getAllowedTabs(role){"
-                + "  if(role==='ADMIN') return ['cards','manage','issue','audit','chip','kiosk','wallet','attendance','database','home'];"
+                + "  if(role==='ADMIN') return ['cards','manage','issue','audit','chip','kiosk','attendance','database','home'];"
                 + "  if(role==='DEV') return ['eeprom','jcide','sqlite','monitor'];"
                 + "  return [];"
                 + "}"
@@ -5166,7 +5065,7 @@ public class BridgeServer {
                 + "  btnOut.style.display='inline-block'; document.getElementById('btnWebChangePw').style.display='inline-block';"
                 + "  document.getElementById('homeHello').textContent=staffProfile.fullName||staffProfile.username||'';"
                 + "  const allowed=getAllowedTabs(staffProfile.role);"
-                + "  ['home','cards','manage','issue','audit','chip','eeprom','jcide','sqlite','kiosk','wallet','attendance','database'].forEach(t=>{"
+                + "  ['home','cards','manage','issue','audit','chip','eeprom','jcide','sqlite','kiosk','attendance','database'].forEach(t=>{"
                 + "    const b=document.getElementById('tab-btn-'+t);"
                 + "    if(b) b.style.display=allowed.includes(t)?'flex':'none';"
                 + "  });"
@@ -5222,7 +5121,7 @@ public class BridgeServer {
                 + "  applyStaffUi();"
                 + "}"
                 + "function switchTab(name){"
-                + "  const valid=['home','cards','manage','issue','audit','chip','eeprom','jcide','sqlite','kiosk','wallet','attendance','database'];"
+                + "  const valid=['home','cards','manage','issue','audit','chip','eeprom','jcide','sqlite','kiosk','attendance','database'];"
                 + "  const allowed=staffProfile?getAllowedTabs(staffProfile.role):['cards'];"
                 + "  const target=(valid.includes(name)&&allowed.includes(name))?name:(allowed.find(t=>valid.includes(t))||'cards');"
                 + "  valid.forEach(t=>{"
@@ -5240,7 +5139,6 @@ public class BridgeServer {
                 + "  if(target==='manage'&&staffToken) admLoadCards();"
                 + "  if(target==='issue'&&staffToken) admInitIssueForm();"
                 + "  if(target==='audit'&&staffToken) admLoadAudit();"
-                + "  if(target==='wallet'&&staffToken) walInit();"
                 + "}"
                 + "async function loadCourses(){"
                 + "  try{"
@@ -6004,10 +5902,10 @@ public class BridgeServer {
                 + "    `<div class='eeprom-locked-box'><div class='eeprom-locked-msg'>🔒 Hồ sơ sinh viên, ảnh chân dung (<span class='code-pill'>80 23</span>) và học vụ (<span class='code-pill'>80 30</span>) đang được mã hóa AES-128 trên chip.</div><button type='button' class='btn-soft btn-sm' onclick=\"focusChipPin('eepromCampusPin')\">Nhập PIN Thẻ SV</button></div>`;"
                 + "  const wContent=w.pinVerified?`"
                 + "    <div class='eeprom-balance-hero'>"
-                + "      <div><div class='eeprom-kv-lbl'>Số dư tài khoản ví (máy chủ giữ)</div><div class='eeprom-balance-num'>${Number(w.balance||0).toLocaleString('vi-VN')} đ</div></div>"
+                + "      <div><div class='eeprom-kv-lbl'>Số dư khả dụng trên BankWalletApplet</div><div class='eeprom-balance-num'>${Number(w.balance||0).toLocaleString('vi-VN')} đ</div></div>"
                 + "      <span class='pill-ok'>Đã giải mã qua PIN Ví</span>"
                 + "    </div>`:"
-                + "    `<div class='eeprom-locked-box'><div class='eeprom-locked-msg'>🔒 Nhật ký ký duyệt thanh toán của ví (<span class='code-pill'>80 33</span>) cần xác thực PIN Ví độc lập trước khi đọc.</div><button type='button' class='btn-soft btn-sm' onclick=\"focusChipPin('eepromWalletPin')\">Nhập PIN Ví</button></div>`;"
+                + "    `<div class='eeprom-locked-box'><div class='eeprom-locked-msg'>🔒 Số dư Ví điện tử (<span class='code-pill'>80 42</span>) và nhật ký chi tiêu cần xác thực PIN Ví độc lập trước khi đọc.</div><button type='button' class='btn-soft btn-sm' onclick=\"focusChipPin('eepromWalletPin')\">Nhập PIN Ví</button></div>`;"
                 + "  box.innerHTML=`"
                 + "    <div class='panel-card'>"
                 + "      <div class='panel-head'>"
@@ -6031,7 +5929,7 @@ public class BridgeServer {
                 + "          <div class='eeprom-zone-head'><span class='eeprom-zone-title'>2. Vùng bảo vệ bởi PIN</span>${pinZonePill}</div>"
                 + "          <ul class='eeprom-zone-list'>"
                 + "            <li>Hồ sơ chữ (<span class='code-pill'>80 21 00</span>), ảnh (<span class='code-pill'>80 23</span>), học vụ (<span class='code-pill'>80 30</span>).</li>"
-                + "            <li>Ký duyệt thanh toán (<span class='code-pill'>80 44</span>) &amp; nhật ký vòng 10 mục (<span class='code-pill'>80 33</span>).</li>"
+                + "            <li>Số dư Ví (<span class='code-pill'>80 42</span>) &amp; nhật ký vòng 10 mục (<span class='code-pill'>80 33</span>).</li>"
                 + "          </ul>"
                 + "        </div>"
                 + "        <div class='eeprom-zone hard'>"
@@ -6074,7 +5972,7 @@ public class BridgeServer {
                 + "          ${w.pinVerified?'<span class=\"pill-ok\">Đã mở khóa PIN Ví</span>':'<span class=\"pill-wait\">Chưa mở khóa PIN Ví</span>'}"
                 + "        </div>"
                 + "        <div class='eeprom-block'>"
-                + "          <div class='eeprom-block-head'><span class='eeprom-block-title'>Số dư ví <span class='cell-sub'>(chip chỉ ký, tiền do máy chủ giữ)</span></span></div>"
+                + "          <div class='eeprom-block-head'><span class='eeprom-block-title'>Số dư Ví trên chip <span class='code-pill'>80 42</span></span></div>"
                 + "          ${wContent}"
                 + "        </div>"
                 + "        <div class='eeprom-block'>"
@@ -6341,7 +6239,7 @@ public class BridgeServer {
             .idcard button.dim{opacity:.55;}
             .idcard[draggable=true]{cursor:grab;}.idcard.drag{opacity:.45;}
             .empty{color:#64748b;}
-            .zones{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:16px;margin-bottom:16px;}
+            .zones{display:grid;grid-template-columns:1fr 1fr;gap:16px;margin-bottom:16px;}
             .zone{border:2px dashed #cbd5e1;border-radius:18px;background:#f8fafc;padding:16px 18px;min-height:150px;display:flex;flex-direction:column;gap:12px;transition:border-color .15s,background .15s,box-shadow .15s;}
             .zhead{display:flex;align-items:center;gap:12px;}.zico{font-size:28px;line-height:1;}
             .zhead b{font-size:16px;}.zst{font-size:13px;color:#64748b;margin-top:2px;}
@@ -6356,22 +6254,6 @@ public class BridgeServer {
             .mini b{display:block;font-size:15px;}.mini span{font-family:Consolas,monospace;font-size:13px;letter-spacing:.1em;color:rgba(255,255,255,.85);}
             .mini button{background:rgba(255,255,255,.18);border:1px solid rgba(255,255,255,.45);}
             .zone.off{opacity:.55;}
-            .pinm{position:fixed;inset:0;background:rgba(15,23,42,.5);display:none;align-items:center;justify-content:center;padding:16px;z-index:50;}
-            .pinm.show{display:flex;}
-            .pinc{position:relative;background:#fff;border:1px solid #f1f5f9;border-radius:28px;box-shadow:0 20px 50px rgba(15,23,42,.3);width:100%;max-width:340px;padding:22px 22px 20px;text-align:center;}
-            .pinx{position:absolute;top:14px;right:14px;width:34px;height:34px;padding:0;border-radius:50%;background:transparent;color:#64748b;font-size:22px;line-height:1;}
-            .pinico{width:42px;height:42px;margin:0 auto;border-radius:12px;background:#eff6ff;color:#2563eb;display:flex;align-items:center;justify-content:center;font-size:20px;}
-            .pint{margin-top:12px;font-size:18px;font-weight:700;color:#0f172a;}
-            .pins{margin-top:4px;font-size:13px;color:#64748b;line-height:1.5;}
-            .pinamt{margin-top:8px;font-size:24px;font-weight:800;color:#b91c1c;}
-            .pindots{display:flex;justify-content:center;gap:12px;margin-top:18px;}
-            .pindot{width:14px;height:14px;border-radius:50%;border:2px solid #cbd5e1;background:#fff;}
-            .pindot.on{background:#2563eb;border-color:#2563eb;}
-            .pinerr{min-height:18px;margin-top:10px;font-size:12.5px;font-weight:700;color:#dc2626;}
-            .keys{display:grid;grid-template-columns:repeat(3,64px);gap:12px;justify-content:center;margin-top:8px;}
-            .key{width:64px;height:64px;padding:0;border-radius:50%;border:1px solid #e2e8f0;background:#f8fafc;color:#0f172a;font-size:22px;font-weight:600;}
-            .key:hover{background:#eff6ff;}.key:active{background:#dbeafe;}
-            .key.del{font-size:20px;color:#475569;}
             @media (max-width:720px){.zones{grid-template-columns:1fr;}}
             </style></head><body><main>
             <svg width='0' height='0' style='position:absolute'><symbol id='i-chip' viewBox='0 0 34 26'><rect x='.5' y='.5' width='33' height='25' rx='5' fill='#fcd34d' stroke='currentColor' stroke-opacity='.45'/><path d='M0 9h11v8H0M34 9H23v8h11M11 0v26M23 0v26' fill='none' stroke='currentColor' stroke-opacity='.45'/></symbol></svg>
@@ -6382,24 +6264,12 @@ public class BridgeServer {
             <div class='zones'>
               <div id='zone-PHONE' class='zone' data-slot='PHONE'><div class='zhead'><span class='zico' aria-hidden='true'>📱</span><div><b>Điện thoại</b><div class='zst'>Không chờ thẻ</div></div></div><div class='zbody'>Kéo thẻ vào đây để áp vào mặt sau điện thoại</div></div>
               <div id='zone-COUNTER' class='zone' data-slot='COUNTER'><div class='zhead'><span class='zico' aria-hidden='true'>🖥️</span><div><b>Đầu đọc quầy thư viện</b><div class='zst'>Không chờ thẻ</div></div></div><div class='zbody'>Kéo thẻ vào đây để đặt lên đầu đọc ở quầy</div></div>
-              <div id='zone-POS' class='zone' data-slot='POS'><div class='zhead'><span class='zico' aria-hidden='true'>💳</span><div><b>Máy POS</b><div class='zst'>Không chờ thẻ</div></div></div><div class='zbody'>Kéo thẻ vào đây để thanh toán tại máy POS</div></div>
             </div>
             <div id='msg' class='msg' role='status'></div>
             <div id='cards' class='grid'></div>
-            <div id='pinm' class='pinm'><div class='pinc' role='dialog' aria-modal='true' aria-labelledby='pint'>
-              <button type='button' class='pinx' aria-label='Rút thẻ' title='Rút thẻ, không thanh toán' onclick='pinCancel()'>&times;</button>
-              <div class='pinico' aria-hidden='true'>🔒</div>
-              <div id='pint' class='pint'>Xác thực PIN Ví</div>
-              <div id='pinmer' class='pins'></div>
-              <div id='pinamt' class='pinamt'></div>
-              <div id='pincard' class='pins'></div>
-              <div id='pindots' class='pindots'></div>
-              <div id='pinerr' class='pinerr'></div>
-              <div class='keys'><button type='button' class='key' onclick="pinKey('1')">1</button><button type='button' class='key' onclick="pinKey('2')">2</button><button type='button' class='key' onclick="pinKey('3')">3</button><button type='button' class='key' onclick="pinKey('4')">4</button><button type='button' class='key' onclick="pinKey('5')">5</button><button type='button' class='key' onclick="pinKey('6')">6</button><button type='button' class='key' onclick="pinKey('7')">7</button><button type='button' class='key' onclick="pinKey('8')">8</button><button type='button' class='key' onclick="pinKey('9')">9</button><span></span><button type='button' class='key' onclick="pinKey('0')">0</button><button type='button' class='key del' aria-label='Xoá' onclick="pinKey('del')">⌫</button></div>
-            </div></div>
             </main><script>
             let state=null;let busy=false;let dragging=false;
-            const SLOTS={PHONE:{name:'điện thoại',btn:'Áp vào điện thoại'},COUNTER:{name:'quầy thư viện',btn:'Đặt lên đầu đọc quầy'},POS:{name:'máy POS',btn:'Đặt lên máy POS'}};
+            const SLOTS={PHONE:{name:'điện thoại',btn:'Áp vào điện thoại'},COUNTER:{name:'quầy thư viện',btn:'Đặt lên đầu đọc quầy'}};
             const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
             function status(c){const st=String(c.cardStatus||'ACTIVE').toUpperCase();
               if(st==='REVOKED')return {off:true,html:"<span class='pill bad'>Đã thu hồi</span>"};
@@ -6415,8 +6285,7 @@ public class BridgeServer {
                   :has?'Đang có thẻ':w?('Đang chờ thẻ'+(w.purpose?' · '+w.purpose:'')):'Không chờ thẻ';
                 z.querySelector('.zbody').innerHTML=has
                   ?"<div class='mini'><div><b>"+esc(curCard?curCard.fullName:cur)+"</b><span>"+esc(cur)+"</span></div><button onclick='removeCard()'"+(busy?' disabled':'')+">Rút thẻ</button></div>"
-                  :esc(w?'Thả thẻ vào đây để chạm':({PHONE:'Kéo thẻ vào đây để áp vào mặt sau điện thoại',COUNTER:'Kéo thẻ vào đây để đặt lên đầu đọc ở quầy',POS:'Kéo thẻ vào đây để thanh toán tại máy POS'}[slot]))
-                  +(slot==='POS'&&state.posOrder&&!has?"<div style='margin-top:6px;font-weight:700;color:#b91c1c;'>Cần trả "+esc(vnd(state.posOrder.amount))+"</div>":'');
+                  :esc(w?'Thả thẻ vào đây để chạm':(slot==='PHONE'?'Kéo thẻ vào đây để áp vào mặt sau điện thoại':'Kéo thẻ vào đây để đặt lên đầu đọc ở quầy'));
               }
             }
             function render(){
@@ -6441,7 +6310,7 @@ public class BridgeServer {
             }
             async function load(){
               try{const r=await fetch('/api/simulator/cards');const d=await r.json();
-                if(!r.ok){show(d.message||'Không tải được ví thẻ.',false);return;}state=d;if(document.getElementById('msg').classList.contains('err')&&!pinShown())show('',true);render();syncPin();}
+                if(!r.ok){show(d.message||'Không tải được ví thẻ.',false);return;}state=d;if(document.getElementById('msg').classList.contains('err'))show('',true);render();}
               catch(e){show('Không kết nối được BridgeServer.',false);}
             }
             async function post(path,body,okText){
@@ -6449,7 +6318,7 @@ public class BridgeServer {
               try{const r=await fetch(path,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});const d=await r.json();
                 if(r.ok&&d.cards){state=d;show(okText,true);}else show(d.message||'Không thực hiện được.',false);}
               catch(e){show('Không kết nối được BridgeServer.',false);}
-              finally{busy=false;if(state){render();syncPin();}}
+              finally{busy=false;if(state)render();}
             }
             function tap(sid,slot){slot=slot||'PHONE';post('/api/simulator/tap',{studentId:sid,slot},'Đã chạm thẻ '+sid+' vào '+SLOTS[slot].name+'.');}
             function removeCard(){post('/api/simulator/remove',{},'Đã rút thẻ.');}
@@ -6462,53 +6331,6 @@ public class BridgeServer {
               z.addEventListener('dragover',e=>{if(state&&state.physicalReader)return;e.preventDefault();e.dataTransfer.dropEffect='move';z.classList.add('over');});
               z.addEventListener('dragleave',()=>z.classList.remove('over'));
               z.addEventListener('drop',e=>{e.preventDefault();z.classList.remove('over');dragging=false;const sid=e.dataTransfer.getData('text/plain');if(sid)tap(sid,z.dataset.slot);});
-            });
-            /* Máy POS: quầy đã đặt khoản thu và thẻ đang ở máy POS thì hiện bàn phím PIN Ví ngay tại đây */
-            const pin={order:0,card:'',digits:'',busy:false,skip:''};
-            const vnd=n=>Number(n||0).toLocaleString('vi-VN')+' đ';
-            function pinDots(){let h='';for(let i=0;i<6;i++)h+="<span class='pindot"+(i<pin.digits.length?' on':'')+"'></span>";document.getElementById('pindots').innerHTML=h;}
-            function pinShown(){return document.getElementById('pinm').classList.contains('show');}
-            function pinHide(){document.getElementById('pinm').classList.remove('show');pin.order=0;pin.card='';pin.digits='';pin.busy=false;}
-            function syncPin(){
-              const o=state&&state.posOrder;
-              const card=state?(state.physicalReader?'PHYSICAL':(state.slot==='POS'?state.currentStudentId:'')):'';
-              if(!o||!card){if(pinShown()&&!pin.busy)pinHide();return;}
-              const key=o.id+'|'+card;
-              if(pin.skip===key)return;
-              if(pinShown()&&pin.order===o.id&&pin.card===card)return;
-              const c=state.cards.find(x=>x.studentId===card);
-              pin.order=o.id;pin.card=card;pin.digits='';pin.busy=false;
-              document.getElementById('pint').textContent='Xác thực PIN Ví';
-              document.getElementById('pinmer').textContent=(o.merchantName||o.merchantCode)+(o.note?' · '+o.note:'')+(o.requestId?' · Đơn '+o.requestId:'');
-              document.getElementById('pinamt').textContent='-'+vnd(o.amount);
-              document.getElementById('pincard').textContent=card==='PHYSICAL'?'Thẻ trên đầu đọc PC/SC':'Thẻ '+card+(c?' · '+c.fullName:'');
-              document.getElementById('pinerr').textContent='';
-              pinDots();
-              document.getElementById('pinm').classList.add('show');
-            }
-            async function pinKey(k){
-              if(!pinShown()||pin.busy)return;
-              if(k==='del'){pin.digits=pin.digits.slice(0,-1);pinDots();return;}
-              if(pin.digits.length>=6)return;
-              pin.digits+=k;document.getElementById('pinerr').textContent='';pinDots();
-              if(pin.digits.length<6)return;
-              const walletPin=pin.digits;pin.digits='';pin.busy=true;
-              document.getElementById('pinerr').textContent='';document.getElementById('pint').textContent='Đang xác thực PIN Ví...';
-              let d={},ok=false;
-              try{const r=await fetch('/api/simulator/pos-pay',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({orderId:pin.order,walletPin})});d=await r.json();ok=r.ok&&d.ok;}
-              catch(e){d={message:'Không kết nối được BridgeServer.'};}
-              document.getElementById('pint').textContent='Xác thực PIN Ví';
-              pin.busy=false;
-              if(ok){pinHide();show('Thanh toán thành công '+vnd(d.amount)+'. Số dư còn '+vnd(d.balanceAfter)+'.',true);load();return;}
-              if(d.errorCode==='WALLET_PIN_WRONG'){pinDots();document.getElementById('pinerr').textContent=d.message||'Sai PIN Ví.';return;}
-              pinHide();show(d.message||'Thanh toán không thành công.',false);load();
-            }
-            function pinCancel(){pin.skip=pin.order?pin.order+'|'+pin.card:'';pinHide();removeCard();}
-            document.addEventListener('keydown',e=>{
-              if(!pinShown())return;
-              if(/^[0-9]$/.test(e.key)){pinKey(e.key);e.preventDefault();}
-              else if(e.key==='Backspace'){pinKey('del');e.preventDefault();}
-              else if(e.key==='Escape')pinCancel();
             });
             load();setInterval(()=>{if(!busy)load();},1000);
             </script></body></html>
@@ -6899,6 +6721,7 @@ public class BridgeServer {
               const c=admDetail.card;const st=c.cardStatus;const revoked=st==='REVOKED';const expired=st==='EXPIRED';
               const kv=(k,v)=>`<div><div class='lbl'>${k}</div><div class='adm-v'>${v}</div></div>`;
               const acts=[];
+              if(!revoked&&!expired)acts.push(`<button class='btn-primary btn-sm' onclick='admShowTopup()'>Nạp tiền</button>`);
               if(!revoked)acts.push(`<button class='btn-soft btn-sm' onclick='admShowEdit()'>Sửa thông tin</button>`);
               if(!revoked)acts.push(`<button class='btn-soft btn-sm' onclick='admShowPuk()'>Khóa / mở khóa bằng PUK</button>`);
               acts.push(`<button class='btn-soft btn-sm' onclick='admShowReissue()'>Cấp lại thẻ</button>`);
@@ -6922,6 +6745,23 @@ public class BridgeServer {
               const sid=admDetail?admDetail.card.studentId:'';
               admToast((res.data&&res.data.message)||okMsg,true);
               await admLoadCards();if(sid)await admOpenCard(sid);return true;
+            }
+            function admShowTopup(){
+              const c=admDetail.card;
+              admSetAction(`<h4>Nạp tiền vào ví</h4><div class='panel-sub'>Số dư hiện tại: ${admMoney(c.walletBalance)} · tối đa ${admMoney(ADM_MAX_BALANCE)}</div>
+              <div class='adm-presets'>${[50000,100000,200000,500000].map(v=>`<button class='btn-soft btn-sm' onclick="document.getElementById('admTopAmount').value=${v}">${admMoney(v)}</button>`).join('')}</div>
+              <div class='adm-grid'><label class='field'>Số tiền (đ)<input id='admTopAmount' class='ctl' type='number' min='1000' step='1000'/></label>
+              <label class='field'>PIN Ví (chỉ cần khi thẻ thật trên đầu đọc PC/SC)<input id='admTopPin' class='ctl' type='password' inputmode='numeric' maxlength='6'/></label>
+              <label class='field full'>Ghi chú<input id='admTopNote' class='ctl' maxlength='120' value='Nạp tiền mặt tại quầy quản trị'/></label></div>
+              <div class='adm-act-row'><button class='btn-primary' onclick='admDoTopup(this)'>Xác nhận nạp</button></div><div id='admActionMsg'></div>`);
+            }
+            async function admDoTopup(btn){
+              const c=admDetail.card;const amount=Number(admVal('admTopAmount'));const pin=admVal('admTopPin');
+              if(!(Number.isInteger(amount)&&amount>=1000&&amount<=ADM_MAX_BALANCE&&amount%1000===0))return admActionMsg('Số tiền phải từ 1.000 đến 50.000.000 đ và là bội số của 1.000.',false);
+              if(Number(c.walletBalance||0)+amount>ADM_MAX_BALANCE)return admActionMsg('Số dư sau khi nạp sẽ vượt quá '+admMoney(ADM_MAX_BALANCE)+'.',false);
+              if(pin&&!/^[0-9]{6}$/.test(pin))return admActionMsg('PIN Ví gồm đúng 6 chữ số.',false);
+              const res=await admBusy(btn,()=>admPost('/api/cards/topup',{studentId:c.studentId,amount:amount,note:admVal('admTopNote'),walletPin:pin}));
+              await admAfter(res,'Đã nạp '+admMoney(amount)+' cho '+c.studentId+'.');
             }
             function admShowEdit(){
               const c=admDetail.card;admEditAvatarB64='';
@@ -6993,117 +6833,23 @@ public class BridgeServer {
 
             /* ---------- Xác thực QR ---------- */
             /* ---------- QR thanh toán của đơn vị thu ---------- */
-            function admOpenMerchantQr(){switchTab('wallet');}
-            let walMerchants=null;
-            async function walLoadMerchants(){
-              if(walMerchants)return walMerchants;
+            async function admOpenMerchantQr(){
+              admOpenModal('QR thanh toán ví',`<div class='panel-sub'>In hoặc hiển thị mã này tại điểm thu tiền. Sinh viên quét bằng ứng dụng, xác nhận và nhập PIN Ví; tiền trừ trên chip. Để trống số tiền nếu muốn sinh viên tự nhập.</div><div id='admPayForm'>${admNote('Đang tải danh mục đơn vị thu...','ok')}</div><div id='admPayResult'></div>`);
               const res=await admJson('/api/wallet/merchant-qr');
-              const list=admList(res.data,'merchants');
-              if(res.ok&&list.length)walMerchants=list;
-              return walMerchants;
-            }
-            async function admLoadMerchantForm(){
-              const form=document.getElementById('admPayForm');if(!form||form.dataset.loaded==='1')return;
-              form.innerHTML=admNote('Đang tải danh mục đơn vị thu...','ok');
-              const list=await walLoadMerchants();
-              if(!list){form.innerHTML=admNote('Không tải được danh mục đơn vị thu.','bad');return;}
-              form.dataset.loaded='1';
-              form.innerHTML=`<div class='adm-grid' style='margin-top:10px;'><label class='field'>Mã sinh viên (để trống: đơn cho bất kỳ ai)<input id='admPaySid' class='ctl' maxlength='20' autocomplete='off'/></label><label class='field'>Đơn vị thu<select id='admPayCode' class='ctl'>${list.map(m=>`<option value='${escHtml(m.code)}'>${escHtml(m.name)}</option>`).join('')}</select></label>
-              <label class='field'>Số tiền (đ)<input id='admPayAmount' class='ctl' type='number' min='1000' max='10000000' step='1000'/></label>
+              const list=admList(res.data,'merchants');const form=document.getElementById('admPayForm');
+              if(!res.ok||!list.length){form.innerHTML=admNote(admMsg(res,'Không tải được danh mục đơn vị thu.'),'bad');return;}
+              form.innerHTML=`<div class='adm-grid' style='margin-top:10px;'><label class='field'>Đơn vị thu<select id='admPayCode' class='ctl'>${list.map(m=>`<option value='${escHtml(m.code)}'>${escHtml(m.name)}</option>`).join('')}</select></label>
+              <label class='field'>Số tiền (đ, để trống nếu sinh viên tự nhập)<input id='admPayAmount' class='ctl' type='number' min='1000' max='10000000' step='1000'/></label>
               <label class='field full'>Nội dung<input id='admPayNote' class='ctl' maxlength='120'/></label></div>
-              <div class='adm-act-row'><button id='admPayCreate' class='btn-primary' onclick='admDoMerchantQr(this)'>Tạo đơn thanh toán</button></div>`;
-            }
-
-            /* ---------- Ví & thanh toán: một đơn, sinh viên tự chọn trả bằng QR hay bằng thẻ ở máy POS ---------- */
-            let walPos=null;let admPayReq=null;
-            async function walInit(){admLoadMerchantForm();}
-            function walPosValidAmount(n){return Number.isInteger(n)&&n>=1000&&n<=10000000&&n%1000===0;}
-            function walPosLine(t,ok){const b=document.getElementById('walPosLine');if(b)b.innerHTML=t?admNote(t,ok?'ok':'info'):'';}
-            /* Đặt đơn lên máy POS: sinh viên kéo thẻ vào Máy POS và nhập PIN Ví ngay trên máy POS (trang Ví thẻ ảo). */
-            async function walPosStart(body){
-              const p={orderId:0,requestId:body.requestId||'',timer:null};
-              walPos=p;
-              const res=await admPost('/api/wallet/pos-charge',Object.assign({action:'START'},body));
-              const o=(res.data||{}).order;
-              if(p!==walPos)return;
-              if(!admSucceeded(res)||!o){walPos=null;walPosLine(admMsg(res,'Không đặt được đơn lên máy POS.'),false);return;}
-              p.orderId=o.id;
-              walPosPoll(p);
-            }
-            async function walPosPoll(p){
-              if(p!==walPos)return;
-              const res=await admJson('/api/wallet/pos-charge');
-              if(p!==walPos)return;
-              const d=res.data||{};const o=d.order;
-              if(res.ok&&o&&o.id===p.orderId){
-                if(o.status==='PAID'){
-                  const r=o.result||{};walPos=null;
-                  admPayDone('Đã thu bằng thẻ '+admMoney(r.amount)+' của '+escHtml(r.studentId)+': '+admMoney(r.balanceBefore)+' → '+admMoney(r.balanceAfter)+(r.txRef?' · Mã GD '+escHtml(r.txRef):''));
-                  return;
-                }
-                if(o.status!=='PENDING'){walPos=null;walPosLine('Máy POS: '+(o.message||'không còn chờ thẻ.'),false);return;}
-                walPosLine(d.cardOnPos
-                  ?'Máy POS: thẻ '+escHtml(d.studentId)+(d.fullName?' · '+escHtml(d.fullName):'')+' đang ở máy POS, chờ sinh viên nhập PIN Ví trên máy POS...'
-                  :'Máy POS: đang chờ thẻ. Muốn trả bằng thẻ thì đặt thẻ lên máy POS (Ví thẻ ảo: kéo thẻ vào ô Máy POS) và nhập PIN Ví trên máy POS.',true);
-              }else if(res.ok){walPos=null;walPosLine('Máy POS không còn giữ đơn này.',false);return;}
-              p.timer=setTimeout(()=>walPosPoll(p),800);
-            }
-            function walPosStop(){
-              const p=walPos;walPos=null;
-              if(p&&p.timer)clearTimeout(p.timer);
-              if(p)admPost('/api/wallet/pos-charge',{action:'CANCEL'}).catch(()=>{});
-            }
-            /* Đơn đã trả (bằng QR hoặc bằng thẻ): dừng mọi bên đang chờ */
-            function admPayDone(html){
-              const box=document.getElementById('admPayReqStatus');if(box)box.innerHTML=admNote(html,'ok');
-              walPosStop();walPosLine('',true);
-              const p=admPayReq;admPayReq=null;if(p&&p.timer)clearTimeout(p.timer);
-              const q=document.getElementById('admPayQr');if(q)q.style.display='none';
-              const c=document.getElementById('admPayCancel');if(c)c.style.display='none';
-              const a=document.getElementById('admPayAmount');if(a)a.value='';
-            }
-            function admPayCancel(){
-              walPosStop();
-              const p=admPayReq;admPayReq=null;if(p&&p.timer)clearTimeout(p.timer);
-              document.getElementById('admPayResult').innerHTML=admNote('Đã huỷ chờ thanh toán trên trang này.','bad');
+              <div class='adm-act-row'><button class='btn-primary' onclick='admDoMerchantQr(this)'>Tạo mã QR</button></div>`;
             }
             async function admDoMerchantQr(btn){
-              const out=document.getElementById('admPayResult');const amountText=admVal('admPayAmount');const sid=(admVal('admPaySid')||'').trim();
-              const code=admVal('admPayCode');const note=admVal('admPayNote')||'';
-              if(admPayReq&&admPayReq.timer)clearTimeout(admPayReq.timer);admPayReq=null;
-              walPosStop();
-              const n=Number(amountText);
-              if(sid&&!walPosValidAmount(n)){out.innerHTML=admNote('Đơn cho một sinh viên cần số tiền từ 1.000 đến 10.000.000 đ, bội số của 1.000.','bad');return;}
-              if(amountText&&!walPosValidAmount(n)){out.innerHTML=admNote('Số tiền phải từ 1.000 đến 10.000.000 đ và là bội số của 1.000.','bad');return;}
-              const shell=(head,svg,payload,withPos)=>`<div id='admPayReqStatus'>${admNote(head,'ok')}</div><div id='walPosLine'></div>`
-                +(withPos?`<div class='adm-act-row'><button id='admPayCancel' class='btn-soft' onclick='admPayCancel()'>Huỷ chờ thanh toán</button></div>`:'')
-                +`<div id='admPayQr'><div style='display:flex;justify-content:center;margin-top:12px;'>${svg}</div><div class='panel-sub' style='word-break:break-all;text-align:center;'>${escHtml(payload)}</div></div>`;
-              if(sid){
-                const res=await admBusy(btn,()=>admPost('/api/wallet/payment-requests',{studentId:sid,merchantCode:code,amount:n,note}));
-                const d=res.data||{};
-                if(!admSucceeded(res)||!d.request){out.innerHTML=admNote(admMsg(res,'Không tạo được đơn thanh toán.'),'bad');return;}
-                const r=d.request;const exp=new Date(r.expiresAt*1000).toLocaleTimeString('vi-VN',{hour:'2-digit',minute:'2-digit'});
-                out.innerHTML=shell('Đã tạo đơn '+escHtml(r.requestId)+' ('+admMoney(r.amount)+') cho '+escHtml(r.studentId)+', hết hạn lúc '+exp+'. Sinh viên tự chọn: quét QR / mở đơn trên ứng dụng và nhập PIN Ví, hoặc đặt thẻ lên máy POS và nhập PIN Ví trên máy POS.',d.svg,d.payload,true);
-                const p={id:r.requestId,req:r,timer:null};admPayReq=p;admPollPayReq(p);
-                walPosStart({requestId:r.requestId,merchantCode:r.merchantCode,amount:r.amount,note:r.note||''});
-                return;
-              }
-              const q='code='+encodeURIComponent(code)+'&amount='+encodeURIComponent(amountText||'')+'&note='+encodeURIComponent(note);
+              const out=document.getElementById('admPayResult');const amount=admVal('admPayAmount');
+              const q='code='+encodeURIComponent(admVal('admPayCode'))+'&amount='+encodeURIComponent(amount||'')+'&note='+encodeURIComponent(admVal('admPayNote')||'');
               const res=await admBusy(btn,()=>admJson('/api/wallet/merchant-qr?'+q));
               const d=res.data||{};
               if(!res.ok||!d.svg){out.innerHTML=admNote(admMsg(res,'Không tạo được mã QR.'),'bad');return;}
-              if(!amountText){out.innerHTML=shell('Mã QR dùng chung: sinh viên quét và tự nhập số tiền. Muốn thu bằng thẻ ở máy POS thì nhập số tiền.',d.svg,d.payload,false);return;}
-              out.innerHTML=shell('Đơn '+admMoney(n)+' cho bất kỳ sinh viên nào: quét QR này và nhập PIN Ví, hoặc đặt thẻ lên máy POS và nhập PIN Ví trên máy POS.',d.svg,d.payload,true);
-              walPosStart({requestId:'',merchantCode:code,amount:n,note});
-            }
-            async function admPollPayReq(p){
-              if(p!==admPayReq)return;
-              const res=await admJson('/api/wallet/payment-requests?id='+encodeURIComponent(p.id));
-              if(p!==admPayReq)return;
-              const r=(res.data||{}).request;
-              if(r&&r.status==='PAID'){admPayDone('Đơn '+escHtml(r.requestId)+': '+escHtml(r.studentId)+' đã thanh toán '+admMoney(r.amount)+(r.txRef?' · Mã GD '+escHtml(r.txRef):''));return;}
-              if(r&&r.status==='EXPIRED'){walPosStop();walPosLine('',true);admPayReq=null;const box=document.getElementById('admPayReqStatus');if(box)box.innerHTML=admNote('Đơn '+escHtml(r.requestId)+' đã hết hạn mà chưa được thanh toán.','bad');return;}
-              p.timer=setTimeout(()=>admPollPayReq(p),2000);
+              out.innerHTML=`<div style='display:flex;justify-content:center;margin-top:12px;'>${d.svg}</div><div class='panel-sub' style='word-break:break-all;text-align:center;'>${escHtml(d.payload)}</div>`;
             }
 
             /* ---------- Phát hành thẻ ---------- */
@@ -7275,9 +7021,8 @@ public class BridgeServer {
     }
 
     /**
-     * Phone APDUs that only the issuer may send: PUK unblock, personalisation and the wallet's payment approval
-     * (INS 0x44). The server sends them itself after its own checks, so a phone cannot set a PUK or get a payment
-     * signed outside a charge the server started with its own one-time nonce.
+     * Phone APDUs that only the issuer may send: PUK unblock, personalisation and wallet top-up. The admin
+     * console sends them itself after its own checks, so a phone cannot set a PUK or approve money.
      */
     /**
      * Commands a phone may send before it has a student session: SELECT, reading the campus public key (INS 0x13
@@ -7297,7 +7042,7 @@ public class BridgeServer {
     static boolean isIssuerOnlyApdu(byte[] cmd) {
         if (cmd == null || cmd.length < 2 || (cmd[0] & 0xFF) != 0x80) return false;
         int ins = cmd[1] & 0xFF;
-        if (ins == 0x12 || ins == 0x16 || ins == 0x20 || ins == 0x22 || ins == 0x44) {
+        if (ins == 0x12 || ins == 0x16 || ins == 0x20 || ins == 0x22 || ins == 0x40 || ins == 0x43) {
             return true;
         }
         return ins == 0x13 && cmd.length >= 3 && (cmd[2] & 0xFF) == 0x00;
@@ -7497,6 +7242,56 @@ public class BridgeServer {
                     + Character.digit(clean.charAt(i + 1), 16));
         }
         return out;
+    }
+
+    private static byte[] buildCanonicalWalletReceipt(byte insCode, int amount, int newBalance, int tsInt) {
+        return new byte[]{
+                insCode,
+                (byte) ((amount >> 24) & 0xFF),
+                (byte) ((amount >> 16) & 0xFF),
+                (byte) ((amount >> 8) & 0xFF),
+                (byte) (amount & 0xFF),
+                (byte) ((newBalance >> 24) & 0xFF),
+                (byte) ((newBalance >> 16) & 0xFF),
+                (byte) ((newBalance >> 8) & 0xFF),
+                (byte) (newBalance & 0xFF),
+                (byte) ((tsInt >> 24) & 0xFF),
+                (byte) ((tsInt >> 16) & 0xFF),
+                (byte) ((tsInt >> 8) & 0xFF),
+                (byte) (tsInt & 0xFF)
+        };
+    }
+
+    private static synchronized boolean verifyWalletReceiptOnServer(
+            String studentId, boolean isCredit, int amount, int balanceAfter, long ts, String sigHex) {
+        if (sigHex == null || sigHex.trim().length() < 64) {
+            return false;
+        }
+        String cleanSig = sigHex.replaceAll("[^0-9A-Fa-f]", "");
+        if (cleanSig.length() != 256) {
+            return false;
+        }
+        byte[] sigBytes = hexToBytes(cleanSig);
+        if (sigBytes.length != 128) {
+            return false;
+        }
+        byte[] canonicalPayload = buildCanonicalWalletReceipt(
+                (byte) (isCredit ? 0x40 : 0x41), amount, balanceAfter, (int) ts);
+
+        DatabaseManager.CardPublicKeyRecord virtualKey = getVirtualWalletPublicKey(studentId);
+        if (virtualKey != null && verifyWithHexKey(virtualKey.modulusHex, virtualKey.exponentHex, canonicalPayload, sigBytes)) {
+            return true;
+        }
+
+        try {
+            DatabaseManager.CardPublicKeyRecord dbKey = DatabaseManager.getWalletPublicKey(studentId);
+            if (dbKey != null && verifyWithHexKey(dbKey.modulusHex, dbKey.exponentHex, canonicalPayload, sigBytes)) {
+                return true;
+            }
+        } catch (Exception ignored) {
+        }
+
+        return false;
     }
 
     private static String getQueryParam(String query, String key) {
@@ -7729,6 +7524,8 @@ public class BridgeServer {
                 case 2: typeLabel = "Mượn sách"; break;
                 case 3: typeLabel = "Trả sách"; break;
                 case 4: typeLabel = "Phòng Lab"; break;
+                case 5: typeLabel = "Nạp tiền ví"; break;
+                case 6: typeLabel = "Thanh toán ví"; break;
                 default: typeLabel = "Loại #" + typeCode; break;
             }
             if (!first) sb.append(",");
@@ -7743,27 +7540,6 @@ public class BridgeServer {
         }
         sb.append("]");
         return sb.toString();
-    }
-
-    /** Wallet log of INS 0x33: count, then entries of [type 1][amount 4][timestamp 4], newest first. */
-    static String walletLogsJson(byte[] logData) {
-        if (logData == null || logData.length == 0) return "[]";
-        int count = logData[0] & 0xFF;
-        StringBuilder sb = new StringBuilder("[");
-        for (int i = 0; i < count && 1 + i * 9 + 9 <= logData.length; i++) {
-            int pos = 1 + i * 9;
-            int typeCode = logData[pos] & 0xFF;
-            long amount = ByteBuffer.wrap(logData, pos + 1, 4).getInt() & 0xFFFFFFFFL;
-            long ts = ByteBuffer.wrap(logData, pos + 5, 4).getInt() & 0xFFFFFFFFL;
-            if (i > 0) sb.append(',');
-            sb.append("{\"typeCode\":").append(typeCode)
-                    .append(",\"typeLabel\":\"").append(typeCode == 7 ? "Ký duyệt thanh toán" : "Loại #" + typeCode)
-                    .append("\",\"amount\":").append(amount)
-                    .append(",\"itemCodeHex\":\"").append(escapeJson(DatabaseManager.formatVnd((int) Math.min(amount, Integer.MAX_VALUE))))
-                    .append("\",\"timestampSec\":").append(ts)
-                    .append(",\"timeText\":\"").append(escapeJson(ApduTranslator.formatUnixTimestamp(ts))).append("\"}");
-        }
-        return sb.append(']').toString();
     }
 
     private static synchronized String dumpActiveChipJson(String campusPin, String walletPin) {
@@ -7928,12 +7704,19 @@ public class BridgeServer {
             else if (walletPinVerified) walletTriesLeft = 3;
 
             if (walletPinVerified) {
-                // The chip keeps no balance: the account the server holds is shown next to the chip's payment log
-                String owner = readerStudentId();
-                walletBalance = owner.isEmpty() ? 0L : DatabaseManager.getCardWalletBalance(owner);
+                byte[] balResp = transmitAndTraceInspect(hexToBytes("8042000004"));
+                if (extractSw(balResp) == 0x9000) {
+                    byte[] balData = stripSw(balResp);
+                    if (balData.length >= 4) {
+                        walletBalance = ((long) (balData[0] & 0xFF) << 24)
+                                | ((long) (balData[1] & 0xFF) << 16)
+                                | ((long) (balData[2] & 0xFF) << 8)
+                                | (balData[3] & 0xFF);
+                    }
+                }
                 byte[] wLogResp = transmitAndTraceInspect(hexToBytes("8033000000"));
                 if (extractSw(wLogResp) == 0x9000) {
-                    walletLogsJson = walletLogsJson(stripSw(wLogResp));
+                    walletLogsJson = appendChipLogsJson(stripSw(wLogResp));
                 }
             }
         }
@@ -8859,6 +8642,11 @@ public class BridgeServer {
         /** PUK of each applet as salt(16) || SHA-256(salt || scope || PUK); absent until it is personalised. */
         final Map<String, byte[]> perCardCampusPuk = new java.util.concurrent.ConcurrentHashMap<>();
         final Map<String, byte[]> perCardWalletPuk = new java.util.concurrent.ConcurrentHashMap<>();
+        /** Issuer public key the wallet checks top-ups against; set once at personalisation. */
+        final Map<String, byte[]> perCardIssuerModulus = new java.util.concurrent.ConcurrentHashMap<>();
+        final Map<String, byte[]> perCardIssuerExponent = new java.util.concurrent.ConcurrentHashMap<>();
+        /** Challenge of INS 0x43, used up by the next top-up. */
+        byte[] walletCreditChallenge = null;
         final Map<String, byte[]> perCardActivityLogs = new java.util.concurrent.ConcurrentHashMap<>();
         final Map<String, Integer> perCardLogHead = new java.util.concurrent.ConcurrentHashMap<>();
         final Map<String, Integer> perCardLogCount = new java.util.concurrent.ConcurrentHashMap<>();
@@ -8869,12 +8657,12 @@ public class BridgeServer {
         int walletPinTries = 3;
         int walletPukTries = 5;
         boolean walletPinValidated = false;
-        /** Set by a correct wallet VERIFY and used up by one payment approval (INS 0x44), like on the applet. */
+        /** Set by a correct wallet VERIFY and used up by one top-up or payment, like on the applet. */
         boolean walletTransactionAuthorized = false;
         boolean walletAdminSessionValidated = false;
         boolean walletAdminLocked = false;
-        /** 10 entries of [type 1][amount 4][timestamp 4], like the applet. The balance lives on the server. */
-        final byte[] walletLogs = new byte[90];
+        int walletBalance = 500000;
+        final byte[] walletLogs = new byte[70];
         byte walletLogHead = 0;
         byte walletLogCount = 0;
         KeyPair walletRsaKeyPair;
@@ -9111,6 +8899,10 @@ public class BridgeServer {
                 if (cPuk != null) perCardCampusPuk.put(key, cPuk);
                 byte[] wPuk = decodeB64Fixed(props.getProperty("wallet.pukRecord"), 48);
                 if (wPuk != null) perCardWalletPuk.put(key, wPuk);
+                byte[] iMod = decodeB64Fixed(props.getProperty("wallet.issuerModulus"), 128);
+                byte[] iExp = decodeB64(props.getProperty("wallet.issuerExponent"));
+                if (iMod != null) perCardIssuerModulus.put(key, iMod);
+                if (iExp != null && iExp.length >= 1 && iExp.length <= 4) perCardIssuerExponent.put(key, iExp);
                 byte[] cLogs = decodeB64Fixed(props.getProperty("campus.activityLogs"), 70);
                 if (cLogs != null) {
                     perCardActivityLogs.put(key, cLogs);
@@ -9172,6 +8964,8 @@ public class BridgeServer {
                 encodeKeyPair(props, "wallet", perCardWalletRsaKeyPairs.get(key));
                 putB64(props, "campus.pukRecord", perCardCampusPuk.get(key));
                 putB64(props, "wallet.pukRecord", perCardWalletPuk.get(key));
+                putB64(props, "wallet.issuerModulus", perCardIssuerModulus.get(key));
+                putB64(props, "wallet.issuerExponent", perCardIssuerExponent.get(key));
                 byte[] cLogs = perCardActivityLogs.get(key);
                 if (cLogs != null) {
                     putB64(props, "campus.activityLogs", cLogs);
@@ -9200,12 +8994,13 @@ public class BridgeServer {
         }
 
         /**
-         * The PUKs belong to the chip, not to the profile on it: a blank chip that is given its student
+         * PUK and issuer key belong to the chip, not to the profile on it: a blank chip that is given its student
          * id keeps the ones it was personalised with before.
          */
         private void moveChipSecretsTo(String oldKey, String newKey) {
             if (oldKey.equals(newKey)) return;
-            for (Map<String, byte[]> m : Arrays.asList(perCardCampusPuk, perCardWalletPuk)) {
+            for (Map<String, byte[]> m : Arrays.asList(perCardCampusPuk, perCardWalletPuk,
+                    perCardIssuerModulus, perCardIssuerExponent)) {
                 byte[] v = m.remove(oldKey);
                 if (v != null && !m.containsKey(newKey)) m.put(newKey, v);
             }
@@ -9249,9 +9044,11 @@ public class BridgeServer {
         void resetCardRuntimeStateForReissue(String studentId) {
             if (studentId == null || studentId.trim().isEmpty()) return;
             String key = studentId.trim().toUpperCase(Locale.ROOT);
-            // A reissued card is a new card: it gets the new PUK again
+            // A reissued card is a new card: it gets the new PUK and the issuer key again
             perCardCampusPuk.remove(key);
             perCardWalletPuk.remove(key);
+            perCardIssuerModulus.remove(key);
+            perCardIssuerExponent.remove(key);
             perCardActivityLogs.remove(key);
             perCardLogHead.remove(key);
             perCardLogCount.remove(key);
@@ -9479,6 +9276,7 @@ public class BridgeServer {
             if (!sameCard || this.avatarLength == 0) {
                 reloadAvatarFromDatabase();
             }
+            reloadWalletBalanceFromDatabase();
             reloadBorrowedBooksFromDatabase();
             reloadAcademicStatusFromDatabase();
             syncVirtualCardPublicKeyToDb(false);
@@ -9530,15 +9328,28 @@ public class BridgeServer {
                 if (!sameCard || this.avatarLength == 0) {
                     reloadAvatarFromDatabase();
                 }
+                reloadWalletBalanceFromDatabase();
                 reloadBorrowedBooksFromDatabase();
                 reloadActivityLogsForKey(cardId != null ? cardId.trim().toUpperCase(Locale.ROOT) : "");
             } else {
                 this.avatarLength = 0;
+                this.walletBalance = 0;
                 Arrays.fill(this.borrowedBooks, (short) 0);
                 this.borrowedCount = 0;
                 Arrays.fill(this.activityLogs, (byte) 0);
                 this.logHead = 0;
                 this.logCount = 0;
+            }
+        }
+
+        void reloadWalletBalanceFromDatabase() {
+            if (!dbInitialized || activeCardId == null || activeCardId.trim().isEmpty()) {
+                this.walletBalance = 0;
+                return;
+            }
+            try {
+                this.walletBalance = DatabaseManager.getCardWalletBalance(activeCardId);
+            } catch (Exception ignored) {
             }
         }
 
@@ -9657,7 +9468,7 @@ public class BridgeServer {
                 adminSessionValidated = false;
                 walletPinValidated = false;
                 walletAdminSessionValidated = false;
-                walletTransactionAuthorized = false;
+                walletCreditChallenge = null;
                 if (WALLET_AID_HEX.equalsIgnoreCase(aidHex)) {
                     walletAppletSelected = true;
                     return withSw(new byte[]{
@@ -9795,11 +9606,29 @@ public class BridgeServer {
                         if (cdata.length != 8) return swOnly(0x6700);
                         if (pukRecordOfActiveCard(perCardWalletPuk, "WALLET_PUK:") != null) return swOnly(0x6985);
                         perCardWalletPuk.put(key, newPukRecord("WALLET_PUK:", new String(cdata, StandardCharsets.UTF_8)));
+                    } else if (p1 == 0x01) {
+                        if (cdata.length != 128) return swOnly(0x6700);
+                        if (perCardIssuerModulus.containsKey(key)) return swOnly(0x6985);
+                        perCardIssuerModulus.put(key, cdata.clone());
+                    } else if (p1 == 0x02) {
+                        if (cdata.length < 1 || cdata.length > 4) return swOnly(0x6700);
+                        if (perCardIssuerExponent.containsKey(key)) return swOnly(0x6985);
+                        perCardIssuerExponent.put(key, cdata.clone());
                     } else {
                         return swOnly(0x6A86);
                     }
                     if (!ephemeralIssuance) persistCardEepromToDisk(key);
                     return swOnly(0x9000);
+                }
+                case 0x43: {
+                    if (!walletPinValidated || walletAdminLocked) return swOnly(0x6982);
+                    String key = activeKey();
+                    if (!perCardIssuerModulus.containsKey(key) || !perCardIssuerExponent.containsKey(key)) {
+                        return swOnly(0x6985);
+                    }
+                    walletCreditChallenge = new byte[8];
+                    SECURE_RANDOM.nextBytes(walletCreditChallenge);
+                    return withSw(walletCreditChallenge.clone(), 0x9000);
                 }
                 case 0x33: {
                     if (!walletPinValidated || walletAdminLocked) return swOnly(0x6982);
@@ -9807,12 +9636,23 @@ public class BridgeServer {
                     bos.write(walletLogCount);
                     for (int i = 0; i < walletLogCount; i++) {
                         int idx = (walletLogHead - 1 - i + 10) % 10;
-                        bos.write(walletLogs, idx * WALLET_LOG_ENTRY, WALLET_LOG_ENTRY);
+                        bos.write(walletLogs, idx * 7, 7);
                     }
                     return withSw(bos.toByteArray(), 0x9000);
                 }
-                case 0x44:
-                    return authorizeWalletPayment(cdata);
+                case 0x40:
+                    return handleWalletMutation(true, cdata);
+                case 0x41:
+                    return handleWalletMutation(false, cdata);
+                case 0x42: {
+                    if (!walletPinValidated || walletAdminLocked) return swOnly(0x6982);
+                    return withSw(new byte[]{
+                            (byte) ((walletBalance >> 24) & 0xFF),
+                            (byte) ((walletBalance >> 16) & 0xFF),
+                            (byte) ((walletBalance >> 8) & 0xFF),
+                            (byte) (walletBalance & 0xFF)
+                    }, 0x9000);
+                }
                 default:
                     return swOnly(0x6D00);
             }
@@ -10106,33 +9946,92 @@ public class BridgeServer {
             }
         }
 
-        private static final int MAX_PAYMENT_AMOUNT = 50_000_000;
-        static final int WALLET_LOG_ENTRY = 9;
+        private static final int MAX_WALLET_BALANCE = 50_000_000;
 
-        /**
-         * INS 0x44 like the applet: after a fresh VERIFY the wallet signs [0x44] || amount(4) || timestamp(4) ||
-         * nonce(16) || merchant code(1..16). It holds no balance; the server debits the account after checking.
-         */
-        private byte[] authorizeWalletPayment(byte[] cdata) throws Exception {
+        private byte[] handleWalletMutation(boolean isCredit, byte[] cdata) throws Exception {
             if (!walletPinValidated || !walletTransactionAuthorized || walletAdminLocked) return swOnly(0x6982);
-            int merchantLen = cdata.length - 24;
-            if (merchantLen < 1 || merchantLen > 16) return swOnly(0x6700);
-            long amount = ((long) (cdata[0] & 0xFF) << 24) | ((cdata[1] & 0xFF) << 16)
-                    | ((cdata[2] & 0xFF) << 8) | (cdata[3] & 0xFF);
-            if (amount <= 0 || amount > MAX_PAYMENT_AMOUNT) return swOnly(0x6A80);
+            String cardStatus = DatabaseManager.getCardStatus(activeCardId);
+            if ("REVOKED".equals(cardStatus) || "EXPIRED".equals(cardStatus)) {
+                return swOnly(0x6985);
+            }
+            if (isCredit) {
+                // Only the issuer adds money: it signs the challenge of INS 0x43 with the amount and time
+                if (cdata.length != 8 + 128) return swOnly(0x6700);
+                byte[] challenge = walletCreditChallenge;
+                walletCreditChallenge = null;
+                if (challenge == null) return swOnly(0x6985);
+                if (!issuerSigned(challenge, cdata)) return swOnly(0x6982);
+            } else if (cdata.length < 8) {
+                return swOnly(0x6700);
+            }
+            int amount = ((cdata[0] & 0xFF) << 24)
+                    | ((cdata[1] & 0xFF) << 16)
+                    | ((cdata[2] & 0xFF) << 8)
+                    | (cdata[3] & 0xFF);
+            long ts = ((long) (cdata[4] & 0xFF) << 24)
+                    | ((long) (cdata[5] & 0xFF) << 16)
+                    | ((long) (cdata[6] & 0xFF) << 8)
+                    | (cdata[7] & 0xFF);
+            if (ts <= 0) ts = System.currentTimeMillis() / 1000L;
+            if (amount <= 0) return swOnly(0x6984);
+
+            int balanceBefore = walletBalance;
+            if (isCredit) {
+                if ((long) walletBalance + amount > MAX_WALLET_BALANCE) return swOnly(0x6A84);
+                walletBalance += amount;
+            } else {
+                if (walletBalance < amount) return swOnly(0x6985);
+                walletBalance -= amount;
+            }
             walletTransactionAuthorized = false;
-            byte[] message = new byte[1 + cdata.length];
-            message[0] = 0x44;
-            System.arraycopy(cdata, 0, message, 1, cdata.length);
+
+            byte logCode = (byte) (isCredit ? 0x40 : 0x41);
+            byte[] receiptPayload = buildCanonicalWalletReceipt(logCode, amount, walletBalance, (int) ts);
             Signature sig = Signature.getInstance("SHA1withRSA");
             sig.initSign(walletRsaKeyPair.getPrivate());
-            sig.update(message);
-            int pos = walletLogHead * WALLET_LOG_ENTRY;
-            walletLogs[pos] = 0x07;
-            System.arraycopy(cdata, 0, walletLogs, pos + 1, 8);
+            sig.update(receiptPayload);
+            byte[] sigBytes = sig.sign();
+            String sigHex = bytesToHex(sigBytes);
+
+            byte logType = (byte) (isCredit ? 5 : 6);
+            addWalletLog(logType, new byte[]{0x00, logCode, receiptPayload[9], receiptPayload[10], receiptPayload[11], receiptPayload[12]});
+            DatabaseManager.recordChipWalletMutation(
+                    activeCardId,
+                    isCredit ? "CREDIT" : "DEBIT",
+                    amount,
+                    walletBalance,
+                    ts,
+                    sigHex,
+                    balanceBefore
+            );
+            return withSw(sigBytes, 0x9000);
+        }
+
+        private boolean issuerSigned(byte[] challenge, byte[] cdata) {
+            String key = activeKey();
+            byte[] mod = perCardIssuerModulus.get(key);
+            byte[] exp = perCardIssuerExponent.get(key);
+            if (mod == null || exp == null) return false;
+            try {
+                PublicKey issuer = KeyFactory.getInstance("RSA").generatePublic(
+                        new RSAPublicKeySpec(new BigInteger(1, mod), new BigInteger(1, exp)));
+                Signature sig = Signature.getInstance("SHA1withRSA");
+                sig.initVerify(issuer);
+                sig.update(challenge);
+                sig.update(cdata, 0, 8);
+                return sig.verify(Arrays.copyOfRange(cdata, 8, 8 + 128));
+            } catch (Exception e) {
+                return false;
+            }
+        }
+
+        private void addWalletLog(byte type, byte[] cdata) {
+            int pos = walletLogHead * 7;
+            walletLogs[pos] = type;
+            int copyLen = Math.min(6, cdata.length);
+            System.arraycopy(cdata, 0, walletLogs, pos + 1, copyLen);
             walletLogHead = (byte) ((walletLogHead + 1) % 10);
             if (walletLogCount < 10) walletLogCount++;
-            return withSw(sig.sign(), 0x9000);
         }
 
         private void addLog(byte type, byte[] cdata) {
