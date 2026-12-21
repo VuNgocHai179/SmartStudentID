@@ -3022,6 +3022,65 @@ public class BridgeRegressionTest {
             assertTrue("71-year-old accepted", BridgeServer.cardProfileError(SID, "Test Student", over70, "CT7C", "CNTT") != null);
         });
 
+        check("the bridge answers the network over HTTPS only, always with the same certificate", () -> {
+            File keystore = new File("tls-test/bridge-tls.p12");
+            java.util.List<com.sun.net.httpserver.HttpServer> servers = BridgeServer.createServers(0, 0, keystore);
+            try {
+                for (com.sun.net.httpserver.HttpServer s : servers) {
+                    s.start();
+                    boolean https = s instanceof com.sun.net.httpserver.HttpsServer;
+                    assertTrue("only HTTPS leaves this PC", https != s.getAddress().getAddress().isLoopbackAddress());
+                }
+                java.security.cert.Certificate cert = BridgeTls.certificate(keystore);
+                assertEquals(cert.toString(), BridgeTls.certificate(keystore).toString());
+                String url = "https://127.0.0.1:" + servers.get(1).getAddress().getPort() + "/api/status";
+
+                javax.net.ssl.HttpsURLConnection stranger =
+                        (javax.net.ssl.HttpsURLConnection) new java.net.URL(url).openConnection();
+                try {
+                    stranger.getResponseCode();
+                    throw new AssertionError("a client that does not know the certificate got an answer");
+                } catch (javax.net.ssl.SSLException expected) {
+                }
+
+                BridgeTls.KEYSTORE_FILE.delete();
+                BridgeTls.main(new String[]{"bridge-cert.pem"});
+                java.security.cert.Certificate exported;
+                try (java.io.InputStream in = new java.io.FileInputStream("bridge-cert.pem")) {
+                    exported = java.security.cert.CertificateFactory.getInstance("X.509").generateCertificate(in);
+                }
+                assertTrue("exported", exported.equals(BridgeTls.certificate(BridgeTls.KEYSTORE_FILE)));
+                assertTrue("each PC has its own", !exported.equals(cert));
+
+                java.security.KeyStore trusted = java.security.KeyStore.getInstance("PKCS12");
+                trusted.load(null, null);
+                trusted.setCertificateEntry("bridge", cert);
+                javax.net.ssl.TrustManagerFactory trust = javax.net.ssl.TrustManagerFactory.getInstance(
+                        javax.net.ssl.TrustManagerFactory.getDefaultAlgorithm());
+                trust.init(trusted);
+                javax.net.ssl.SSLContext context = javax.net.ssl.SSLContext.getInstance("TLS");
+                context.init(null, trust.getTrustManagers(), null);
+                javax.net.ssl.HttpsURLConnection app =
+                        (javax.net.ssl.HttpsURLConnection) new java.net.URL(url).openConnection();
+                app.setSSLSocketFactory(context.getSocketFactory());
+                assertEquals("200", String.valueOf(app.getResponseCode()));
+            } finally {
+                for (com.sun.net.httpserver.HttpServer s : servers) s.stop(0);
+            }
+        });
+        check("a damaged certificate file stops the bridge instead of being replaced", () -> {
+            File keystore = new File("tls-test/damaged.p12");
+            keystore.getParentFile().mkdirs();
+            byte[] damaged = "not a keystore".getBytes(StandardCharsets.UTF_8);
+            java.nio.file.Files.write(keystore.toPath(), damaged);
+            try {
+                BridgeTls.serverContext(keystore);
+                throw new AssertionError("accepted");
+            } catch (java.io.IOException expected) {
+            }
+            assertTrue("kept", Arrays.equals(damaged, java.nio.file.Files.readAllBytes(keystore.toPath())));
+        });
+
         System.out.println("total=" + (passed + failed) + " passed=" + passed + " failed=" + failed);
         System.exit(failed == 0 ? 0 : 1);
     }

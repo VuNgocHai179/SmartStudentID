@@ -12,7 +12,6 @@ import android.content.res.ColorStateList;
 import android.graphics.Color;
 import android.graphics.Typeface;
 import android.graphics.drawable.ColorDrawable;
-import android.net.Uri;
 import android.os.Bundle;
 import android.view.Gravity;
 import android.view.LayoutInflater;
@@ -375,11 +374,7 @@ public class SecurityOptLabFragment extends Fragment {
             Toast.makeText(requireContext(), "Không mở được trang thanh toán.", Toast.LENGTH_SHORT).show();
             return;
         }
-        try {
-            startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(url)));
-        } catch (android.content.ActivityNotFoundException e) {
-            Toast.makeText(requireContext(), "Máy chưa có trình duyệt để mở trang thanh toán.", Toast.LENGTH_LONG).show();
-        }
+        startActivity(new Intent(requireContext(), PaymentPageActivity.class).putExtra(PaymentPageActivity.EXTRA_URL, url));
     }
 
     private void loadTopUpOrders(boolean showToast) {

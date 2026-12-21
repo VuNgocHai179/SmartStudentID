@@ -4,11 +4,18 @@ cd /d "%~dp0\.."
 echo Stopping any old BridgeServer instance on port 8080...
 for /f "tokens=5" %%a in ('netstat -aon ^| findstr ":8080" ^| findstr "LISTENING"') do taskkill /F /PID %%a >nul 2>&1
 
-echo Setting up USB reverse forwarding (adb reverse tcp:8080 tcp:8080)...
+echo Setting up USB reverse forwarding (adb reverse tcp:8443 tcp:8443)...
 if exist "E:\AndroidSDK\platform-tools\adb.exe" (
-    "E:\AndroidSDK\platform-tools\adb.exe" reverse tcp:8080 tcp:8080 >nul 2>&1
+    "E:\AndroidSDK\platform-tools\adb.exe" reverse tcp:8443 tcp:8443 >nul 2>&1
 ) else (
-    adb reverse tcp:8080 tcp:8080 >nul 2>&1
+    adb reverse tcp:8443 tcp:8443 >nul 2>&1
+)
+
+rem The phone needs this port when it connects over Wi-Fi; over USB it does not
+netsh advfirewall firewall show rule name="SmartStudent Bridge 8443" >nul 2>&1
+if errorlevel 1 (
+    echo [WARN] No firewall rule for port 8443, so phones on the Wi-Fi may not reach this PC. Run once as administrator:
+    echo   netsh advfirewall firewall add rule name="SmartStudent Bridge 8443" dir=in action=allow protocol=TCP localport=8443 remoteip=localsubnet
 )
 
 echo Compiling and starting Smart Student ID PC Bridge & SQLite Database Server...

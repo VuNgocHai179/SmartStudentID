@@ -6,7 +6,6 @@ import java.net.Inet4Address;
 import java.net.InterfaceAddress;
 import java.net.NetworkInterface;
 import java.net.Proxy;
-import java.net.URL;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Collections;
@@ -24,7 +23,7 @@ import java.util.concurrent.Executors;
  */
 final class BridgeFinder {
 
-    private static final int PORT = 8080;
+    private static final int PORT = 8443;
     private static final int CONNECT_TIMEOUT_MS = 800;
     private static final int READ_TIMEOUT_MS = 2000;
     private static final int THREADS = 128;
@@ -54,7 +53,7 @@ final class BridgeFinder {
                     if (!(address.getAddress() instanceof Inet4Address) || !address.getAddress().isSiteLocalAddress()
                             || !isLocalLink(nic.getName(), address.getBroadcast() != null)) continue;
                     for (String host : hostsAround(address.getAddress().getAddress(), address.getNetworkPrefixLength())) {
-                        urls.add("http://" + host + ":" + PORT);
+                        urls.add("https://" + host + ":" + PORT);
                     }
                 }
             }
@@ -105,11 +104,11 @@ final class BridgeFinder {
         return null;
     }
 
-    /** Other devices may use port 8080 too, and PINs are sent to the bridge, so it must name the campus applet. */
+    /** Other devices may use this port too, and PINs are sent to the bridge: its certificate has to be the known one. */
     static boolean isBridge(String baseUrl) {
         HttpURLConnection conn = null;
         try {
-            conn = (HttpURLConnection) new URL(baseUrl + "/api/status").openConnection(Proxy.NO_PROXY);
+            conn = BridgeTrust.open(baseUrl + "/api/status", Proxy.NO_PROXY);
             conn.setConnectTimeout(CONNECT_TIMEOUT_MS);
             conn.setReadTimeout(READ_TIMEOUT_MS);
             conn.setInstanceFollowRedirects(false);

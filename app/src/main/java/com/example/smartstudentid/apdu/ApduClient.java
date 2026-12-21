@@ -21,7 +21,6 @@ import java.io.InputStream;
 import java.io.OutputStream;
 import java.lang.reflect.Type;
 import java.net.HttpURLConnection;
-import java.net.URL;
 import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
@@ -40,17 +39,17 @@ public class ApduClient {
     private static ApduClient instance;
 
     // Bridge Server endpoints with a fixed address:
-    // 1. USB cable with ADB reverse (127.0.0.1:8080)
-    // 2. Android Studio Emulator loopback (10.0.2.2:8080)
+    // 1. USB cable with ADB reverse (127.0.0.1:8443)
+    // 2. Android Studio Emulator loopback (10.0.2.2:8443)
     // On a Wi-Fi or hotspot the PC's address varies, so bridgeSearch looks for it.
     // Not final so that tests can keep away from a real bridge on this PC.
     static String[] candidateBaseUrls = new String[]{
-            "http://127.0.0.1:8080",
-            "http://10.0.2.2:8080"
+            "https://127.0.0.1:8443",
+            "https://10.0.2.2:8443"
     };
     static Supplier<String> bridgeSearch = new BridgeFinder()::find;
 
-    private volatile String serverBaseUrl = "http://127.0.0.1:8080";
+    private volatile String serverBaseUrl = "https://127.0.0.1:8443";
     private volatile String activeSelectedAidHex = "";
     // The bridge whose card answered the last SELECT, or null when there is no card session.
     // Every other command goes only there, because PIN state and balance belong to that one card.
@@ -369,8 +368,7 @@ public class ApduClient {
     private CardResponse tryTransmitApdu(String baseUrl, String safeCmdHex, byte[] frame, long startNs) {
         byte[] payload = buildApduJsonPayload(frame);
         try {
-            URL url = new URL(baseUrl + "/api/apdu");
-            HttpURLConnection conn = (HttpURLConnection) url.openConnection();
+            HttpURLConnection conn = BridgeTrust.open(baseUrl + "/api/apdu");
             conn.setRequestMethod("POST");
             conn.setConnectTimeout(1800);
             conn.setReadTimeout(apduReadTimeoutMs(frame));
@@ -582,7 +580,7 @@ public class ApduClient {
     private static void sendStudentLogout(String baseUrl, String token) {
         HttpURLConnection conn = null;
         try {
-            conn = (HttpURLConnection) new URL(baseUrl + "/api/auth/student-logout").openConnection();
+            conn = BridgeTrust.open(baseUrl + "/api/auth/student-logout");
             conn.setRequestMethod("POST");
             conn.setConnectTimeout(2000);
             conn.setReadTimeout(3500);
@@ -771,8 +769,7 @@ public class ApduClient {
 
     private AttendanceCheckInResult tryPostAttendanceCheckIn(String fullUrl, String jsonBody) {
         try {
-            URL url = new URL(fullUrl);
-            HttpURLConnection conn = (HttpURLConnection) url.openConnection();
+            HttpURLConnection conn = BridgeTrust.open(fullUrl);
             conn.setRequestMethod("POST");
             conn.setConnectTimeout(2500);
             conn.setReadTimeout(4000);
@@ -1065,8 +1062,7 @@ public class ApduClient {
     private HttpJsonResult tryHttpWithResult(String method, String fullUrl, String jsonBody) {
         boolean changeSent = false;
         try {
-            URL url = new URL(fullUrl);
-            HttpURLConnection conn = (HttpURLConnection) url.openConnection();
+            HttpURLConnection conn = BridgeTrust.open(fullUrl);
             conn.setRequestMethod(method);
             conn.setConnectTimeout(2200);
             conn.setReadTimeout("GET".equals(method) ? 4000 : 15000);
@@ -1133,8 +1129,7 @@ public class ApduClient {
 
     private String tryGet(String fullUrl) {
         try {
-            URL url = new URL(fullUrl);
-            HttpURLConnection conn = (HttpURLConnection) url.openConnection();
+            HttpURLConnection conn = BridgeTrust.open(fullUrl);
             conn.setRequestMethod("GET");
             conn.setConnectTimeout(2000);
             conn.setReadTimeout(3500);

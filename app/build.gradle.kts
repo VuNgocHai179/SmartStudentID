@@ -1,5 +1,50 @@
+import javax.inject.Inject
+import org.gradle.process.ExecOperations
+
 plugins {
     alias(libs.plugins.android.application)
+}
+
+/**
+ * Puts the certificate of this PC's bridge in the app, which trusts no other. The bridge uses the same key file; whichever
+ * of the two runs first makes it.
+ */
+abstract class BridgeCertificateTask @Inject constructor(private val execOperations: ExecOperations) : DefaultTask() {
+    @get:InputFile
+    abstract val source: RegularFileProperty
+
+    /** Only watched, for a changed key. A collection, because the file may not exist yet. */
+    @get:InputFiles
+    abstract val keystore: ConfigurableFileCollection
+
+    @get:Internal
+    abstract val projectRoot: DirectoryProperty
+
+    @get:OutputDirectory
+    abstract val outputDir: DirectoryProperty
+
+    @TaskAction
+    fun export() {
+        execOperations.exec {
+            workingDir = projectRoot.get().asFile
+            commandLine(
+                System.getProperty("java.home") + "/bin/java", source.get().asFile.path,
+                outputDir.get().file("bridge-cert.pem").asFile.path
+            )
+        }
+    }
+}
+
+val bridgeCertificate = tasks.register<BridgeCertificateTask>("bridgeCertificate") {
+    source = rootProject.layout.projectDirectory.file("bridge-server/src/BridgeTls.java")
+    keystore.from(rootProject.layout.projectDirectory.file("bridge-server/data/bridge-tls.p12"))
+    projectRoot = rootProject.layout.projectDirectory
+}
+
+androidComponents {
+    onVariants { variant ->
+        variant.sources.resources!!.addGeneratedSourceDirectory(bridgeCertificate, BridgeCertificateTask::outputDir)
+    }
 }
 
 android {

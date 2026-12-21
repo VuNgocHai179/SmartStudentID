@@ -524,7 +524,7 @@
 
             <h3 class="sub-title">1.1 Luồng hoạt động</h3>
             <p>
-                Phần mềm máy tính vận hành qua script khởi động <code>bridge-server\start-bridge-server.bat</code>. Khi khởi chạy, <code>BridgeServer</code> mở cơ sở dữ liệu SQLite tại <code>bridge-server/data/smartcard.db</code>, bật luồng dò đầu đọc thẻ thông minh PC/SC, nạp sẵn bộ giả lập <code>VirtualSmartCardEmulator</code> cho thẻ ảo gắn từ file <code>.scr</code> (máy chủ không tự chuyển sang thẻ ảo khi mất đầu đọc hoặc mất thẻ), đồng thời mở máy chủ HTTP trên cổng <code>8080</code> phục vụ Web Console và API cho ứng dụng Android (qua <code>adb reverse tcp:8080 tcp:8080</code> hoặc mạng LAN).
+                Phần mềm máy tính vận hành qua script khởi động <code>bridge-server\start-bridge-server.bat</code>. Khi khởi chạy, <code>BridgeServer</code> mở cơ sở dữ liệu SQLite tại <code>bridge-server/data/smartcard.db</code>, bật luồng dò đầu đọc thẻ thông minh PC/SC, nạp sẵn bộ giả lập <code>VirtualSmartCardEmulator</code> cho thẻ ảo gắn từ file <code>.scr</code> (máy chủ không tự chuyển sang thẻ ảo khi mất đầu đọc hoặc mất thẻ), đồng thời mở máy chủ HTTP trên cổng <code>8080</code> phục vụ Web Console và API cho ứng dụng Android (qua <code>adb reverse tcp:8443 tcp:8443</code> hoặc mạng LAN).
             </p>
             <div class="diagram-wrap">
                 <svg viewBox="0 0 980 265" width="960" height="260" role="img" aria-label="Luồng hoạt động giao diện PC Bridge, Android và Java Card">
@@ -1785,7 +1785,7 @@ gradlew.bat --offline testDebugUnitTest</div>
             <h4>Bước D. Test trên điện thoại</h4>
             <div class="apdu-box"><button class="copy-btn" onclick="copyBox(this)">Copy</button>gradlew.bat --offline assembleDebug
 adb install -r app\build\outputs\apk\debug\app-debug.apk
-adb reverse tcp:8080 tcp:8080</div>
+adb reverse tcp:8443 tcp:8443</div>
             <ol class="steps">
                 <li>Để máy chủ chạy và có thẻ trên đầu đọc (thẻ ảo ở bước B, hoặc thẻ nối qua PC/SC).</li>
                 <li>Mở app, đăng nhập chế độ Sinh viên. Nhập sai PIN một lần để thấy số lần còn lại, sau đó nhập đúng.</li>
@@ -1912,7 +1912,7 @@ adb reverse tcp:8080 tcp:8080</div>
             <h3 class="sub-title">6.4 Trình tự demo nhanh 5 phút cho buổi kiểm tra Lần 1</h3>
             <ol class="steps">
                 <li>Chạy <code>bridge-server\start-bridge-server.bat</code> và mở trình duyệt tới <code>http://localhost:8080</code>, đăng nhập tài khoản <code>admin / admin123</code> để trình bày giao diện 6 tab trên máy tính và cơ sở dữ liệu 10 bảng trong SQLite.</li>
-                <li>Mở tab Giám sát APDU trên màn hình máy tính lớn, đồng thời mở App Android trên điện thoại (đã bật <code>adb reverse tcp:8080 tcp:8080</code>) để người chấm theo dõi từng gói APDU Hex đi qua <code>/api/apdu</code> theo thời gian thực.</li>
+                <li>Mở tab Giám sát APDU trên màn hình máy tính lớn, đồng thời mở App Android trên điện thoại (đã bật <code>adb reverse tcp:8443 tcp:8443</code>) để người chấm theo dõi từng gói APDU Hex đi qua <code>/api/apdu</code> theo thời gian thực.</li>
                 <li>Trên tab Thẻ trên đầu đọc của Web Console, nhập PIN <code>123456</code> để đọc hồ sơ, đổi PIN, rồi nhập sai PIN 3 lần (<code>63C2</code>, <code>63C1</code>, <code>6983</code>) và mở khóa bằng PUK <code>88888888</code> (<code>9000</code>). Có thể làm lại bằng APDU trong JCIDE với <code>01-empty-profile.scr</code> trên instance mới.</li>
                 <li>Đăng nhập chế độ Phòng Đào tạo trên Android (hoặc nạp <code>the_1_vu_ngoc_hai.scr</code>), lưu hồ sơ và ảnh WebP lên thẻ, rồi nhấn nút Bản mã AES thô (<code>80 21 01</code>) và Khóa công khai RSA Campus (<code>80 13 01</code>) trên tab Giám sát APDU để đối chiếu trực tiếp bản mã AES-128 CBC và Modulus RSA-1024 với dữ liệu rõ đang hiển thị trên điện thoại.</li>
                 <li>Trên ứng dụng Android chế độ Sinh viên, đổi mã PIN từ <code>123456</code> sang mã 6 số mới, đăng nhập lại bằng PIN mới và kiểm tra lại hồ sơ, ảnh chân dung để chứng minh dữ liệu đã tự động tái mã hóa nguyên tử trên thẻ.</li>

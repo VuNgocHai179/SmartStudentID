@@ -51,7 +51,7 @@ Thời lượng: 1 phút. Bố cục 16:9: đặt Biểu đồ 1 ở 75% diện 
 #### Chữ trên slide
 
 1. Biên giới 1 (Thiết bị Android): môi trường không tin cậy, chỉ giữ cache mã hóa của một sinh viên đang đăng nhập.
-2. Biên giới 2 (Kênh truyền mạng Client và Server): giao tiếp HTTP/JSON hiện tại, là vùng cần mã hóa TLS và xác thực chứng chỉ máy chủ.
+2. Biên giới 2 (Kênh truyền mạng Client và Server): giao tiếp JSON qua HTTPS cổng 8443, ứng dụng ghim chứng chỉ của máy chủ.
 3. Biên giới 3 và 4 (Máy chủ `BridgeServer` và Chip Java Card): SQLite 10 bảng tập trung kết hợp tường lửa applet tách gói `smartstudent` (`...06 01`) và `bankwallet` (`...07 01`).
 
 #### Biểu đồ trên slide
@@ -60,7 +60,7 @@ Sử dụng Biểu đồ 1 (Kiến trúc 3 tầng và 4 Vùng tin cậy) từ m�
 
 #### Lời thoại gợi ý
 
-Đây là bức tranh triển khai ba tầng với bốn biên giới tin cậy. Tầng ngoài cùng là ứng dụng Android với bốn Activity và bốn Fragment sinh viên. Đi qua biên giới thứ hai là kênh truyền HTTP nối sang `BridgeServer` và CSDL SQLite 10 bảng tại biên giới thứ ba. Ở tầng sâu nhất, biên giới thứ tư là chip Java Card chạy hai applet độc lập qua tường lửa gói: `SmartCampusApplet` lưu hồ sơ và điểm danh, `BankWalletApplet` giữ tiền và lịch sử tài chính. Cách phân tầng này giúp dữ liệu dùng chung không nằm trên máy người dùng và lỗi ở phân hệ thẻ không chạm trực tiếp vào phân hệ ví.
+Đây là bức tranh triển khai ba tầng với bốn biên giới tin cậy. Tầng ngoài cùng là ứng dụng Android với bốn Activity và bốn Fragment sinh viên. Đi qua biên giới thứ hai là kênh truyền HTTPS ghim chứng chỉ nối sang `BridgeServer` và CSDL SQLite 10 bảng tại biên giới thứ ba. Ở tầng sâu nhất, biên giới thứ tư là chip Java Card chạy hai applet độc lập qua tường lửa gói: `SmartCampusApplet` lưu hồ sơ và điểm danh, `BankWalletApplet` giữ tiền và lịch sử tài chính. Cách phân tầng này giúp dữ liệu dùng chung không nằm trên máy người dùng và lỗi ở phân hệ thẻ không chạm trực tiếp vào phân hệ ví.
 
 ---
 
@@ -72,7 +72,7 @@ Thời lượng: 1 phút. Bố cục 16:9: toàn bộ phần giữa trang là Bi
 
 Định vị các mối đe dọa trọng yếu cắt qua biên giới tin cậy:
 1. `[S]` Giả mạo thẻ vật lý khi đăng nhập, hoặc giả mạo máy chủ API trên đường truyền mạng.
-2. `[T]` Sửa gói tin trên kênh truyền thiếu TLS, gửi lệnh ghi hồ sơ hoặc điểm danh vượt quyền.
+2. `[T]` Sửa gói tin trên kênh truyền (đã chặn bằng HTTPS ghim chứng chỉ), gửi lệnh ghi hồ sơ hoặc điểm danh vượt quyền.
 3. `[R]` Điểm danh hộ hoặc phát lại biên lai mượn sách, biên lai nạp ví và QR định danh `SSID2`.
 4. `[I]` Lộ PIN dạng `String` trong RAM (`.hprof`), chụp lén màn hình khi tắt `FLAG_SECURE`, lộ PUK rõ trong SQLite.
 5. `[D]` Khóa tạm tài khoản Admin theo `username|IP` (5 lần sai), làm tràn bản đồ `pendingAuthChallenges`.
@@ -102,7 +102,7 @@ flowchart LR
 
 #### Lời thoại gợi ý
 
-Áp dụng mô hình STRIDE lên sơ đồ luồng dữ liệu cấp 1, nhóm xác định chính xác từng điểm phát sinh rủi ro. Trên đường truyền giữa Android và máy chủ phát sinh nguy cơ nghe lén hoặc giả mạo máy chủ khi chưa bật TLS. Tại cổng xử lý nghiệp vụ phát sinh nguy cơ phát lại biên lai hoặc lợi dụng lệnh ghi hồ sơ và phương thức điểm danh không cần QR. Trên bản thân thiết bị Android, kho cục bộ và RAM đối diện nguy cơ trích xuất chuỗi PIN từ heap `.hprof` và chụp màn hình hộp thoại.
+Áp dụng mô hình STRIDE lên sơ đồ luồng dữ liệu cấp 1, nhóm xác định chính xác từng điểm phát sinh rủi ro. Trên đường truyền giữa Android và máy chủ nguy cơ nghe lén hoặc giả mạo máy chủ đã được chặn bằng HTTPS ghim chứng chỉ. Tại cổng xử lý nghiệp vụ phát sinh nguy cơ phát lại biên lai hoặc lợi dụng lệnh ghi hồ sơ và phương thức điểm danh không cần QR. Trên bản thân thiết bị Android, kho cục bộ và RAM đối diện nguy cơ trích xuất chuỗi PIN từ heap `.hprof` và chụp màn hình hộp thoại.
 
 ---
 
@@ -117,13 +117,13 @@ Thời lượng: 1 phút. Bố cục 16:9: bảng 6 dòng trải ngang toàn tra
 | `MASVS-STORAGE` | `EncryptedSharedPreferences` (`AES-256-SIV/GCM`) + `AndroidKeyStore`, fallback `InMemorySharedPreferences`, không gọi `android.util.Log`, `allowBackup="false"`, `data_extraction_rules.xml` chặn `cloud-backup` và `device-transfer` | Còn bản sao PIN dạng `String` ngắn hạn tạo từ `EditText` (`ATK-02`) |
 | `MASVS-CRYPTO` | `PBKDF2WithHmacSHA256` + `MessageDigest.isEqual` trên Android; Envelope `DEK`: hồ sơ `AES-128-CBC` + IV 16B ngẫu nhiên, ảnh `AES-128-CTR` + nonce 8B | PBKDF2 cục bộ 10.000 vòng; RSA-1024 + `SHA1withRSA` dưới mức khuyến nghị (≥ 2048 bit, SHA-256) |
 | `MASVS-AUTH` | RSA Challenge-Response 16B dùng `K_pub` trong DB; ép đổi `123456`; `Auto-Wipe` 3 lần sai; PUK khóa sau 5 lần; mật khẩu Admin `PBKDF2WithHmacSHA256` 120.000 vòng, khóa 5 phút sau 5 lần sai | `POST /api/wallet` chưa kiểm `studentToken`; trả sách không đối chiếu người mượn; chỉ một vai trò `ADMIN` toàn quyền |
-| `MASVS-NETWORK` | Không gửi header CORS; `BridgeFinder` dùng `Proxy.NO_PROXY`, tắt redirect và bỏ qua mạng di động/VPN | Cho phép HTTP cleartext (`network_security_config.xml`) và chưa gắn chứng chỉ TLS máy chủ |
+| `MASVS-NETWORK` | Không gửi header CORS; `BridgeFinder` dùng `Proxy.NO_PROXY`, tắt redirect và bỏ qua mạng di động/VPN | Đã chặn HTTP cleartext và ghim chứng chỉ máy chủ; đổi chứng chỉ phải build lại ứng dụng |
 | `MASVS-PLATFORM` | `FLAG_SECURE` cho mọi Activity và `Dialog` PIN/QR (bắt buộc ở release qua `resolveFlagSecure`); Activity nội bộ và `FileProvider` đặt `exported="false"` | `FileProvider` chia sẻ toàn bộ thư mục cache (`file_paths.xml`) |
 | `MASVS-RESILIENCE` | Bản release bật R8 làm rối mã, rút gọn tài nguyên, lược `Log.d/v/i` và chặn máy root hoặc debugger | Kiểm tra root/debugger chỉ chạy một lần lúc khởi tạo tiến trình (`environmentChecked`) |
 
 #### Lời thoại gợi ý
 
-Từ danh sách mối đe dọa STRIDE, nhóm đối chiếu sáu miền của chuẩn OWASP MASVS phiên bản 2. Các miền lưu trữ đĩa, mật mã trên chip và cấu hình chống dịch ngược đã có lớp bảo vệ rõ ràng. Bảng này cũng chỉ ra thẳng các khoảng trống thực tế đang tồn tại ở tầng mạng HTTP, xác thực hai endpoint ghi trên cầu nối và xử lý `FLAG_SECURE` trên hộp thoại để tập trung phân tích ở các slide sau.
+Từ danh sách mối đe dọa STRIDE, nhóm đối chiếu sáu miền của chuẩn OWASP MASVS phiên bản 2. Các miền lưu trữ đĩa, mật mã trên chip và cấu hình chống dịch ngược đã có lớp bảo vệ rõ ràng. Bảng này cũng chỉ ra thẳng các khoảng trống thực tế đang tồn tại ở xác thực hai endpoint ghi trên cầu nối và xử lý `FLAG_SECURE` trên hộp thoại để tập trung phân tích ở các slide sau.
 
 ---
 
@@ -447,7 +447,7 @@ Thời lượng: 1 phút. Bố cục 16:9: bên trái bảng 12 yêu cầu bảo
 | :---: | :--- | :--- | :--- |
 | SR-01 | Hồ sơ, ảnh trên chip luôn mã hóa | `DEK` AES-128 CBC/CTR, IV/nonce mới mỗi lần ghi | `R11` |
 | SR-02 | Không lưu PIN, hồ sơ dạng rõ trên máy | `EncryptedSharedPreferences`, `char[]` xóa sau dùng | `R05` `R08` `R10` |
-| SR-03 | Kênh truyền bí mật, xác thực máy chủ | Chưa có: HTTPS + Certificate Pinning | `R01` |
+| SR-03 | Kênh truyền bí mật, xác thực máy chủ | Đã có: HTTPS cổng 8443 + ghim chứng chỉ (`BridgeTrust`) | `R01` |
 | SR-04 | Xác thực 2 yếu tố: thẻ + PIN | RSA Challenge-Response + `OwnerPIN` | `R08` `R11` |
 | SR-05 | API chỉ nhận phiên của đúng sinh viên | `requireViewer` + `studentToken` | `R02` (vá) `R06` |
 | SR-06 | Lệnh ghi chỉ nhà phát hành gửi được | `isIssuerOnlyApdu` (`403`) | `R03` (vá) |
@@ -480,7 +480,7 @@ Thời lượng: 1 phút. Bố cục 16:9: bên trái đặt Biểu đồ 10 (Ph
 
 | Mã | Mức độ | Lỗ hổng kiểm toán từ mã nguồn và pentest | Thiết kế khắc phục mục tiêu |
 | :---: | :---: | :--- | :--- |
-| `R01` | Cao | Kết nối HTTP chưa mã hóa (`network_security_config.xml`), cầu nối lắng nghe `0.0.0.0:8080` nên cả mạng LAN gọi được API, chưa xác thực chứng chỉ máy chủ | Đặt reverse proxy HTTPS/TLS kèm Certificate Pinning, khóa `cleartextTrafficPermitted="false"` ở bản phát hành |
+| `R01` | Cao → Đã xử lý | Trước đây kết nối HTTP chưa mã hóa và chưa xác thực chứng chỉ máy chủ | Đã bật HTTPS cổng 8443, ứng dụng chỉ tin chứng chỉ của đúng máy chủ, `cleartextTrafficPermitted="false"`; HTTP 8080 chỉ mở trên chính máy chủ |
 | `R02` | Cao (Đã vá) | Bỏ qua `requireViewer` và mở `CARD_READER` trên điểm danh | Đã bổ sung `requireViewer`, khóa `CARD_READER` ngoài phiên Admin (`403 CARD_READER_ADMIN_ONLY`) và gỡ nút đầu đọc trên Android |
 | `R03` | Cao (Đã vá) | `/api/apdu` không chặn `INS 0x20`, `0x22`, `0x13 P1=00` | Đã đưa các lệnh này vào `isIssuerOnlyApdu` (`403 ISSUER_ONLY`) và bỏ tự tải ảnh từ Android |
 | `R04` | Cao (Đã vá) | `Dialog` nhập PIN/QR thiếu `FLAG_SECURE` và công tắc tắt không khôi phục (`ATK-03`) | Đã gắn `FLAG_SECURE` cho mọi `Dialog`, khóa công tắc ở bản release và tự bật lại khi đóng hộp thoại |
@@ -500,7 +500,7 @@ flowchart TB
     ATK["Tác nhân đe dọa & Sự cố vận hành\n(Nghe lén, thẻ giả, thiết bị root, lỗi kho khóa, rút thẻ đột ngột)"]:::threatNode
 
     subgraph L1 ["Lớp 1: Mạng truyền thông (Vòng bảo vệ ngoài cùng)"]
-        L1_SEC["Bảo mật kênh truyền\nChặn CORS, tắt chuyển hướng tự động\nNâng cấp thực tế: HTTPS/TLS ghim chứng chỉ"]:::secNode
+        L1_SEC["Bảo mật kênh truyền\nChặn CORS, tắt chuyển hướng tự động\nHTTPS/TLS ghim chứng chỉ"]:::secNode
         L1_SAFE["An toàn kết nối\nKhông tự gửi lại lệnh ghi khi đứt mạng\nTránh trùng lặp giao dịch"]:::safeNode
 
         subgraph L2 ["Lớp 2: Ứng dụng Android (38/38 ca kiểm thử đạt)"]
@@ -533,7 +533,7 @@ flowchart TB
 
 #### Lời thoại gợi ý
 
-Tổng hợp từ báo cáo pentest và kiểm toán mã nguồn, nhóm đưa ra sáu nhóm rủi ro và giải pháp mục tiêu tương ứng. Ở mức Cao, bốn lỗ hổng logic API, quyền gửi lệnh ghi thẻ, `FLAG_SECURE` trên hộp thoại và mảng ký tự PIN đã có cơ chế xử lý trực tiếp trên mã nguồn. Phần còn lại là thiết lập HTTPS kèm Certificate Pinning cho kênh truyền mạng, bổ sung xác thực token cho `POST /api/wallet` và kiểm tra sở hữu sách tại `POST /api/books` khi triển khai trên hạ tầng máy chủ chính thức.
+Tổng hợp từ báo cáo pentest và kiểm toán mã nguồn, nhóm đưa ra sáu nhóm rủi ro và giải pháp mục tiêu tương ứng. Ở mức Cao, bốn lỗ hổng logic API, quyền gửi lệnh ghi thẻ, `FLAG_SECURE` trên hộp thoại và mảng ký tự PIN đã có cơ chế xử lý trực tiếp trên mã nguồn. Kênh truyền mạng đã chạy HTTPS kèm ghim chứng chỉ. Phần còn lại là bổ sung xác thực token cho `POST /api/wallet` và kiểm tra sở hữu sách tại `POST /api/books` khi triển khai trên hạ tầng máy chủ chính thức.
 
 ---
 
@@ -644,7 +644,7 @@ Ghi chú: OTP điểm danh hiện chưa giới hạn số lần nhập sai (`Bri
    Trả lời: Vì lớp giao diện nhập PIN (`LoginPinActivity` và `SecurityOptLabFragment`) vẫn gom chữ số vào `StringBuilder` và `EditText` trước khi chuyển thành `String` bất biến; `StringBuilder.setLength(0)` không xóa bộ đệm ký tự bên trong, còn bộ dọn rác GC chưa thu hồi ngay các `String` đó nên tệp `.hprof` quét được 2 vị trí. Cách sửa triệt để là dùng bàn phím tự vẽ ghi thẳng từng chữ số vào mảng `char[]` và điền `\0` ngay sau khi chuyển xuống cầu nối.
 3. Tại sao `BaseSecureActivity` đã bật `FLAG_SECURE` mà `ATK-03` vẫn chụp được màn hình?
    Trả lời: Có hai nguyên nhân trong mã nguồn. Thứ nhất, tại thời điểm chạy bài đo `ATK-03`, công tắc demo `swIdentityFlagSecure` trong hộp thoại QR định danh đã tắt `FLAG_SECURE` trên `StudentMainActivity` và không tự bật lại khi đóng hộp thoại. Thứ hai, trên Android, cửa sổ `Dialog` tạo một Surface riêng nên không tự thừa kế `FLAG_SECURE` từ Activity; cần gọi riêng `dialog.getWindow().setFlags(FLAG_SECURE, FLAG_SECURE)` cho mọi hộp thoại PIN và QR.
-4. Tại sao bản demo chạy HTTP trực tiếp và cần nâng cấp gì khi triển khai thực tế?
-   Trả lời: Khi bảo vệ đồ án trên lớp, máy chủ `BridgeServer` chạy trực tiếp cùng mạng thử nghiệm để tiện demo nhanh với đầu đọc thẻ mà không cần thuê tên miền hay công cụ trung gian. Khi đưa hệ thống ra môi trường thực tế, kiến trúc yêu cầu tắt `cleartextTrafficPermitted`, đặt máy chủ API phía sau reverse proxy HTTPS/TLS có chứng chỉ số hợp lệ và cấu hình Certificate Pinning trên Android để chống tấn công nghe lén và giả mạo máy chủ trên đường truyền.
+4. Kênh truyền giữa điện thoại và máy chủ được bảo vệ thế nào, cần nâng cấp gì khi triển khai thực tế?
+   Trả lời: Điện thoại chỉ kết nối `BridgeServer` qua HTTPS cổng 8443. Máy chủ dùng chứng chỉ tự tạo, ứng dụng nhúng sẵn chứng chỉ đó lúc build và từ chối mọi máy chủ khác, nên không cần thuê tên miền mà vẫn chống được nghe lén và giả mạo máy chủ. HTTP thuần bị tắt trên Android; cổng 8080 chỉ phục vụ Web Console trên chính máy tính. Khi triển khai thực tế cần chuyển khóa riêng vào KeyStore/HSM và có quy trình đổi chứng chỉ, vì hiện nay đổi chứng chỉ phải build lại ứng dụng.
 5. `BankWalletApplet` ngăn nạp tiền giả mạo từ ứng dụng hoặc phát lại gói tin nạp tiền như thế nào?
    Trả lời: Thứ nhất, cổng `/api/apdu` chặn các lệnh `0x40` và `0x43` đối với điện thoại, còn nạp online thì ứng dụng chỉ được tạo lệnh và yêu cầu nạp: máy chủ chỉ ghi tiền khi đã nhận thông báo thanh toán có chữ ký `HMAC-SHA256` của cổng (thông báo lặp lại không làm gì thêm, mã giao dịch của cổng không dùng được cho lệnh khác) và chỉ vào đúng thẻ của chủ lệnh. Thứ hai, mỗi lần ghi tiền trên thẻ vật lý (tại quầy hay online), thẻ tự sinh thử thách ngẫu nhiên 8 byte dùng một lần qua `INS 0x43` (lưu trong `CLEAR_ON_DESELECT` RAM và xóa ngay sau một lần kiểm tra). Lệnh `INS 0x40` chỉ chấp nhận cộng số dư khi kèm chữ ký `SHA1withRSA` 128 byte của khóa phát hành phủ lên thử thách đó ghép với số tiền và thời điểm.

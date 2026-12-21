@@ -1,5 +1,7 @@
 import com.sun.net.httpserver.HttpExchange;
 import com.sun.net.httpserver.HttpServer;
+import com.sun.net.httpserver.HttpsConfigurator;
+import com.sun.net.httpserver.HttpsServer;
 
 import java.io.ByteArrayOutputStream;
 import java.io.File;
@@ -54,7 +56,7 @@ import com.google.zxing.qrcode.decoder.ErrorCorrectionLevel;
 /**
  * ============================================================================
  * PC BRIDGE & JCIDE CARD LOADER SERVER + SQLITE DB ENGINE (SC-07)
- * Default port: 8080 (Web UI: http://localhost:8080 | Phone USB: 127.0.0.1:8080)
+ * Web UI: http://localhost:8080, on this PC only | Phone: HTTPS on port 8443 (USB: 127.0.0.1:8443)
  * ============================================================================
  * - Connects to JCIDE Simulator via PC/SC (javax.smartcardio) or built-in emulator.
  * - Manages relational data in SQLite (`bridge-server/data/smartcard.db`) via JDBC
@@ -65,6 +67,8 @@ import com.google.zxing.qrcode.decoder.ErrorCorrectionLevel;
 public class BridgeServer {
 
     private static final int PORT = 8080;
+    /** HTTPS for the phone, and for a web console on another PC. */
+    private static final int TLS_PORT = 8443;
     private static final File SCRIPTS_DIR = new File("javacard-applet/scripts");
 
     private static final CardReader cardReader = new CardReader();
@@ -193,17 +197,28 @@ public class BridgeServer {
         MailSender.writeTemplateIfMissing();
         BankGateway.startPolling();
 
-        HttpServer server = HttpServer.create(new InetSocketAddress("0.0.0.0", PORT), 0);
-        registerEndpoints(server);
-        server.setExecutor(java.util.concurrent.Executors.newFixedThreadPool(8));
-        server.start();
+        for (HttpServer server : createServers(PORT, TLS_PORT, BridgeTls.KEYSTORE_FILE)) server.start();
         System.out.println("==================================================================");
-        System.out.println(" SMART STUDENT ID - PC BRIDGE & SQLITE DB SERVER ON PORT " + PORT);
-        System.out.println(" Web Loader & SQLite UI : http://localhost:8080");
+        System.out.println(" SMART STUDENT ID - PC BRIDGE & SQLITE DB SERVER");
+        System.out.println(" Web Loader & SQLite UI : http://localhost:" + PORT + " (this PC only)");
+        System.out.println(" Phone app              : HTTPS on port " + TLS_PORT);
         System.out.println(" SQLite Database File   : bridge-server/data/smartcard.db");
         System.out.println(" Active Card Reader     : " + readerName());
         System.out.println("==================================================================");
         Thread.currentThread().join();
+    }
+
+    /** Plain HTTP answers only this PC. PINs, sessions and transfer details cross the network over HTTPS alone. */
+    static List<HttpServer> createServers(int port, int tlsPort, File keystoreFile) throws Exception {
+        HttpServer local = HttpServer.create(new InetSocketAddress(InetAddress.getByName("127.0.0.1"), port), 0);
+        HttpsServer network = HttpsServer.create(new InetSocketAddress("0.0.0.0", tlsPort), 0);
+        network.setHttpsConfigurator(new HttpsConfigurator(BridgeTls.serverContext(keystoreFile)));
+        java.util.concurrent.Executor threads = java.util.concurrent.Executors.newFixedThreadPool(8);
+        for (HttpServer server : List.of(local, network)) {
+            registerEndpoints(server);
+            server.setExecutor(threads);
+        }
+        return List.of(local, network);
     }
 
     /** Every HTTP endpoint of the bridge. Tests register them on a server of their own. */

@@ -58,7 +58,7 @@ Cách bật: đăng ký SePay (https://my.sepay.vn), liên kết tài khoản ng
 6. Mất phản hồi giữa chừng không gây nạp đôi: lệnh chuyển sang "Đang đối soát"; lần nạp sau máy chủ đọc nhật ký giao dịch trên chip (`INS 0x33`) để xác định tiền đã vào thẻ hay chưa rồi mới nạp lại.
 7. Mỗi bước có nhật ký kiểm toán trong `admin_audit_logs`: `ONLINE_TOPUP_PAID`, `ONLINE_TOPUP_APPLIED`, `ONLINE_TOPUP_RECONCILED`, `BANK_PAYMENT_PAID`. Sao kê ví ghi đối tác "Nạp từ tài khoản ngân hàng" (hoặc "Nạp online (cổng thử nghiệm)" với tiền giả) kèm mã giao dịch `FT…`.
 8. Trang chuyển khoản `/bank/pay` hiện mã VietQR và thông tin tài khoản nhận, dùng cùng các header bảo vệ dưới đây. Trang cổng thử nghiệm `/sandbox-bank/pay` hiện băng đỏ "MÔI TRƯỜNG THỬ NGHIỆM – không chuyển tiền thật", thoát ký tự HTML mọi dữ liệu hiển thị, gửi header `Content-Security-Policy`, `X-Frame-Options: DENY`, `nosniff`, `no-store`, `no-referrer`, và cũng chỉ thanh toán qua đúng đường thông báo có chữ ký ở mục 3.
-9. Trên Android, ứng dụng tự dựng đường dẫn tới cổng thanh toán từ địa chỉ máy chủ đang dùng và mã lệnh đã kiểm tra định dạng (`OnlineTopUp.paymentPageUrl`), không mở URL lấy từ phản hồi. Bàn phím PIN ví khi nạp vào thẻ dùng `char[]` xóa `\0` và bật `FLAG_SECURE`.
+9. Trên Android, ứng dụng tự dựng đường dẫn tới cổng thanh toán từ địa chỉ máy chủ đang dùng và mã lệnh đã kiểm tra định dạng (`OnlineTopUp.paymentPageUrl`), không mở URL lấy từ phản hồi. Trang này mở ngay trong ứng dụng (`PaymentPageActivity`), chỉ tải từ đúng máy chủ có chứng chỉ đã ghim; máy chủ khác bị chặn kèm cảnh báo "Đừng chuyển tiền". Bàn phím PIN ví khi nạp vào thẻ dùng `char[]` xóa `\0` và bật `FLAG_SECURE`.
 10. Khóa bí mật HMAC nằm trong `bridge-server/data/payment-gateway.properties` (sinh ngẫu nhiên 32 byte lần đầu dùng) và đã được đưa vào `.gitignore` cùng `issuer-rsa.properties` và `bank.properties`.
 11. Thanh toán QR đơn vị có thêm lựa chọn chuyển khoản (`POST /api/wallet/bank-payments`): tiền đi thẳng từ ngân hàng của sinh viên tới tài khoản đã cấu hình, không qua ví trên thẻ. Tên đơn vị lấy từ danh mục của máy chủ, không lấy từ mã QR.
 
@@ -66,8 +66,9 @@ Cách bật: đăng ký SePay (https://my.sepay.vn), liên kết tài khoản ng
 
 ### Đường truyền và tự dò máy chủ cầu nối
 
-1. Cầu nối `BridgeServer` lắng nghe trên `0.0.0.0:8080` bằng HTTP thuần và `network_security_config.xml` đặt `<base-config cleartextTrafficPermitted="true" />`. Toàn bộ PIN trong khung APDU hex, `studentToken` và dữ liệu hồ sơ có thể bị nghe lén hoặc chỉnh sửa trên mạng LAN.
-2. `BridgeFinder` quét tối đa 254 địa chỉ IPv4 trong mạng LAN hoặc hotspot trên cổng 8080 và tự động kết nối tới bất kỳ máy chủ nào trả mã 200 kèm chuỗi `"SmartCampusApplet"` tại `/api/status` mà không xác thực danh tính máy chủ. Một máy tấn công cùng mạng Wi-Fi có thể giả làm cầu nối để thu PIN thẻ, PIN ví và `studentToken`.
+1. Điện thoại chỉ nói chuyện với `BridgeServer` qua HTTPS cổng 8443. Máy chủ tự tạo chứng chỉ (`bridge-server/data/bridge-tls.p12`, RSA 2048), bản build ứng dụng nhúng đúng chứng chỉ đó và `BridgeTrust` từ chối mọi chứng chỉ khác, nên nghe lén hoặc giả làm cầu nối trên Wi-Fi không lấy được PIN hay `studentToken`. HTTP thuần bị chặn trong `network_security_config.xml`; cổng 8080 chỉ mở cho Web Console trên chính máy chủ (`127.0.0.1`).
+2. Khóa riêng của chứng chỉ nằm trong tệp `bridge-tls.p12`, mật khẩu tệp có sẵn trong mã nguồn: ai đọc được thư mục `bridge-server/data` thì giả được máy chủ. Chưa có cơ chế đổi chứng chỉ từ xa: mất tệp, đổi tệp hoặc chuyển sang máy tính khác mà không chép tệp theo thì phải build và cài lại ứng dụng.
+3. `BridgeFinder` vẫn quét tối đa 254 địa chỉ IPv4 trong mạng LAN (cổng 8443), nhưng chỉ nhận máy chủ có đúng chứng chỉ đã ghim. API vẫn mở cho mọi máy trong mạng LAN qua HTTPS, nên các giới hạn phân quyền bên dưới vẫn còn. Mở Web Console từ máy tính khác thì trình duyệt cảnh báo chứng chỉ tự ký.
 
 ### Lỗ hổng xác thực và phân quyền API trên BridgeServer
 
@@ -96,7 +97,7 @@ Cách bật: đăng ký SePay (https://my.sepay.vn), liên kết tài khoản ng
 
 1. Cổng thử nghiệm mặc định tắt. Nếu bật tay `sandbox.enabled=true` khi chưa cấu hình ngân hàng, ai biết mã lệnh cũng "thanh toán" được bằng tiền giả và tiền đó vào ví. Khoản tiền giả chưa nạp vào thẻ không nạp được nữa sau khi tắt cổng; số dư đã có trên thẻ từ trước không có tiền thật đảm bảo.
 2. Khóa HMAC lưu dạng rõ trong `payment-gateway.properties`, chưa có KeyStore/HSM và chưa có quy trình xoay vòng; người đọc được tệp này giả được thông báo "đã thanh toán".
-3. Trang chuyển khoản đi qua HTTP thuần trong mạng LAN (xem `R01`): kẻ chen giữa có thể đổi số tài khoản trên trang. Người chuyển phải đối chiếu tên chủ tài khoản hiện trong ứng dụng ngân hàng; khi triển khai cần HTTPS. API token SePay lưu dạng rõ trong `bank.properties`. Mọi đơn vị thu dùng chung một tài khoản nhận.
+3. Người chuyển vẫn nên đối chiếu tên chủ tài khoản hiện trong ứng dụng ngân hàng trước khi xác nhận. API token SePay lưu dạng rõ trong `bank.properties`. Mọi đơn vị thu dùng chung một tài khoản nhận.
 4. Tiền đã thanh toán nhưng chưa nạp vào thẻ nằm ở máy chủ. Thẻ bị mất, thu hồi hoặc hết hạn thì sinh viên phải ra quầy để xử lý số tiền này; chưa có luồng hoàn tiền tự động.
 5. Đối soát dựa trên nhật ký chip 10 mục và thời điểm tăng dần. Nếu lệnh "Đang đối soát" đã trôi khỏi nhật ký, lệnh giữ nguyên trạng thái chờ quầy xử lý. Bản ghi đối soát trên đầu đọc PC/SC không có số dư và biên lai (`verified_by_server = 0`).
 
