@@ -1893,9 +1893,11 @@ public class DatabaseManager {
         public final String gatewayTxnId;
         public final long chipTs;
         public final String txRef;
+        /** Merchant of a purchase paid straight from the bank; empty for a top-up. */
+        public final String payee;
 
         TopUpOrder(String orderId, String studentId, int amount, String status, long createdAt, long expiresAt,
-                   long paidAt, long appliedAt, String gatewayTxnId, long chipTs, String txRef) {
+                   long paidAt, long appliedAt, String gatewayTxnId, long chipTs, String txRef, String payee) {
             this.orderId = orderId;
             this.studentId = studentId;
             this.amount = amount;
@@ -1907,6 +1909,7 @@ public class DatabaseManager {
             this.gatewayTxnId = gatewayTxnId;
             this.chipTs = chipTs;
             this.txRef = txRef;
+            this.payee = payee;
         }
     }
 
@@ -1947,8 +1950,25 @@ public class DatabaseManager {
                     + "applied_at INTEGER NOT NULL DEFAULT 0, "
                     + "gateway_txn_id TEXT UNIQUE, "
                     + "chip_ts INTEGER NOT NULL DEFAULT 0, "
-                    + "tx_ref TEXT NOT NULL DEFAULT '')");
+                    + "tx_ref TEXT NOT NULL DEFAULT '', "
+                    + "payee TEXT NOT NULL DEFAULT '', "
+                    + "note TEXT NOT NULL DEFAULT '')");
+            boolean hasPayee = false;
+            try (ResultSet rs = stmt.executeQuery("PRAGMA table_info(topup_orders)")) {
+                while (rs.next()) hasPayee |= "payee".equalsIgnoreCase(rs.getString("name"));
+            }
+            if (!hasPayee) {
+                stmt.execute("ALTER TABLE topup_orders ADD COLUMN payee TEXT NOT NULL DEFAULT ''");
+                stmt.execute("ALTER TABLE topup_orders ADD COLUMN note TEXT NOT NULL DEFAULT ''");
+            }
             stmt.execute("CREATE INDEX IF NOT EXISTS idx_topup_orders_student ON topup_orders(student_id, status)");
+            // Bank transfers that named an order: MATCHED, or why staff must handle the money by hand
+            stmt.execute("CREATE TABLE IF NOT EXISTS bank_transfers ("
+                    + "txn_id TEXT PRIMARY KEY, "
+                    + "order_id TEXT NOT NULL, "
+                    + "amount INTEGER NOT NULL, "
+                    + "outcome TEXT NOT NULL, "
+                    + "recorded_at INTEGER NOT NULL)");
         }
     }
 
@@ -1957,7 +1977,7 @@ public class DatabaseManager {
         return new TopUpOrder(rs.getString("order_id"), rs.getString("student_id"), rs.getInt("amount"),
                 rs.getString("status"), rs.getLong("created_at"), rs.getLong("expires_at"), rs.getLong("paid_at"),
                 rs.getLong("applied_at"), txn != null ? txn : "", rs.getLong("chip_ts"),
-                rs.getString("tx_ref") != null ? rs.getString("tx_ref") : "");
+                rs.getString("tx_ref") != null ? rs.getString("tx_ref") : "", rs.getString("payee"));
     }
 
     private static void expireStaleTopUpOrders(Connection conn, long nowSeconds) throws SQLException {
@@ -1978,11 +1998,28 @@ public class DatabaseManager {
 
     /** Opens an order that waits for payment for 15 minutes. A student has at most 3 such orders at a time. */
     static synchronized TopUpOrderResult createTopUpOrder(String studentId, int amount, long nowSeconds) {
-        String sid = studentId != null ? studentId.trim() : "";
         if (amount < TOPUP_ORDER_MIN_AMOUNT || amount > TOPUP_ORDER_MAX_AMOUNT || amount % TOPUP_ORDER_STEP != 0) {
             return TopUpOrderResult.error(400, "INVALID_AMOUNT",
                     "Số tiền nạp phải từ 10.000 đ đến 5.000.000 đ, là bội số của 1.000 đ.");
         }
+        return createOrder(studentId, amount, "", "", nowSeconds);
+    }
+
+    /** Opens an order for a purchase paid straight from the bank. It never reaches the card. */
+    static synchronized TopUpOrderResult createBankPayment(String studentId, int amount, String payee, String note,
+                                                           long nowSeconds) {
+        if (amount < 1_000 || amount > 10_000_000 || amount % 1_000 != 0) {
+            return TopUpOrderResult.error(400, "INVALID_AMOUNT",
+                    "Số tiền thanh toán phải từ 1.000 đ đến 10.000.000 đ, là bội số của 1.000 đ.");
+        }
+        if (payee == null || payee.isEmpty()) {
+            return TopUpOrderResult.error(400, "INVALID_MERCHANT", "Đơn vị nhận tiền không có trong danh mục.");
+        }
+        return createOrder(studentId, amount, payee, note == null ? "" : note, nowSeconds);
+    }
+
+    private static TopUpOrderResult createOrder(String studentId, int amount, String payee, String note, long nowSeconds) {
+        String sid = studentId != null ? studentId.trim() : "";
         try (Connection conn = getConnection()) {
             conn.setAutoCommit(false);
             String canonicalId = null;
@@ -2002,7 +2039,7 @@ public class DatabaseManager {
             if ("REVOKED".equals(status) || "EXPIRED".equals(status) || locked) {
                 conn.rollback();
                 return TopUpOrderResult.error(403, "CARD_NOT_ACTIVE",
-                        "Thẻ đang bị khóa, thu hồi hoặc hết hạn nên không tạo được lệnh nạp.");
+                        "Thẻ đang bị khóa, thu hồi hoặc hết hạn nên không tạo được lệnh.");
             }
             expireStaleTopUpOrders(conn, nowSeconds);
             try (PreparedStatement ps = conn.prepareStatement(
@@ -2012,20 +2049,22 @@ public class DatabaseManager {
                     if (rs.next() && rs.getInt(1) >= TOPUP_ORDER_MAX_OPEN) {
                         conn.commit();
                         return TopUpOrderResult.error(429, "TOO_MANY_OPEN_ORDERS",
-                                "Bạn đang có 3 lệnh nạp chờ thanh toán. Hãy thanh toán hoặc đợi chúng hết hạn (15 phút).");
+                                "Bạn đang có 3 lệnh chờ thanh toán. Hãy thanh toán hoặc đợi chúng hết hạn (15 phút).");
                     }
                 }
             }
             TopUpOrder order = new TopUpOrder(newTopUpOrderId(), canonicalId, amount, "AWAITING_PAYMENT",
-                    nowSeconds, nowSeconds + TOPUP_ORDER_TTL_SECONDS, 0, 0, "", 0, "");
+                    nowSeconds, nowSeconds + TOPUP_ORDER_TTL_SECONDS, 0, 0, "", 0, "", payee);
             try (PreparedStatement ps = conn.prepareStatement("INSERT INTO topup_orders "
-                    + "(order_id, student_id, amount, status, created_at, expires_at) VALUES (?, ?, ?, ?, ?, ?)")) {
+                    + "(order_id, student_id, amount, status, created_at, expires_at, payee, note) VALUES (?, ?, ?, ?, ?, ?, ?, ?)")) {
                 ps.setString(1, order.orderId);
                 ps.setString(2, order.studentId);
                 ps.setInt(3, order.amount);
                 ps.setString(4, order.status);
                 ps.setLong(5, order.createdAt);
                 ps.setLong(6, order.expiresAt);
+                ps.setString(7, payee);
+                ps.setString(8, note);
                 ps.executeUpdate();
             }
             conn.commit();
@@ -2041,6 +2080,12 @@ public class DatabaseManager {
      * an amount other than the order's, an expired order or a second payment of a paid order is refused.
      */
     static synchronized TopUpOrderResult markTopUpOrderPaid(String orderId, int amount, String gatewayTxnId, long nowSeconds) {
+        return markTopUpOrderPaid(orderId, amount, gatewayTxnId, nowSeconds, false);
+    }
+
+    /** acceptLate: a bank transfer has already moved the money, so it counts even when the order has expired. */
+    static synchronized TopUpOrderResult markTopUpOrderPaid(String orderId, int amount, String gatewayTxnId,
+                                                            long nowSeconds, boolean acceptLate) {
         if (orderId == null || !orderId.matches(TOPUP_ORDER_ID_PATTERN) || gatewayTxnId == null || gatewayTxnId.isEmpty()) {
             return TopUpOrderResult.error(400, "INVALID_PAYMENT", "Thông báo thanh toán không hợp lệ.");
         }
@@ -2064,7 +2109,7 @@ public class DatabaseManager {
                 }
                 return TopUpOrderResult.error(409, "ALREADY_PAID", "Lệnh nạp này đã được thanh toán.");
             }
-            if ("EXPIRED".equals(order.status) || order.expiresAt <= nowSeconds) {
+            if (!acceptLate && ("EXPIRED".equals(order.status) || order.expiresAt <= nowSeconds)) {
                 expireStaleTopUpOrders(conn, nowSeconds);
                 conn.commit();
                 return TopUpOrderResult.error(410, "ORDER_EXPIRED", "Lệnh nạp đã hết hạn, hãy tạo lệnh mới.");
@@ -2085,7 +2130,7 @@ public class DatabaseManager {
             }
             int changed;
             try (PreparedStatement ps = conn.prepareStatement("UPDATE topup_orders SET status = 'PAID', paid_at = ?, "
-                    + "gateway_txn_id = ? WHERE order_id = ? AND status = 'AWAITING_PAYMENT'")) {
+                    + "gateway_txn_id = ? WHERE order_id = ? AND status IN ('AWAITING_PAYMENT', 'EXPIRED')")) {
                 ps.setLong(1, nowSeconds);
                 ps.setString(2, gatewayTxnId);
                 ps.setString(3, orderId);
@@ -2097,7 +2142,7 @@ public class DatabaseManager {
             }
             conn.commit();
             TopUpOrder paid = new TopUpOrder(order.orderId, order.studentId, order.amount, "PAID", order.createdAt,
-                    order.expiresAt, nowSeconds, 0, gatewayTxnId, 0, "");
+                    order.expiresAt, nowSeconds, 0, gatewayTxnId, 0, "", order.payee);
             return new TopUpOrderResult(true, 200, "", "Đã ghi nhận thanh toán.", paid, false);
         } catch (Exception e) {
             System.err.println("[SQLite DB] Error marking top-up order paid: " + e.getMessage());
@@ -2118,12 +2163,61 @@ public class DatabaseManager {
         }
     }
 
-    /** Orders of a student, newest first, or only those with this status (oldest first) when status is given. */
+    /** Every order, top-up or purchase, made at or after this time. */
+    static synchronized java.util.List<TopUpOrder> listOrdersCreatedSince(long sinceSeconds) {
+        java.util.List<TopUpOrder> out = new java.util.ArrayList<>();
+        try (Connection conn = getConnection();
+             PreparedStatement ps = conn.prepareStatement("SELECT * FROM topup_orders WHERE created_at >= ?")) {
+            ps.setLong(1, sinceSeconds);
+            try (ResultSet rs = ps.executeQuery()) {
+                while (rs.next()) out.add(readTopUpOrder(rs));
+            }
+        } catch (Exception e) {
+            System.err.println("[SQLite DB] Error listing recent orders: " + e.getMessage());
+        }
+        return out;
+    }
+
+    static synchronized boolean isBankTransferRecorded(String txnId) {
+        try (Connection conn = getConnection();
+             PreparedStatement ps = conn.prepareStatement("SELECT 1 FROM bank_transfers WHERE txn_id = ?")) {
+            ps.setString(1, txnId);
+            try (ResultSet rs = ps.executeQuery()) {
+                return rs.next();
+            }
+        } catch (Exception e) {
+            return false;
+        }
+    }
+
+    static synchronized void recordBankTransfer(String txnId, String orderId, long amount, String outcome, long nowSeconds) {
+        try (Connection conn = getConnection();
+             PreparedStatement ps = conn.prepareStatement("INSERT OR IGNORE INTO bank_transfers "
+                     + "(txn_id, order_id, amount, outcome, recorded_at) VALUES (?, ?, ?, ?, ?)")) {
+            ps.setString(1, txnId);
+            ps.setString(2, orderId);
+            ps.setLong(3, amount);
+            ps.setString(4, outcome);
+            ps.setLong(5, nowSeconds);
+            ps.executeUpdate();
+        } catch (Exception e) {
+            System.err.println("[SQLite DB] Error recording bank transfer: " + e.getMessage());
+        }
+    }
+
+    /**
+     * Top-up orders of a student, newest first, or only those with this status (oldest first) when status is given.
+     * Play money of the sandbox that is not on a card yet is left out once the sandbox is off.
+     */
     static synchronized java.util.List<TopUpOrder> listTopUpOrders(String studentId, String status, int limit, long nowSeconds) {
         java.util.List<TopUpOrder> out = new java.util.ArrayList<>();
+        String hidden = BridgeServer.isSandboxGatewayEnabled() ? ""
+                : " AND NOT (status = 'PAID' AND COALESCE(gateway_txn_id, '') LIKE 'SBX%')";
         String sql = status == null
-                ? "SELECT * FROM topup_orders WHERE LOWER(student_id) = LOWER(?) ORDER BY created_at DESC, order_id LIMIT ?"
-                : "SELECT * FROM topup_orders WHERE LOWER(student_id) = LOWER(?) AND status = ? ORDER BY paid_at, created_at, order_id LIMIT ?";
+                ? "SELECT * FROM topup_orders WHERE LOWER(student_id) = LOWER(?) AND payee = ''" + hidden
+                        + " ORDER BY created_at DESC, order_id LIMIT ?"
+                : "SELECT * FROM topup_orders WHERE LOWER(student_id) = LOWER(?) AND payee = ''" + hidden
+                        + " AND status = ? ORDER BY paid_at, created_at, order_id LIMIT ?";
         try (Connection conn = getConnection()) {
             expireStaleTopUpOrders(conn, nowSeconds);
             try (PreparedStatement ps = conn.prepareStatement(sql)) {

@@ -23,12 +23,25 @@ public class OnlineTopUpTest {
     @Test
     public void paymentPageIsBuiltFromTheBridgeAddressNotFromTheResponse() {
         assertEquals("http://192.168.1.5:8080/sandbox-bank/pay?order=ABCDEFGH2345",
-                OnlineTopUp.paymentPageUrl("http://192.168.1.5:8080/", "ABCDEFGH2345"));
+                OnlineTopUp.paymentPageUrl("http://192.168.1.5:8080/", "ABCDEFGH2345", false));
+        assertEquals("http://192.168.1.5:8080/bank/pay?order=ABCDEFGH2345",
+                OnlineTopUp.paymentPageUrl("http://192.168.1.5:8080/", "ABCDEFGH2345", true));
         // An id that could change the URL is refused
-        assertNull(OnlineTopUp.paymentPageUrl("http://192.168.1.5:8080", "ABCDEFGH2345&x=1"));
-        assertNull(OnlineTopUp.paymentPageUrl("http://192.168.1.5:8080", "@evil.example/"));
-        assertNull(OnlineTopUp.paymentPageUrl("http://192.168.1.5:8080", "abcdefgh2345"));
-        assertNull(OnlineTopUp.paymentPageUrl("", "ABCDEFGH2345"));
+        assertNull(OnlineTopUp.paymentPageUrl("http://192.168.1.5:8080", "ABCDEFGH2345&x=1", true));
+        assertNull(OnlineTopUp.paymentPageUrl("http://192.168.1.5:8080", "@evil.example/", true));
+        assertNull(OnlineTopUp.paymentPageUrl("http://192.168.1.5:8080", "abcdefgh2345", true));
+        assertNull(OnlineTopUp.paymentPageUrl("", "ABCDEFGH2345", true));
+    }
+
+    @Test
+    public void onlyABankOrderCountsAsRealMoney() {
+        String order = "{\"ok\":true,\"order\":{\"orderId\":\"ABCDEFGH2345\",\"amount\":50000,"
+                + "\"status\":\"AWAITING_PAYMENT\",\"payUrl\":\"%s?order=ABCDEFGH2345\"}}";
+        OnlineTopUp.Order bank = OnlineTopUp.parseCreatedOrder(String.format(order, "/bank/pay"));
+        assertTrue(bank.isRealBank() && bank.canOpenPaymentPage());
+        assertFalse(OnlineTopUp.parseCreatedOrder(String.format(order, "/sandbox-bank/pay")).isRealBank());
+        assertFalse(OnlineTopUp.parseCreatedOrder(String.format(order, "https://evil.example/bank/pay")).isRealBank());
+        assertFalse(new OnlineTopUp.Order().isRealBank());
     }
 
     @Test

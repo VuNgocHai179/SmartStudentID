@@ -24,3 +24,4 @@ local.properties
 /bridge-server/data/issuer-rsa.properties
 /bridge-server/data/card-secret.properties
 /bridge-server/data/mail.properties
+/bridge-server/data/bank.properties

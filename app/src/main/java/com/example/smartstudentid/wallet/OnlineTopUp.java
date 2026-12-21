@@ -10,7 +10,7 @@ import java.util.regex.Pattern;
 
 /**
  * Online top-up orders as the bridge returns them. The app only creates orders and asks the bridge to put paid
- * orders on the card; whether an order is paid is decided by the bridge from the gateway's signed webhook, never
+ * orders on the card; whether an order is paid is decided by the bridge from the bank statement, never
  * by the app. The limits match the bridge so most mistakes are caught before a request is sent.
  */
 public final class OnlineTopUp {
@@ -28,7 +28,8 @@ public final class OnlineTopUp {
 
     /** Same alphabet as the bridge: no 0/O/1/I so the id can be typed into a bank transfer. */
     private static final Pattern ORDER_ID = Pattern.compile("[A-HJ-NP-Z2-9]{12}");
-    private static final String PAY_PATH = "/sandbox-bank/pay?order=";
+    private static final String BANK_PAY_PATH = "/bank/pay?order=";
+    private static final String SANDBOX_PAY_PATH = "/sandbox-bank/pay?order=";
 
     private OnlineTopUp() {
     }
@@ -50,10 +51,10 @@ public final class OnlineTopUp {
      * than from a URL in the response, so a tampered response cannot send the student to another site.
      * Null when the id is not a well-formed order id.
      */
-    public static String paymentPageUrl(String serverBaseUrl, String orderId) {
+    public static String paymentPageUrl(String serverBaseUrl, String orderId, boolean realBank) {
         if (serverBaseUrl == null || serverBaseUrl.isEmpty() || !isValidOrderId(orderId)) return null;
         String base = serverBaseUrl.endsWith("/") ? serverBaseUrl.substring(0, serverBaseUrl.length() - 1) : serverBaseUrl;
-        return base + PAY_PATH + orderId;
+        return base + (realBank ? BANK_PAY_PATH : SANDBOX_PAY_PATH) + orderId;
     }
 
     public static String statusLabel(String status) {
@@ -82,7 +83,12 @@ public final class OnlineTopUp {
             return AWAITING.equals(status);
         }
 
-        /** The bridge only offers a payment page while the order waits and the test gateway is on. */
+        /** True when the order is paid by a real transfer, false for the test gateway. */
+        public boolean isRealBank() {
+            return payUrl != null && payUrl.startsWith(BANK_PAY_PATH);
+        }
+
+        /** The bridge only offers a payment page while the order waits and a way to pay is set up. */
         public boolean canOpenPaymentPage() {
             return isAwaitingPayment() && payUrl != null && !payUrl.isEmpty() && isValidOrderId(orderId);
         }

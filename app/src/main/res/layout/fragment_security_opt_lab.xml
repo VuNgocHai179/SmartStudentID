@@ -446,7 +446,7 @@
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
                     android:layout_marginTop="14dp"
-                    android:text="NẠP ONLINE QUA CỔNG THANH TOÁN"
+                    android:text="NẠP TỪ TÀI KHOẢN NGÂN HÀNG"
                     android:textAppearance="@style/TextAppearance.SmartID.Label" />
 
                 <TextView
@@ -455,7 +455,7 @@
                     android:layout_height="wrap_content"
                     android:layout_marginTop="4dp"
                     android:lineSpacingExtra="2dp"
-                    android:text="Tạo lệnh nạp, thanh toán trên cổng, rồi đặt thẻ lên đầu đọc và bấm Nạp vào thẻ. Tiền chỉ vào ví sau khi máy chủ nhận xác nhận có chữ ký của cổng thanh toán."
+                    android:text="Tạo lệnh nạp, chuyển khoản theo mã VietQR, rồi đặt thẻ lên đầu đọc và bấm Nạp vào thẻ. Tiền chỉ vào ví sau khi máy chủ thấy khoản chuyển trên sao kê ngân hàng."
                     android:textColor="@color/slate_700"
                     android:textSize="12sp" />
 
@@ -763,6 +763,15 @@
                     android:enabled="false"
                     android:text="Thanh toán"
                     app:icon="@drawable/ic_lock" />
+
+                <com.google.android.material.button.MaterialButton
+                    android:id="@+id/btnBankPay"
+                    style="@style/Widget.SmartID.Button.Outline"
+                    android:layout_width="match_parent"
+                    android:layout_height="48dp"
+                    android:layout_marginTop="8dp"
+                    android:enabled="false"
+                    android:text="Chuyển khoản ngân hàng" />
             </LinearLayout>
         </com.google.android.material.card.MaterialCardView>
 

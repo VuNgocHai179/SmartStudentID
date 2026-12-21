@@ -120,6 +120,7 @@ public class SecurityOptLabFragment extends Fragment {
     private EditText etWalletDebitAmount;
     private EditText etWalletDebitNote;
     private MaterialButton btnWalletDebit;
+    private MaterialButton btnBankPay;
 
     private MaterialButton btnFilterAll;
     private MaterialButton btnFilterCredit;
@@ -235,6 +236,7 @@ public class SecurityOptLabFragment extends Fragment {
         etWalletDebitAmount = view.findViewById(R.id.etWalletDebitAmount);
         etWalletDebitNote = view.findViewById(R.id.etWalletDebitNote);
         btnWalletDebit = view.findViewById(R.id.btnWalletDebit);
+        btnBankPay = view.findViewById(R.id.btnBankPay);
 
         btnFilterAll = view.findViewById(R.id.btnFilterAll);
         btnFilterCredit = view.findViewById(R.id.btnFilterCredit);
@@ -284,6 +286,7 @@ public class SecurityOptLabFragment extends Fragment {
             paymentScanLauncher.launch(intent);
         });
         btnWalletDebit.setOnClickListener(v -> handlePayClick());
+        btnBankPay.setOnClickListener(v -> handleBankPayClick());
 
         btnFilterAll.setOnClickListener(v -> setHistoryFilter(FILTER_ALL));
         btnFilterCredit.setOnClickListener(v -> setHistoryFilter(FILTER_CREDIT));
@@ -304,7 +307,7 @@ public class SecurityOptLabFragment extends Fragment {
         }
     }
 
-    // ---------------------------------------------------------------- online top-up (payment gateway)
+    // ---------------------------------------------------------------- online top-up (bank transfer)
 
     private void handleCreateTopUpOrder() {
         if (topUpBusy) return;
@@ -351,9 +354,11 @@ public class SecurityOptLabFragment extends Fragment {
                 .infoRow("Hạn thanh toán", expires, false)
                 .message("Thanh toán xong, bấm \"Nạp vào thẻ\" rồi áp thẻ sinh viên vào điện thoại.");
         if (order.canOpenPaymentPage()) {
-            d.note("Cổng thanh toán THỬ NGHIỆM, không chuyển tiền thật.")
+            d.note(order.isRealBank()
+                            ? "Đây là chuyển tiền THẬT. Giữ nguyên số tiền và nội dung chuyển khoản."
+                            : "Cổng thanh toán THỬ NGHIỆM, không chuyển tiền thật.")
                     .secondary("Đóng", null)
-                    .primary("Mở cổng thanh toán", x -> {
+                    .primary(order.isRealBank() ? "Mở mã chuyển khoản" : "Mở cổng thanh toán", x -> {
                         openPaymentPage(order);
                         return true;
                     });
@@ -364,15 +369,16 @@ public class SecurityOptLabFragment extends Fragment {
     }
 
     private void openPaymentPage(OnlineTopUp.Order order) {
-        String url = OnlineTopUp.paymentPageUrl(ApduClient.getInstance().getServerBaseUrl(), order.orderId);
+        String url = OnlineTopUp.paymentPageUrl(ApduClient.getInstance().getServerBaseUrl(), order.orderId,
+                order.isRealBank());
         if (url == null) {
-            Toast.makeText(requireContext(), "Không mở được cổng thanh toán.", Toast.LENGTH_SHORT).show();
+            Toast.makeText(requireContext(), "Không mở được trang thanh toán.", Toast.LENGTH_SHORT).show();
             return;
         }
         try {
             startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(url)));
         } catch (android.content.ActivityNotFoundException e) {
-            Toast.makeText(requireContext(), "Máy chưa có trình duyệt để mở cổng thanh toán.", Toast.LENGTH_LONG).show();
+            Toast.makeText(requireContext(), "Máy chưa có trình duyệt để mở trang thanh toán.", Toast.LENGTH_LONG).show();
         }
     }
 
@@ -462,6 +468,7 @@ public class SecurityOptLabFragment extends Fragment {
         topUpBusy = busy;
         btnCreateTopUpOrder.setEnabled(!busy);
         btnClaimTopUp.setEnabled(!busy && !isProcessing);
+        btnBankPay.setEnabled(!busy && scannedPayment != null);
     }
 
     private void showClaimTopUpPinPopup() {
@@ -585,6 +592,7 @@ public class SecurityOptLabFragment extends Fragment {
         etWalletDebitAmount.setText(qr.hasFixedAmount() ? String.valueOf(qr.amount) : "");
         etWalletDebitNote.setText(qr.note);
         btnWalletDebit.setEnabled(!isProcessing);
+        btnBankPay.setEnabled(!topUpBusy);
         if (!qr.hasFixedAmount()) etWalletDebitAmount.requestFocus();
     }
 
@@ -595,6 +603,7 @@ public class SecurityOptLabFragment extends Fragment {
         etWalletDebitAmount.setEnabled(false);
         etWalletDebitNote.setText("");
         btnWalletDebit.setEnabled(false);
+        btnBankPay.setEnabled(false);
     }
 
     private void setHistoryFilter(String filter) {
@@ -648,20 +657,57 @@ public class SecurityOptLabFragment extends Fragment {
             return;
         }
         MerchantPaymentQr payment = scannedPayment;
-        if (payment == null) {
-            Toast.makeText(requireContext(), "Hãy quét mã QR thanh toán của đơn vị nhận tiền trước.",
-                    Toast.LENGTH_LONG).show();
-            return;
-        }
-        long rawAmount = payment.hasFixedAmount() ? payment.amount : parseAmountInput(etWalletDebitAmount);
-        String amountError = WalletRules.debitAmountError(rawAmount);
-        if (amountError != null) {
-            Toast.makeText(requireContext(), amountError, Toast.LENGTH_LONG).show();
-            return;
-        }
+        long rawAmount = scannedPaymentAmount();
+        if (rawAmount < 0) return;
         String customNote = etWalletDebitNote.getText().toString().trim();
         String desc = customNote.isEmpty() ? ("Thanh toán " + payment.merchantName) : customNote;
         showBankConfirmationDialog(false, (int) rawAmount, payment.merchantName, desc);
+    }
+
+    /** The amount to pay for the scanned QR, or -1 after telling the student what is missing. */
+    private long scannedPaymentAmount() {
+        MerchantPaymentQr payment = scannedPayment;
+        if (payment == null) {
+            Toast.makeText(requireContext(), "Hãy quét mã QR thanh toán của đơn vị nhận tiền trước.",
+                    Toast.LENGTH_LONG).show();
+            return -1;
+        }
+        long amount = payment.hasFixedAmount() ? payment.amount : parseAmountInput(etWalletDebitAmount);
+        String amountError = WalletRules.debitAmountError(amount);
+        if (amountError != null) {
+            Toast.makeText(requireContext(), amountError, Toast.LENGTH_LONG).show();
+            return -1;
+        }
+        return amount;
+    }
+
+    /** Pays the scanned merchant by a real transfer from the student's bank; the wallet on the card is not used. */
+    private void handleBankPayClick() {
+        if (topUpBusy) return;
+        if (getCurrentStudentId().isEmpty()) {
+            Toast.makeText(requireContext(), StudentCardRecord.NO_PROFILE_MESSAGE, Toast.LENGTH_LONG).show();
+            return;
+        }
+        long amount = scannedPaymentAmount();
+        if (amount < 0) return;
+        String code = scannedPayment.merchantCode;
+        String note = etWalletDebitNote.getText().toString().trim();
+        setTopUpBusy(true);
+        ApduThreadPool.getInstance().execute(
+                () -> ApduClient.getInstance().createBankPayment(code, amount, note),
+                (res, mainBlockedMs, totalMs) -> {
+                    if (!isAdded()) return;
+                    setTopUpBusy(false);
+                    OnlineTopUp.Order order = res != null && res.isOk() ? OnlineTopUp.parseCreatedOrder(res.body) : null;
+                    if (order == null || !order.canOpenPaymentPage()) {
+                        Toast.makeText(requireContext(), res != null
+                                ? res.extractMessage("Không tạo được lệnh chuyển khoản, vui lòng thử lại.")
+                                : "Không tạo được lệnh chuyển khoản, vui lòng thử lại.", Toast.LENGTH_LONG).show();
+                        return;
+                    }
+                    resetPaymentForm();
+                    openPaymentPage(order);
+                });
     }
 
     /**

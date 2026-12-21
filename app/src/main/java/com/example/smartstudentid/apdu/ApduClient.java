@@ -1013,9 +1013,15 @@ public class ApduClient {
         return getJsonWithResult("/api/wallet/topup-orders");
     }
 
-    /** Creates an order to pay through the payment gateway; the card is not touched. */
+    /** Creates an order to pay by bank transfer; the card is not touched. */
     public HttpJsonResult createTopUpOrder(long amount) {
         return postJsonWithResult("/api/wallet/topup-orders", "{\"amount\":" + amount + "}");
+    }
+
+    /** Creates an order to pay a campus merchant straight from the student's bank account; the wallet is not used. */
+    public HttpJsonResult createBankPayment(String merchantCode, long amount, String note) {
+        return postJsonWithResult("/api/wallet/bank-payments", "{\"merchantCode\":\"" + escapeJsonString(merchantCode)
+                + "\",\"amount\":" + amount + ",\"note\":\"" + escapeJsonString(note) + "\"}");
     }
 
     /** Asks the bridge to put the paid orders on the student's own card on the reader, after the Wallet PIN. */

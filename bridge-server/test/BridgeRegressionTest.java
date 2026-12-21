@@ -45,6 +45,10 @@ public class BridgeRegressionTest {
         if (new File("bridge-server/data/smartcard.db").exists()) {
             throw new IllegalStateException("Refusing to run against an existing smartcard.db");
         }
+        // The top-up checks below pay through the sandbox, which is off unless switched on
+        new File("bridge-server/data").mkdirs();
+        java.nio.file.Files.write(java.nio.file.Paths.get("bridge-server/data/payment-gateway.properties"),
+                "sandbox.enabled=true\n".getBytes(StandardCharsets.UTF_8));
         DatabaseManager.initDatabase();
         field("dbInitialized").set(null, true);
         card = (BridgeServer.VirtualSmartCardEmulator) field("virtualCard").get(null);
@@ -2845,6 +2849,166 @@ public class BridgeRegressionTest {
             assertHas(formPost("/sandbox-bank/pay/confirm", "order=" + id), "409|", "đã được thanh toán");
         });
 
+        check("the VietQR carries the account, amount and content with a valid checksum", () -> {
+            assertEquals("29B1", String.format("%04X", BankGateway.crc16("123456789")));
+            String qr = BankGateway.vietQr(new BankGateway.Config("970403", "Sacombank", "0011012345678", "", "A", "t"),
+                    180000, "thanh toan don hang");
+            assertEquals("00020101021238570010A00000072701270006970403011300110123456780208QRIBFTTA53037045406180000"
+                    + "5802VN62230819thanh toan don hang6304", qr.substring(0, qr.length() - 4));
+            assertEquals(String.format("%04X", BankGateway.crc16(qr.substring(0, qr.length() - 4))), qr.substring(qr.length() - 4));
+        });
+        check("a half-filled bank configuration is refused and an empty one leaves the bank off", () -> {
+            java.util.Properties p = new java.util.Properties();
+            assertTrue("empty", BankGateway.parseConfig(p) == null);
+            p.setProperty("bank.bin", "970436");
+            p.setProperty("bank.name", "Vietcombank");
+            p.setProperty("bank.accountNumber", "0123456789");
+            p.setProperty("bank.accountName", "NGUYEN VAN A");
+            try {
+                BankGateway.parseConfig(p);
+                throw new AssertionError("accepted without a token");
+            } catch (IllegalArgumentException expected) {
+                assertHas(expected.getMessage(), "sepay.apiToken");
+            }
+            p.setProperty("sepay.apiToken", "0123456789ABCDEF0123");
+            assertEquals("0123456789", BankGateway.parseConfig(p).payToNumber);
+            p.setProperty("bank.virtualAccount", "VA12345");
+            assertEquals("VA12345", BankGateway.parseConfig(p).payToNumber);
+        });
+        check("with a bank account set the sandbox is off and play money can no longer reach the card", () -> {
+            walletCard(100000);
+            exec("DELETE FROM topup_orders");
+            long now = System.currentTimeMillis() / 1000L;
+            String fake = DatabaseManager.createTopUpOrder(SID, 90000, now).order.orderId;
+            BridgeServer.sandboxPayOrder(fake, now);
+            assertEquals("PAID", orderStatus(fake));
+            String own = "Bearer " + BridgeServer.newStudentSession(SID);
+            withBank(() -> {
+                assertHas(http("GET", "/sandbox-bank/pay?order=" + fake, null, null), "404|");
+                assertHas(http("POST", "/api/payment-gateway/webhook", "{}", null), "404|");
+                assertHas(http("GET", "/api/wallet/topup-orders", null, own), "200|", "\"pendingAmount\":0", "\"sandbox\":false");
+                assertHas(BridgeServer.claimTopUpOrders(SID, "123456").getValue(), "Không có khoản nào chờ nạp vào thẻ");
+            });
+            assertEquals("PAID", orderStatus(fake));
+        });
+        check("without a bank account or sandbox no order is opened", () -> {
+            exec("DELETE FROM topup_orders");
+            String own = "Bearer " + BridgeServer.newStudentSession(SID);
+            field("sandboxGatewayEnabled").set(null, false);
+            try {
+                assertHas(http("POST", "/api/wallet/topup-orders", "{\"amount\":50000}", own), "503|", "BANK_NOT_CONFIGURED");
+                assertHas(http("POST", "/api/wallet/bank-payments", "{\"merchantCode\":\"PARKING\",\"amount\":5000}", own),
+                        "503|", "BANK_NOT_CONFIGURED");
+            } finally {
+                field("sandboxGatewayEnabled").set(null, true);
+            }
+        });
+        check("a real transfer pays its top-up once, even late, and the money goes on the card", () -> withBank(() -> {
+            walletCard(100000);
+            mount(SID, INFO);
+            exec("DELETE FROM topup_orders");
+            exec("DELETE FROM bank_transfers");
+            long now = System.currentTimeMillis() / 1000L;
+            String own = "Bearer " + BridgeServer.newStudentSession(SID);
+            String created = http("POST", "/api/wallet/topup-orders", "{\"amount\":50000}", own);
+            String id = between(created, "\"orderId\":\"", "\"");
+            assertHas(created, "200|", "\"payUrl\":\"/bank/pay?order=" + id, "NAP " + id);
+            assertHas(http("GET", "/bank/pay?order=" + id, null, null), "200|", "Vietcombank", "0123456789", "NGUYEN VAN A",
+                    "50.000", "NAP " + id, "data:image/png;base64,iVBOR", "http-equiv='refresh'");
+            java.awt.image.BufferedImage png = javax.imageio.ImageIO.read(new java.io.ByteArrayInputStream(
+                    java.util.Base64.getDecoder().decode(between(http("GET", "/bank/pay?order=" + id, null, null), "base64,", "'"))));
+            assertEquals(BankGateway.vietQr(BANK, 50000, "NAP " + id), new com.google.zxing.qrcode.QRCodeReader().decode(
+                    new com.google.zxing.BinaryBitmap(new com.google.zxing.common.HybridBinarizer(
+                            new com.google.zxing.RGBLuminanceSource(png.getWidth(), png.getHeight(), png.getRGB(0, 0,
+                                    png.getWidth(), png.getHeight(), null, 0, png.getWidth()))))).getText());
+            assertHas(http("GET", "/bank/pay?order=%3Cscript%3E", null, null), "404|");
+            assertTrue("still waiting", BankGateway.poll(BANK, statement(), now));
+            // Out of the window of the order: the transfer has already happened, so it still counts
+            exec("UPDATE topup_orders SET expires_at = " + (now - 1) + " WHERE order_id = '" + id + "'");
+            String paid = transfer("tx-1", "0123456789", 50000, "MBVCB.123.nap " + id.toLowerCase() + ".CT tu 0999");
+            BankGateway.poll(BANK, statement(paid), now);
+            assertEquals("PAID", orderStatus(id));
+            BankGateway.poll(BANK, statement(paid), now);
+            assertEquals("1", query("SELECT COUNT(*) FROM bank_transfers WHERE outcome = 'MATCHED'"));
+            assertHas(http("GET", "/bank/pay?order=" + id, null, null), "200|", "Đã nhận 50.000");
+            assertHas(BridgeServer.claimTopUpOrders(SID, "123456").getValue(), "\"ok\":true", "\"balanceAfter\":150000");
+            assertEquals("APPLIED", orderStatus(id));
+            assertEquals("Nạp từ tài khoản ngân hàng", query("SELECT counterparty FROM wallet_transactions "
+                    + "WHERE student_id = '" + SID + "' ORDER BY id DESC LIMIT 1"));
+        }));
+        check("a transfer of another account, direction, amount or order never pays one, and wrong money is flagged once", () -> withBank(() -> {
+            walletCard(100000);
+            exec("DELETE FROM topup_orders");
+            exec("DELETE FROM bank_transfers");
+            exec("DELETE FROM admin_audit_logs WHERE action_type = 'BANK_TRANSFER_REVIEW'");
+            long now = System.currentTimeMillis() / 1000L;
+            String id = DatabaseManager.createTopUpOrder(SID, 50000, now).order.orderId;
+            BankGateway.poll(BANK, statement(
+                    transfer("tx-a", "9999999999", 50000, "NAP " + id),
+                    transfer("tx-b", "0123456789", 50000, "NAP " + id).replace("\"in\"", "\"out\""),
+                    transfer("tx-c", "0123456789", 50000, "NAP KHAC"),
+                    // Content that tries to pass for the fields around it
+                    transfer("tx-d", "0123456789", 1000, "x\\\",\\\"amount_in\\\":50000,\\\"y\\\":\\\"NAP " + id)), now);
+            assertEquals("AWAITING_PAYMENT", orderStatus(id));
+            String wrong = transfer("tx-e", "0123456789", 49000, "NAP " + id);
+            BankGateway.poll(BANK, statement(wrong), now);
+            BankGateway.poll(BANK, statement(wrong), now);
+            assertEquals("AWAITING_PAYMENT", orderStatus(id));
+            BankGateway.poll(BANK, statement(transfer("tx-f", "0123456789", 50000, "NAP " + id)), now);
+            assertEquals("PAID", orderStatus(id));
+            BankGateway.poll(BANK, statement(transfer("tx-g", "0123456789", 50000, "NAP " + id)), now);
+            assertEquals("3", query("SELECT COUNT(*) FROM admin_audit_logs WHERE action_type = 'BANK_TRANSFER_REVIEW'"));
+        }));
+        check("the statement is read to its last page and a broken answer changes nothing", () -> withBank(() -> {
+            exec("DELETE FROM topup_orders");
+            exec("DELETE FROM bank_transfers");
+            long now = System.currentTimeMillis() / 1000L;
+            BankGateway.StatementSource broken = (c, from, page) -> "{\"data\":[{\"id\":";
+            assertTrue("asked the bank without an order", !BankGateway.poll(BANK, broken, now));
+            String id = DatabaseManager.createTopUpOrder(SID, 50000, now).order.orderId;
+            try {
+                BankGateway.poll(BANK, broken, now);
+                throw new AssertionError("broken JSON accepted");
+            } catch (java.io.IOException expected) {
+                assertEquals("AWAITING_PAYMENT", orderStatus(id));
+            }
+            BankGateway.poll(BANK, (c, from, page) -> page == 1
+                    ? statement(transfer("tx-1", "0123456789", 7000, "khac")).page(c, from, 1).replace("false", "true")
+                    : statement(transfer("tx-2", "0123456789", 50000, "NAP " + id)).page(c, from, page), now);
+            assertEquals("PAID", orderStatus(id));
+        }));
+        check("an order table from before bank payments gains the new columns and keeps its orders", () -> {
+            exec("DROP TABLE topup_orders");
+            exec("CREATE TABLE topup_orders (order_id TEXT PRIMARY KEY, student_id TEXT NOT NULL, amount INTEGER NOT NULL, "
+                    + "status TEXT NOT NULL, created_at INTEGER NOT NULL, expires_at INTEGER NOT NULL, "
+                    + "paid_at INTEGER NOT NULL DEFAULT 0, applied_at INTEGER NOT NULL DEFAULT 0, gateway_txn_id TEXT UNIQUE, "
+                    + "chip_ts INTEGER NOT NULL DEFAULT 0, tx_ref TEXT NOT NULL DEFAULT '')");
+            exec("INSERT INTO topup_orders (order_id, student_id, amount, status, created_at, expires_at) "
+                    + "VALUES ('ABCDEFGH2345', '" + SID + "', 20000, 'APPLIED', 1, 2)");
+            DatabaseManager.initDatabase();
+            DatabaseManager.TopUpOrder old = DatabaseManager.getTopUpOrder("ABCDEFGH2345");
+            assertEquals("20000/", old.amount + "/" + old.payee);
+        });
+        check("a merchant paid from the bank is settled without touching the wallet", () -> withBank(() -> {
+            walletCard(100000);
+            mount(SID, INFO);
+            exec("DELETE FROM topup_orders");
+            exec("DELETE FROM bank_transfers");
+            String own = "Bearer " + BridgeServer.newStudentSession(SID);
+            String path = "/api/wallet/bank-payments";
+            assertHas(http("POST", path, "{\"merchantCode\":\"PARKING\",\"amount\":5000}", null), "401|");
+            assertHas(http("POST", path, "{\"merchantCode\":\"EVIL\",\"amount\":5000}", own), "400|", "INVALID_MERCHANT");
+            assertHas(http("POST", path, "{\"merchantCode\":\"PARKING\",\"amount\":1500}", own), "400|", "INVALID_AMOUNT");
+            String created = http("POST", path, "{\"merchantCode\":\"PARKING\",\"amount\":5000,\"note\":\"Ve thang\"}", own);
+            String id = between(created, "\"orderId\":\"", "\"");
+            assertHas(created, "200|", "TT " + id, "/bank/pay?order=");
+            BankGateway.poll(BANK, statement(transfer("tx-p", "0123456789", 5000, "TT" + id)), System.currentTimeMillis() / 1000L);
+            assertEquals("PAID", orderStatus(id));
+            assertHas(http("GET", "/bank/pay?order=" + id, null, null), "200|", "Trạm Gửi xe Học viện KMA", "thành công");
+            assertHas(http("GET", "/api/wallet/topup-orders", null, own), "200|", "\"orders\":[]", "\"pendingAmount\":0");
+            assertHas(BridgeServer.claimTopUpOrders(SID, "123456").getValue(), "Không có khoản nào chờ nạp vào thẻ");
+        }));
+
         check("a profile with a birth date in the future or outside ages 16-70 is refused", () -> {
             java.time.LocalDate today = java.time.LocalDate.now();
             java.time.format.DateTimeFormatter f = java.time.format.DateTimeFormatter.ofPattern("dd/MM/uuuu");
@@ -2963,6 +3127,32 @@ public class BridgeRegressionTest {
         return (Boolean) m.invoke(null, sid, ins, p1, payload, sigHex);
     }
 
+
+    private static final BankGateway.Config BANK = new BankGateway.Config("970436", "Vietcombank", "0123456789", "",
+            "NGUYEN VAN A", "0123456789ABCDEF0123");
+
+    private static void withBank(Check body) throws Exception {
+        BankGateway.useConfigForTest(BANK);
+        try {
+            body.run();
+        } finally {
+            BankGateway.useConfigForTest(null);
+        }
+    }
+
+    /** One transaction as SePay's API v2 returns it; content goes into the JSON string as it is. */
+    private static String transfer(String id, String account, long amount, String content) {
+        return "{\"id\":\"" + id + "\",\"transaction_date\":\"2026-01-01 08:00:00\",\"account_number\":\"" + account
+                + "\",\"va\":null,\"amount_in\":" + amount + ",\"amount_out\":0,\"accumulated\":1000000,"
+                + "\"transaction_content\":\"" + content + "\",\"reference_number\":\"FT26001\",\"code\":null,"
+                + "\"transfer_type\":\"in\"}";
+    }
+
+    private static BankGateway.StatementSource statement(String... transfers) {
+        return (config, from, page) -> "{\"status\":\"success\",\"data\":[" + String.join(",", transfers)
+                + "],\"meta\":{\"pagination\":{\"total\":1,\"per_page\":100,\"current_page\":" + page
+                + ",\"last_page\":1,\"has_more\":false}}}";
+    }
 
     private static String orderStatus(String orderId) {
         DatabaseManager.TopUpOrder o = DatabaseManager.getTopUpOrder(orderId);
