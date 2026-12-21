@@ -2160,7 +2160,7 @@ public class BridgeRegressionTest {
             String body = "{\"studentId\":\"" + SID + "\",\"bookCode\":2561,\"bookTitle\":\"T\",\"author\":\"A\","
                     + "\"timestampSeconds\":" + ts + ",\"rsaSignatureHex\":\"" + sig + "\",\"borrowed\":";
             String own = "Bearer " + BridgeServer.newStudentSession(SID);
-            exec("DELETE FROM book_loans WHERE book_code = 2561");
+            freeCopy(2561);
             assertHas(http("POST", "/api/books", body + "false}", own), "403|", "INVALID_RSA_SIGNATURE");
             // Edge: the same receipt still records the borrow it was made for
             assertHas(http("POST", "/api/books", body + "true}", own), "200|");
@@ -2278,7 +2278,7 @@ public class BridgeRegressionTest {
         check("an old return receipt cannot clear a later loan of the same book", () -> {
             newCard("123456", false);
             mount(SID, INFO);
-            exec("DELETE FROM book_loans WHERE book_code = 2562");
+            freeCopy(2562);
             String own = "Bearer " + BridgeServer.newStudentSession(SID);
             long now = System.currentTimeMillis() / 1000L;
             String borrow1 = bookReceipt(0x31, 0x02, 0x0A02, now - 20);
@@ -2296,6 +2296,51 @@ public class BridgeRegressionTest {
             assertEquals("null", String.valueOf(BridgeServer.bookReceiptRejection(now, now, now - 1)));
             assertEquals("REPLAYED_RECEIPT", BridgeServer.bookReceiptRejection(now, now, now));
             assertEquals("STALE_RECEIPT", BridgeServer.bookReceiptRejection(now - 301, now, 0));
+        });
+        check("a signed receipt cannot take over or close another student's loan, nor add a book to the library", () -> {
+            newCard("123456", false);
+            mount(SID, INFO);
+            String own = "Bearer " + BridgeServer.newStudentSession(SID);
+            long now = System.currentTimeMillis() / 1000L;
+            freeCopy(2563);
+            exec("UPDATE book_loans SET borrowed = 1, student_id = 'CT070318', timestamp_seconds = " + (now - 100)
+                    + " WHERE book_code = 2563");
+            assertHas(http("POST", "/api/books", bookBody(2563, now - 5, bookReceipt(0x31, 0x02, 2563, now - 5), true), own),
+                    "409|", "BOOK_ON_LOAN");
+            assertHas(http("POST", "/api/books", bookBody(2563, now - 4, bookReceipt(0x32, 0x01, 2563, now - 4), false), own),
+                    "409|", "NOT_BORROWER");
+            DatabaseManager.BookRecord kept = DatabaseManager.getBookByCode(2563);
+            assertTrue("the loan is untouched", kept.borrowed && "CT070318".equals(kept.studentId)
+                    && kept.timestampSeconds == now - 100);
+            exec("DELETE FROM book_loans WHERE book_code = 2564");
+            assertHas(http("POST", "/api/books", bookBody(2564, now - 5, bookReceipt(0x31, 0x02, 2564, now - 5), true), own),
+                    "404|", "BOOK_NOT_FOUND");
+            assertTrue("no book was added", DatabaseManager.getBookByCode(2564) == null);
+            // Edge: a book already lent to this student is not lent again, a free one is not returned, and the
+            // rightful borrower still returns theirs. The chip signs a return only for a book it holds.
+            freeCopy(2563);
+            bookReceipt(0x31, 0x02, 2563, now - 4);
+            assertHas(http("POST", "/api/books", bookBody(2563, now - 3, bookReceipt(0x32, 0x01, 2563, now - 3), false), own),
+                    "409|", "NOT_BORROWER");
+            String lent = bookReceipt(0x31, 0x02, 2563, now - 2);
+            bookReceipt(0x32, 0x01, 2563, now - 2);
+            String again = bookReceipt(0x31, 0x02, 2563, now - 1);
+            assertHas(http("POST", "/api/books", bookBody(2563, now - 2, lent, true), own), "200|");
+            assertHas(http("POST", "/api/books", bookBody(2563, now - 1, again, true), own), "409|", "ALREADY_BORROWED");
+            assertHas(http("POST", "/api/books", bookBody(2563, now, bookReceipt(0x32, 0x01, 2563, now), false), own), "200|");
+            assertTrue("returned", !DatabaseManager.getBookByCode(2563).borrowed);
+            // A copy kept for a waiting request is not lent past the counter
+            freeCopy(2563);
+            exec("UPDATE book_loans SET book_title = 'Held copy test', author = 'Held' WHERE book_code = 2563");
+            String asked = http("POST", "/api/library/requests", "{\"bookCodes\":[2563]}", own);
+            assertHas(asked, "200|");
+            try {
+                assertHas(http("POST", "/api/books", bookBody(2563, now, bookReceipt(0x31, 0x02, 2563, now), true), own),
+                        "409|", "BOOK_HELD");
+            } finally {
+                http("POST", "/api/library/requests/cancel", "{\"requestId\":" + asked.replaceAll("(?s).*\"requestId\":(\\d+).*", "$1") + "}", own);
+                exec("DELETE FROM book_loans WHERE book_code = 2563");
+            }
         });
         check("a student asks for several books on the phone and the counter lends them after a card tap", () -> {
             newCard("123456", false);
@@ -3319,6 +3364,13 @@ public class BridgeRegressionTest {
         String r = apdu(String.format("%02X%02X%02X0006%04X%08X", 0x80, ins, p1, bookCode, ts));
         assertSw("9000", r);
         return r.substring(0, r.length() - 4);
+    }
+
+    /** Puts one copy in the library that nobody has borrowed. */
+    private static void freeCopy(int bookCode) throws Exception {
+        exec("DELETE FROM book_loans WHERE book_code = " + bookCode);
+        exec("INSERT INTO book_loans (book_code, book_title, author, borrowed, timestamp_seconds) VALUES ("
+                + bookCode + ", 'T', 'A', 0, 0)");
     }
 
     private static String bookBody(int bookCode, long ts, String sig, boolean borrowed) {

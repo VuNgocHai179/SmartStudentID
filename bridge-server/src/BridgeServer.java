@@ -1252,8 +1252,6 @@ public class BridgeServer {
                 String body = readBody(exchange);
                 int bookCode = extractJsonInt(body, "bookCode", 0x0102);
                 String studentId = extractJsonString(body, "studentId");
-                String bookTitle = extractJsonString(body, "bookTitle");
-                String author = extractJsonString(body, "author");
                 boolean borrowed = extractJsonBoolean(body, "borrowed", false);
                 long ts = extractJsonLong(body, "timestampSeconds", System.currentTimeMillis() / 1000L);
                 String sigHex = extractJsonString(body, "rsaSignatureHex");
@@ -1288,21 +1286,35 @@ public class BridgeServer {
                     return;
                 }
 
-                // A receipt is accepted only while fresh and only if it is newer than the last one stored for the
-                // book, so an old return receipt cannot be sent again to clear a later loan
-                String staleReason = bookReceiptRejection(ts, System.currentTimeMillis() / 1000L,
-                        DatabaseManager.getBookLoanTimestamp(bookCode));
+                long dueTs = borrowed ? (ts + 14L * 86400L) : 0L;
+                String staleReason;
+                String[] loanError = null;
+                boolean ok = false;
+                // DatabaseManager locks on its class: held here so no other loan lands between the check and the write
+                synchronized (DatabaseManager.class) {
+                    // A receipt is accepted only while fresh and only if it is newer than the last one stored for the
+                    // book, so an old return receipt cannot be sent again to clear a later loan
+                    staleReason = bookReceiptRejection(ts, System.currentTimeMillis() / 1000L,
+                            DatabaseManager.getBookLoanTimestamp(bookCode));
+                    if (staleReason == null) {
+                        DatabaseManager.BookRecord book = DatabaseManager.getBookByCode(bookCode);
+                        loanError = bookLoanRejection(book, targetSid, borrowed);
+                        if (loanError == null) {
+                            ok = DatabaseManager.updateBookLoan(bookCode, targetSid, book.bookTitle, book.author,
+                                    borrowed, ts, dueTs, sigHex, true);
+                        }
+                    }
+                }
                 if (staleReason != null) {
                     sendJson(exchange, 409, "{\"saved\":false,\"errorCode\":\"" + staleReason
                             + "\",\"message\":\"Biên nhận thư viện đã cũ hoặc đã dùng rồi.\"}");
                     return;
                 }
-
-                long dueTs = borrowed ? (ts + 14L * 86400L) : 0L;
-                boolean ok = DatabaseManager.updateBookLoan(
-                        bookCode,
-                        targetSid,
-                        bookTitle, author, borrowed, ts, dueTs, sigHex, true);
+                if (loanError != null) {
+                    sendJson(exchange, "BOOK_NOT_FOUND".equals(loanError[0]) ? 404 : 409, "{\"saved\":false,\"errorCode\":\""
+                            + loanError[0] + "\",\"message\":\"" + escapeJson(loanError[1]) + "\"}");
+                    return;
+                }
                 if (ok) {
                     libraryEventId = System.currentTimeMillis();
                 }
@@ -4453,6 +4465,24 @@ public class BridgeServer {
     static String bookReceiptRejection(long receiptTs, long nowSec, long lastStoredTs) {
         if (receiptTs <= 0 || Math.abs(nowSec - receiptTs) > BOOK_RECEIPT_MAX_AGE_SEC) return "STALE_RECEIPT";
         if (receiptTs <= lastStoredTs) return "REPLAYED_RECEIPT";
+        return null;
+    }
+
+    /**
+     * Why the library refuses this loan or return, as {errorCode, message}, or null when it may be recorded. The same
+     * rules as the counter: a listed book, free and not held to borrow it, and lent to this student to return it.
+     */
+    static String[] bookLoanRejection(DatabaseManager.BookRecord book, String studentId, boolean borrow) {
+        if (book == null) return new String[]{"BOOK_NOT_FOUND", "Không tìm thấy sách trong thư viện."};
+        boolean mine = book.borrowed && studentId.trim().equalsIgnoreCase(book.studentId);
+        if (!borrow) {
+            return mine ? null : new String[]{"NOT_BORROWER", "Bạn không đứng tên mượn cuốn sách này."};
+        }
+        if (mine) return new String[]{"ALREADY_BORROWED", "Bạn đang mượn cuốn sách này rồi."};
+        if (book.borrowed) return new String[]{"BOOK_ON_LOAN", "Sách đang có người khác mượn."};
+        if (DatabaseManager.libraryRequestHolding(book.bookCode, System.currentTimeMillis() / 1000L) != 0) {
+            return new String[]{"BOOK_HELD", "Cuốn này đang được giữ cho một yêu cầu mượn."};
+        }
         return null;
     }
 
