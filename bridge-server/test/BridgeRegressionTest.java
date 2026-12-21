@@ -2405,6 +2405,28 @@ public class BridgeRegressionTest {
             assertEquals("0", String.valueOf(BridgeServer.challengeRetryAfterMs("10.0.0.1", t + 60_000)));
             loginChallenges().clear();
         });
+        check("the phone cannot set a card or wallet PIN back to the default", () -> {
+            walletCard(0);
+            mount(SID, INFO);
+            String own = "Bearer " + BridgeServer.newStudentSession(SID);
+            for (String select : new String[]{SELECT_CAMPUS, SELECT_WALLET}) {
+                assertSw("9000", apdu(select));
+                assertSw("9000", apdu("8010000006313233343536"));
+                assertSw("9000", apdu("801100000E0631323334353606363534333231"));
+                assertSw("9000", apdu("8010000006363534333231"));
+                // The same command with a trailing Le byte or in the extended form is still a PIN change
+                for (String change : new String[]{"801100000E0636353433323106313233343536",
+                        "801100000E063635343332310631323334353600", "8011000000000E0636353433323106313233343536"}) {
+                    assertHas(http("POST", "/api/apdu", "{\"apdu\":\"" + change + "\"}", own), "400|", "WEAK_PIN");
+                }
+                // The refused commands never reached the chip: the PIN is still the student's own
+                assertSw("9000", apdu("8010000006363534333231"));
+                // Edge: another new PIN goes through
+                assertHas(http("POST", "/api/apdu", "{\"apdu\":\"801100000E0636353433323106323436383130\"}", own),
+                        "200|", "\"sw\":\"9000\"");
+            }
+            assertTrue("console form", BridgeServer.readerInputError("CHANGE_PIN", "654321", "123456", "", null) != null);
+        });
         check("a student asks for several books on the phone and the counter lends them after a card tap", () -> {
             newCard("123456", false);
             mount(SID, INFO);

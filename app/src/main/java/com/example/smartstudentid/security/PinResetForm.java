@@ -16,8 +16,8 @@ public final class PinResetForm {
         if (!CardPin.isValid(newPin)) {
             return CardPin.FORMAT_ERROR;
         }
-        if ("123456".equals(newPin)) {
-            return "Không dùng lại mã PIN mặc định 123456. Hãy chọn mã PIN khác.";
+        if (CardPin.DEFAULT_PIN.equals(newPin)) {
+            return CardPin.DEFAULT_PIN_ERROR;
         }
         if (!newPin.equals(confirmPin)) {
             return "Hai lần nhập mã PIN mới không khớp.";

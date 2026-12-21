@@ -379,6 +379,10 @@ public class BridgeServer {
                 sendJson(exchange, 403, "{\"errorCode\":\"ISSUER_ONLY\",\"message\":\"Lệnh này chỉ máy chủ phát hành thẻ được gửi.\"}");
                 return;
             }
+            if (setsDefaultPin(cmdBytes)) {
+                sendJson(exchange, 400, "{\"errorCode\":\"WEAK_PIN\",\"message\":\"" + DEFAULT_PIN_REFUSED + "\"}");
+                return;
+            }
             // Before login only the card challenge may be run; every other command needs the session of the
             // student whose card is on the reader (or an admin session)
             if (!isPreLoginApdu(cmdBytes) && !hasValidAdminSession(exchange)) {
@@ -4321,7 +4325,7 @@ public class BridgeServer {
     }
 
     /** Why the request must not reach the card, or null. A badly typed PIN or PUK never uses up a try. */
-    private static String readerInputError(String action, String pin, String newPin, String puk, String[] profile) {
+    static String readerInputError(String action, String pin, String newPin, String puk, String[] profile) {
         if ("STATUS".equals(action) || "AUTH".equals(action)) return null;
         if ("UNBLOCK".equals(action)) {
             return puk.matches("[0-9]{8}") ? null : "Mã PUK phải gồm đúng 8 chữ số.";
@@ -4332,6 +4336,7 @@ public class BridgeServer {
         if (!pin.matches(CARD_PIN_PATTERN)) return "Mã PIN hiện tại phải gồm đúng 6 chữ số.";
         if ("CHANGE_PIN".equals(action)) {
             if (!newPin.matches(CARD_PIN_PATTERN)) return "Mã PIN mới phải gồm đúng 6 chữ số.";
+            if (newPin.equals(DEFAULT_PIN)) return DEFAULT_PIN_REFUSED;
             return newPin.equals(pin) ? "Mã PIN mới phải khác mã PIN hiện tại." : null;
         }
         if ("WRITE".equals(action)) {
@@ -4547,6 +4552,23 @@ public class BridgeServer {
         if (ins == 0x13) return cmd[2] == 0x01 || cmd[2] == 0x02;
         if (ins == 0x14) return cmd.length >= 21 && (cmd[4] & 0xFF) == 16 && cmd.length <= 22;
         return false;
+    }
+
+    private static final String DEFAULT_PIN_REFUSED = "Không dùng lại mã PIN mặc định 123456. Hãy chọn mã PIN khác.";
+
+    /** True for a CHANGE PIN (INS 11, both applets) whose new PIN is the one every card is issued with. */
+    static boolean setsDefaultPin(byte[] cmd) {
+        if (cmd == null || cmd.length < 2 || (cmd[1] & 0xFF) != 0x11) return false;
+        byte[] data;
+        try {
+            data = new CommandAPDU(cmd).getData();
+        } catch (IllegalArgumentException e) {
+            return false;
+        }
+        int at = data.length > 0 ? 1 + (data[0] & 0xFF) : 0;
+        if (at == 0 || at >= data.length) return false;
+        int end = Math.min(data.length, at + 1 + (data[at] & 0xFF));
+        return DEFAULT_PIN.equals(new String(data, at + 1, end - at - 1, StandardCharsets.US_ASCII));
     }
 
     static boolean isIssuerOnlyApdu(byte[] cmd) {

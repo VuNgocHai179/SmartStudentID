@@ -28,6 +28,7 @@ import com.example.smartstudentid.optimization.ApduThreadPool;
 import com.example.smartstudentid.optimization.LocalCacheManager;
 import com.example.smartstudentid.security.BaseSecureActivity;
 import com.example.smartstudentid.security.CardPin;
+import com.example.smartstudentid.security.PinStatusCheck;
 import com.example.smartstudentid.security.EncryptedCacheManager;
 import com.example.smartstudentid.security.PinSessionManager;
 import com.example.smartstudentid.security.RsaCardVerifier;
@@ -428,31 +429,15 @@ public class LoginPinActivity extends BaseSecureActivity {
                     if (!pinResp.isSuccess()) {
                         return new LoginAttemptOutcome(false, pinResp, null, false, null, null, challengeOk);
                     }
-                    boolean mustChange = cachedRec != null && cachedRec.isMustChangePin();
-                    String blockedStatus = null;
-                    if (sid != null && !sid.isEmpty()) {
-                        ApduClient.HttpJsonResult pinSt = client.fetchCardPinStatus(sid);
-                        if (pinSt.isOk()) {
-                            try {
-                                com.google.gson.JsonObject obj = com.google.gson.JsonParser.parseString(pinSt.body).getAsJsonObject();
-                                if (obj.has("mustChangePin") && !obj.get("mustChangePin").isJsonNull()) {
-                                    mustChange = obj.get("mustChangePin").getAsBoolean();
-                                }
-                                if (obj.has("cardStatus") && !obj.get("cardStatus").isJsonNull()) {
-                                    String st = obj.get("cardStatus").getAsString();
-                                    if ("REVOKED".equalsIgnoreCase(st) || "EXPIRED".equalsIgnoreCase(st)
-                                            || "PIN_LOCKED".equalsIgnoreCase(st)) {
-                                        blockedStatus = st;
-                                    }
-                                }
-                            } catch (Exception ignored) {
-                            }
-                        }
+                    PinStatusCheck status = PinStatusCheck.of(client.fetchCardPinStatus(
+                            sid != null && !sid.isEmpty() ? sid : client.fetchActiveReaderStudentId()), pin);
+                    if (status.error != null) {
+                        return LoginAttemptOutcome.cardNotReached(status.error);
                     }
                     LocalCacheManager.ProfileLoadResult wrap = cachedRec != null
                             ? new LocalCacheManager.ProfileLoadResult(cachedRec, true, 0, unlockMs)
                             : localCacheManager.fetchStudentProfileFromCard(pin);
-                    return new LoginAttemptOutcome(blockedStatus == null, pinResp, wrap, mustChange, blockedStatus, null, challengeOk);
+                    return new LoginAttemptOutcome(status.blockedStatus == null, pinResp, wrap, status.mustChangePin, status.blockedStatus, null, challengeOk);
                 }, (outcome, mainBlockedMs, totalMs) -> {
                     isSubmittingPin = false;
                     if (isFinishing() || isDestroyed()) return;
@@ -559,30 +544,13 @@ public class LoginPinActivity extends BaseSecureActivity {
             if (avatarBytes != null && avatarBytes.length > 0) {
                 encryptedCacheManager.saveAvatarBytes(avatarBytes);
             }
-            boolean mustChangePin = false;
-            String blockedStatus = null;
-            if (loadResult != null && loadResult.getRecord() != null) {
-                StudentCardRecord loadedRec = loadResult.getRecord();
-                mustChangePin = loadedRec.isMustChangePin();
-                ApduClient.HttpJsonResult pinSt = client.fetchCardPinStatus(loadedRec.getStudentId());
-                if (pinSt.isOk()) {
-                    try {
-                        com.google.gson.JsonObject obj = com.google.gson.JsonParser.parseString(pinSt.body).getAsJsonObject();
-                        if (obj.has("mustChangePin") && !obj.get("mustChangePin").isJsonNull()) {
-                            mustChangePin = obj.get("mustChangePin").getAsBoolean();
-                        }
-                        if (obj.has("cardStatus") && !obj.get("cardStatus").isJsonNull()) {
-                            String st = obj.get("cardStatus").getAsString();
-                            if ("REVOKED".equalsIgnoreCase(st) || "EXPIRED".equalsIgnoreCase(st)
-                                    || "PIN_LOCKED".equalsIgnoreCase(st)) {
-                                blockedStatus = st;
-                            }
-                        }
-                    } catch (Exception ignored) {
-                    }
-                }
+            StudentCardRecord loadedRec = loadResult.getRecord();
+            PinStatusCheck status = PinStatusCheck.of(client.fetchCardPinStatus(
+                    loadedRec != null ? loadedRec.getStudentId() : client.fetchActiveReaderStudentId()), pin);
+            if (status.error != null) {
+                return LoginAttemptOutcome.cardNotReached(status.error);
             }
-            return new LoginAttemptOutcome(blockedStatus == null, pinResp, loadResult, mustChangePin, blockedStatus, null, challengeOk);
+            return new LoginAttemptOutcome(status.blockedStatus == null, pinResp, loadResult, status.mustChangePin, status.blockedStatus, null, challengeOk);
         }, (outcome, mainBlockedMs, totalMs) -> {
             isSubmittingPin = false;
             if (isFinishing() || isDestroyed()) return;

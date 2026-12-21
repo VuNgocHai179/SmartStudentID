@@ -1314,18 +1314,9 @@ public class SecurityOptLabFragment extends Fragment {
             String oldPin = etOldPin.getText() != null ? etOldPin.getText().toString().trim() : "";
             String newPin = etNewPin.getText() != null ? etNewPin.getText().toString().trim() : "";
             String confirmPin = etConfirmNewPin.getText() != null ? etConfirmNewPin.getText().toString().trim() : "";
-            if (!CardPin.isValid(oldPin) || !CardPin.isValid(newPin)) {
-                tvError.setText(CardPin.FORMAT_ERROR);
-                tvError.setVisibility(View.VISIBLE);
-                return;
-            }
-            if (!newPin.equals(confirmPin)) {
-                tvError.setText("Hai lần nhập mã PIN Ví mới không khớp!");
-                tvError.setVisibility(View.VISIBLE);
-                return;
-            }
-            if (newPin.equals(oldPin)) {
-                tvError.setText("Mã PIN Ví mới phải khác mã PIN Ví hiện tại!");
+            String error = CardPin.changeError(oldPin, newPin, confirmPin);
+            if (error != null) {
+                tvError.setText(error);
                 tvError.setVisibility(View.VISIBLE);
                 return;
             }
