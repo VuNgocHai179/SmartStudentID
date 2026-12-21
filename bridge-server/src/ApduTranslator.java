@@ -31,10 +31,10 @@ final class ApduTranslator {
         int p1 = cmdBytes[2] & 0xFF;
         if (cla == 0x00 && ins == 0xA4) {
             String cmdHex = bytesToHex(cmdBytes);
-            if (cmdHex.contains(BridgeServer.VirtualSmartCardEmulator.WALLET_AID_HEX)) {
+            if (cmdHex.contains(VirtualSmartCardEmulator.WALLET_AID_HEX)) {
                 return new String[]{"SELECT BankWalletApplet (...07 01)", "SELECT"};
             }
-            if (cmdHex.contains(BridgeServer.VirtualSmartCardEmulator.CAMPUS_AID_HEX)) {
+            if (cmdHex.contains(VirtualSmartCardEmulator.CAMPUS_AID_HEX)) {
                 return new String[]{"SELECT SmartCampusApplet (...06 01)", "SELECT"};
             }
             return new String[]{"SELECT Applet (0xA4)", "SELECT"};
@@ -150,10 +150,10 @@ final class ApduTranslator {
 
         if (cla == 0x00 && ins == 0xA4) {
             String aidHex = bytesToHex(cdata);
-            if (aidHex.contains(BridgeServer.VirtualSmartCardEmulator.WALLET_AID_HEX)) {
+            if (aidHex.contains(VirtualSmartCardEmulator.WALLET_AID_HEX)) {
                 return "Chọn applet Ví điện tử BankWalletApplet (AID ...07 01)";
             }
-            if (aidHex.contains(BridgeServer.VirtualSmartCardEmulator.CAMPUS_AID_HEX)) {
+            if (aidHex.contains(VirtualSmartCardEmulator.CAMPUS_AID_HEX)) {
                 return "Chọn applet Thẻ Sinh Viên SmartCampusApplet (AID ...06 01)";
             }
             return "Chọn ứng dụng (Applet) có AID " + aidHex;
@@ -274,7 +274,7 @@ final class ApduTranslator {
                 String aidHex = (cmdBytes.length >= 5 + lc && lc > 0)
                         ? bytesToHex(Arrays.copyOfRange(cmdBytes, 5, 5 + lc))
                         : "";
-                String flagText = aidHex.contains(BridgeServer.VirtualSmartCardEmulator.WALLET_AID_HEX)
+                String flagText = aidHex.contains(VirtualSmartCardEmulator.WALLET_AID_HEX)
                         ? (flag == 1 ? "Ví sẵn sàng" : "Ví đang khóa")
                         : (flag == 1 ? "Đã có hồ sơ" : "Chưa có hồ sơ");
                 return "Chọn Applet thành công — " + pinState + " • " + flagText;

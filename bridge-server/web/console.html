@@ -1,0 +1,479 @@
+<!DOCTYPE html><html lang='vi'><head><meta charset='UTF-8'>
+<meta name='viewport' content='width=device-width,initial-scale=1'>
+<title>Smart Student ID — Trạm Đầu Đọc PC</title>
+<style>
+{{console.css}}
+</style></head><body>
+<svg class='sprite' aria-hidden='true'>
+<symbol id='i-card' viewBox='0 0 24 24' fill='none' stroke='currentColor' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'><rect x='2.5' y='5' width='19' height='14' rx='2.5'/><path d='M6 10h4v4H6zM14 10h4M14 14h2.5'/></symbol>
+<symbol id='i-lock' viewBox='0 0 24 24' fill='none' stroke='currentColor' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'><rect x='4.5' y='10.5' width='15' height='10' rx='2.5'/><path d='M8 10.5V7.5a4 4 0 0 1 8 0v3M12 14.5v2'/></symbol>
+<symbol id='i-book' viewBox='0 0 24 24' fill='none' stroke='currentColor' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'><path d='M12 6.5C10 5 7 4.5 3 4.5v13c4 0 7 .5 9 2 2-1.5 5-2 9-2v-13c-4 0-7 .5-9 2zM12 6.500v13'/></symbol>
+<symbol id='i-qr' viewBox='0 0 24 24' fill='none' stroke='currentColor' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'><path d='M4 4h6v6H4zM14 4h6v6h-6zM4 14h6v6H4zM14 14h2.500v2.500M20 14v6h-3M14 20h.01'/></symbol>
+<symbol id='i-db' viewBox='0 0 24 24' fill='none' stroke='currentColor' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'><ellipse cx='12' cy='5.5' rx='8' ry='3'/><path d='M4 5.500v13c0 1.7 3.6 3 8 3s8-1.3 8-3v-13M4 12c0 1.7 3.6 3 8 3s8-1.3 8-3'/></symbol>
+<symbol id='i-pulse' viewBox='0 0 24 24' fill='none' stroke='currentColor' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'><path d='M3 12h4l3-8 4 16 3-8h4'/></symbol>
+<symbol id='i-out' viewBox='0 0 24 24' fill='none' stroke='currentColor' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'><path d='M10 4H5v16h5M15 8l4 4-4 4M19 12H9'/></symbol>
+<symbol id='i-chip' viewBox='0 0 34 26'><rect x='.5' y='.5' width='33' height='25' rx='5' fill='#fcd34d' stroke='currentColor' stroke-opacity='.45'/><path d='M0 9h11v8H0M34 9H23v8h11M11 0v26M23 0v26' fill='none' stroke='currentColor' stroke-opacity='.45'/></symbol>
+<symbol id='i-eeprom' viewBox='0 0 24 24' fill='none' stroke='currentColor' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'><rect x='6' y='6' width='12' height='12' rx='2'/><rect x='9.5' y='9.5' width='5' height='5' rx='1'/><path d='M9 2v4M15 2v4M9 18v4M15 18v4M2 9h4M2 15h4M18 9h4M18 15h4'/></symbol>
+</svg>
+<!-- HỘP THOẠI ĐĂNG NHẬP -->
+<div id='staffLoginModal' class='auth-overlay'>
+<div class='auth-shell'>
+  <div class='auth-hero'>
+    <div class='brand'><div class='brand-ico'><svg class='ico' aria-hidden='true'><use href='#i-card'/></svg></div><div><div class='brand-title'>Smart Student ID</div><div class='brand-sub'>Trạm đầu đọc PC</div></div></div>
+    <div><h2>Quản trị thẻ sinh viên thông minh</h2><p>Phát hành, quản lý và giám sát thẻ sinh viên Java Card cùng ví điện tử, thư viện và điểm danh trên một trạm duy nhất.</p>
+    <ul class='auth-points'><li>Phát hành và cấp lại thẻ, khóa / mở khóa bằng PUK</li><li>Xác thực thẻ bằng chữ ký RSA, hồ sơ mã hóa trên chip</li><li>Giám sát APDU và cơ sở dữ liệu theo thời gian thực</li></ul></div>
+    <div class='auth-foot'>Chỉ dành cho cán bộ quản trị được cấp tài khoản.</div>
+  </div>
+  <div class='auth-card'>
+    <h1 class='auth-title'>Đăng nhập quản trị</h1>
+    <p class='auth-lead'>Quản trị viên dùng tài khoản quản trị; kỹ thuật viên dùng tài khoản kỹ thuật để mở công cụ kỹ thuật.</p>
+    <div id='webLoginErr' class='auth-err' role='alert'></div>
+    <label class='field'>Tên đăng nhập<input id='webLoginUser' class='ctl' type='text' autocomplete='username' onkeydown="if(event.key==='Enter')document.getElementById('webLoginPass').focus()"/></label>
+    <label class='field'>Mật khẩu<input id='webLoginPass' class='ctl' type='password' autocomplete='current-password' onkeydown="if(event.key==='Enter')doStaffLogin()"/></label>
+    <button class='btn-primary' onclick='doStaffLogin()'>Đăng nhập</button>
+  </div>
+</div>
+</div>
+<div id='kioskTapModal' class='cell-modal-overlay' role='dialog' aria-modal='true' aria-labelledby='kioskTapTitle'>
+  <div class='cell-modal-card kiosk-tap-card'>
+    <div id='kioskTapIco' class='kiosk-tap-ico' aria-hidden='true'>💳</div>
+    <h2 id='kioskTapTitle' class='panel-title'>Mời đặt thẻ lên đầu đọc</h2>
+    <div id='kioskTapSub' class='panel-sub'></div>
+    <div id='kioskTapErr' class='kiosk-tap-err' role='alert'></div>
+    <div class='row' style='justify-content:center;gap:10px;margin-top:14px;'><button class='btn-soft' onclick='kioskTapClose()'>Huỷ</button></div>
+  </div>
+</div>
+<div id='cellInspectorModal' class='cell-modal-overlay' onclick="if(event.target===this)closeCellModal()">
+  <div class='cell-modal-card'>
+    <div class='panel-head'>
+      <div><h2 id='cellModalTitle' class='panel-title'>Chi tiết giá trị ô</h2><div id='cellModalMeta' class='panel-sub'></div></div>
+      <div class='row'><button class='btn-soft' onclick='copyCellModalText()'>Sao chép</button><button class='btn-primary' onclick='closeCellModal()'>Đóng</button></div>
+    </div>
+    <div id='cellModalPreviewWrap' class='cell-preview' style='display:none;'><img id='cellModalImg' alt='Ảnh xem trước'/></div>
+    <pre id='cellModalContent'></pre>
+  </div>
+</div>
+<div class='app'>
+<aside class='side'>
+  <div class='brand'><div class='brand-ico'><svg class='ico' aria-hidden='true'><use href='#i-card'/></svg></div><div><div class='brand-title'>Smart Student ID</div><div class='brand-sub'>Trạm đầu đọc PC</div></div></div>
+  <nav class='tab-bar' aria-label='Chức năng'>
+    <button id='tab-btn-home' class='tab-btn nav-home' onclick="switchTab('home')"><svg class='ico' aria-hidden='true'><use href='#i-home'/></svg><span>Tổng quan</span></button>
+    <button type='button' class='nav-top' data-group='Quản lý thẻ' onclick="switchTab('manage')"><svg class='ico' aria-hidden='true'><use href='#i-list'/></svg><span>Quản lý thẻ</span></button>
+    <button type='button' class='nav-top' data-group='Đầu đọc &amp; chip' onclick="switchTab('cards')"><svg class='ico' aria-hidden='true'><use href='#i-card'/></svg><span>Đầu đọc &amp; chip</span></button>
+    <button type='button' class='nav-top' data-group='Dịch vụ' onclick="switchTab('kiosk')"><svg class='ico' aria-hidden='true'><use href='#i-book'/></svg><span>Dịch vụ</span></button>
+    <button type='button' class='nav-top' data-group='Hệ thống' onclick="switchTab('database')"><svg class='ico' aria-hidden='true'><use href='#i-db'/></svg><span>Hệ thống</span></button>
+    <button type='button' class='nav-top' data-group='Công cụ kỹ thuật' onclick="switchTab('eeprom')"><svg class='ico' aria-hidden='true'><use href='#i-eeprom'/></svg><span>Công cụ kỹ thuật</span></button>
+  </nav>
+  <div class='staff-box'>
+    <div id='staffAvatar' class='staff-avatar' aria-hidden='true'></div>
+    <div id='staffInfoPill' class='role-pill' style='display:none;'></div>
+    <button id='btnWebChangePw' class='icon-btn' style='display:none;' title='Đổi mật khẩu' aria-label='Đổi mật khẩu' onclick='admOpenChangePassword()'><svg class='ico' aria-hidden='true'><use href='#i-key'/></svg></button>
+    <button id='btnWebLogout' class='icon-btn' style='display:none;' title='Đăng xuất' aria-label='Đăng xuất' onclick='doStaffLogout()'><svg class='ico' aria-hidden='true'><use href='#i-out'/></svg></button>
+  </div>
+</aside>
+<div class='main'>
+<div class='page-body'>
+<aside class='subnav' aria-label='Mục con'>
+    <div class='nav-group' data-label='Quản lý thẻ'><div class='nav-label'>Quản lý thẻ</div><div class='nav-menu'>
+      <button id='tab-btn-manage' class='tab-btn' onclick="switchTab('manage')"><svg class='ico' aria-hidden='true'><use href='#i-list'/></svg><span>Quản lý thẻ</span></button>
+      <button id='tab-btn-issue' class='tab-btn' onclick="switchTab('issue')"><svg class='ico' aria-hidden='true'><use href='#i-plus'/></svg><span>Phát hành thẻ</span></button>
+      <button id='tab-btn-audit' class='tab-btn' onclick="switchTab('audit')"><svg class='ico' aria-hidden='true'><use href='#i-book'/></svg><span>Nhật ký quản trị</span></button>
+    </div></div>
+    <div class='nav-group' data-label='Đầu đọc & chip'><div class='nav-label'>Đầu đọc & chip</div><div class='nav-menu'>
+      <button id='tab-btn-cards' class='tab-btn active' onclick="switchTab('cards')"><svg class='ico' aria-hidden='true'><use href='#i-card'/></svg><span>Đầu đọc thẻ</span></button>
+      <button id='tab-btn-chip' class='tab-btn' onclick="switchTab('chip')"><svg class='ico' aria-hidden='true'><use href='#i-lock'/></svg><span>Thẻ trên đầu đọc</span></button>
+    </div></div>
+    <div class='nav-group' data-label='Dịch vụ'><div class='nav-label'>Dịch vụ</div><div class='nav-menu'>
+      <button id='tab-btn-kiosk' class='tab-btn' onclick="switchTab('kiosk')"><svg class='ico' aria-hidden='true'><use href='#i-book'/></svg><span>Quầy thư viện</span><span id='tabBadgeKiosk' class='tab-badge'>0/5</span></button>
+      <button id='tab-btn-attendance' class='tab-btn' onclick="switchTab('attendance')"><svg class='ico' aria-hidden='true'><use href='#i-qr'/></svg><span>Điểm danh QR</span><span id='tabBadgeAtt' class='tab-badge' style='display:none;'>Đang mở</span></button>
+    </div></div>
+    <div class='nav-group' data-label='Hệ thống'><div class='nav-label'>Hệ thống</div><div class='nav-menu'>
+      <button id='tab-btn-database' class='tab-btn' onclick="switchTab('database')"><svg class='ico' aria-hidden='true'><use href='#i-db'/></svg><span>Cơ sở dữ liệu</span><span id='tabBadgeDb' class='tab-badge'>0</span></button>
+    </div></div>
+    <div class='nav-group' data-label='Công cụ kỹ thuật'><div class='nav-label'>Công cụ kỹ thuật</div><div class='nav-menu'>
+      <button id='tab-btn-eeprom' class='tab-btn' onclick="switchTab('eeprom')"><svg class='ico' aria-hidden='true'><use href='#i-eeprom'/></svg><span>Bộ nhớ chip</span></button>
+      <button id='tab-btn-jcide' class='tab-btn' onclick="switchTab('jcide')"><svg class='ico' aria-hidden='true'><use href='#i-card'/></svg><span>Kịch bản JCIDE</span></button>
+      <button id='tab-btn-sqlite' class='tab-btn' onclick="switchTab('sqlite')"><svg class='ico' aria-hidden='true'><use href='#i-db'/></svg><span>Trình duyệt SQLite</span></button>
+      <button id='tab-btn-monitor' class='tab-btn' onclick="toggleApduPopup()"><svg class='ico' aria-hidden='true'><use href='#i-pulse'/></svg><span>Giám sát APDU</span><span id='tabBadgeApdu' class='tab-badge'>0</span></button>
+    </div></div>
+</aside>
+<div class='page-main'>
+<header class='topbar'>
+  <div class='topbar-l'><div class='crumb'>Smart Student ID <i>/</i> <span id='pageCrumb'></span></div><h1 id='pageTitle' class='page-title'>Đầu đọc thẻ</h1></div>
+  <div class='topbar-r'><div id='topActiveCardBadge' class='top-pill none'>Đang đọc thẻ...</div></div>
+</header>
+<main class='main-wrap'>
+<svg class='sprite' aria-hidden='true'>
+<symbol id='i-plus' viewBox='0 0 24 24' fill='none' stroke='currentColor' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'><rect x='3' y='3' width='18' height='18' rx='4'/><path d='M12 8v8M8 12h8'/></symbol>
+<symbol id='i-home' viewBox='0 0 24 24' fill='none' stroke='currentColor' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'><path d='M3 10.5 12 3l9 7.5'/><path d='M5 9.5V20h5v-6h4v6h5V9.5'/></symbol>
+<symbol id='i-chev' viewBox='0 0 24 24' fill='none' stroke='currentColor' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'><path d='m6 9 6 6 6-6'/></symbol>
+<symbol id='i-list' viewBox='0 0 24 24' fill='none' stroke='currentColor' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'><path d='M9 6h11M9 12h11M9 18h11'/><circle cx='4.5' cy='6' r='1'/><circle cx='4.5' cy='12' r='1'/><circle cx='4.5' cy='18' r='1'/></symbol>
+<symbol id='i-key' viewBox='0 0 24 24' fill='none' stroke='currentColor' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'><circle cx='8' cy='15' r='4'/><path d='M11 12l9-9M17 6l3 3M15 8l2 2'/></symbol>
+</svg>
+<section id='tab-manage' class='tab-panel'>
+  <div class='panel-card'>
+    <div class='panel-head'>
+      <div><h2 class='panel-title'>Quản lý thẻ sinh viên</h2><div class='panel-sub'>Xem, nạp tiền, sửa thông tin, khóa/mở khóa bằng PUK, cấp lại và thu hồi thẻ</div></div>
+      <div class='row'><button class='btn-soft btn-sm' onclick='admOpenMerchantQr()'>QR thanh toán</button><button class='btn-primary btn-sm' onclick="switchTab('issue')">Phát hành thẻ mới</button></div>
+    </div>
+    <div class='stats adm-stats'>
+      <div class='stat-card'><div class='stat-lbl'>Tổng số thẻ</div><div class='stat-val' id='admCountALL'>-</div></div>
+      <div class='stat-card'><div class='stat-lbl'>Hoạt động</div><div class='stat-val' id='admCountACTIVE'>-</div></div>
+      <div class='stat-card'><div class='stat-lbl'>Khóa PIN</div><div class='stat-val' id='admCountPIN_LOCKED'>-</div></div>
+      <div class='stat-card'><div class='stat-lbl'>Thu hồi</div><div class='stat-val' id='admCountREVOKED'>-</div></div>
+      <div class='stat-card'><div class='stat-lbl'>Hết hạn</div><div class='stat-val' id='admCountEXPIRED'>-</div></div>
+    </div>
+    <div class='toolbar'>
+      <label class='field' style='flex:1 1 260px;'>Tìm kiếm<input id='admSearch' class='ctl' placeholder='MSSV, họ tên, lớp, khoa, serial' oninput='admRenderCards()'/></label>
+      <label class='field' style='width:180px;'>Trạng thái<select id='admFilter' class='ctl' onchange='admRenderCards()'><option value=''>Tất cả</option><option value='ACTIVE'>Hoạt động</option><option value='PIN_LOCKED'>Khóa PIN</option><option value='REVOKED'>Thu hồi</option><option value='EXPIRED'>Hết hạn</option></select></label>
+      <button class='btn-soft' onclick='admLoadCards()'>Làm mới</button>
+    </div>
+    <div class='table-wrap'><table><thead><tr><th>MSSV</th><th>Họ tên</th><th>Lớp / Khoa</th><th class='num'>Số dư ví</th><th>Trạng thái</th><th></th></tr></thead>
+    <tbody id='admCardsBody'></tbody></table></div>
+  </div>
+</section>
+<section id='tab-issue' class='tab-panel'>
+  <div class='panel-card'>
+    <div class='panel-head'><div><h2 class='panel-title'>Phát hành thẻ mới</h2><div class='panel-sub'>Chọn nơi ghi thẻ: thẻ trắng trên đầu đọc PC/SC, hoặc một thẻ ảo mới trong Ví thẻ ảo. PIN mặc định 123456.</div></div></div>
+    <div class='adm-issue'>
+      <div>
+        <div class='adm-grid'>
+          <label class='field'>Mã sinh viên<input id='admIssueSid' class='ctl' maxlength='20' placeholder='VD: CT060101'/></label>
+          <label class='field'>Họ và tên<input id='admIssueName' class='ctl' maxlength='60' oninput='admIssuePlaceholder()'/></label>
+          <label class='field'>Ngày sinh<input id='admIssueDob' class='ctl' type='date'/></label>
+          <label class='field'>Lớp<input id='admIssueClass' class='ctl' maxlength='30' placeholder='CT6A'/></label>
+          <label class='field'>Email nhận mã đặt lại PIN<input id='admIssueEmail' class='ctl' type='email' maxlength='120' placeholder='ten@gmail.com'/></label>
+          <label class='field'>Khoa<select id='admIssueDept' class='ctl'></select></label>
+          <label class='field'>Số dư ban đầu (đ)<input id='admIssueBalance' class='ctl' type='number' min='0' max='50000000' step='1000' value='0'/></label>
+        </div>
+        <div class='adm-act-row'><button id='admIssueBtn' class='btn-primary' onclick='admDoIssue(this)'>Phát hành thẻ</button><button class='btn-soft' onclick='admResetIssue()'>Nhập lại</button></div>
+        <div id='admIssueResult'></div>
+      </div>
+      <div>
+        <div class='lbl'>Ảnh thẻ</div>
+        <img id='admIssueAvatar' class='adm-avatar' alt='Ảnh thẻ'/>
+        <input id='admIssueFile' type='file' accept='image/*' onchange='admPickIssueAvatar(this)'/>
+        <div id='admIssueAvatarHint' class='panel-sub'>Ảnh được thu nhỏ thành WebP tối đa 8 KB. Không chọn ảnh thì dùng ảnh chữ cái tên.</div>
+      </div>
+    </div>
+  </div>
+</section>
+<section id='tab-audit' class='tab-panel'>
+  <div class='panel-card'>
+    <div class='panel-head'><div><h2 class='panel-title'>Nhật ký quản trị</h2><div class='panel-sub'>Hoạt động của cán bộ và của thẻ sinh viên</div></div></div>
+    <div class='toolbar'>
+      <label class='field' style='flex:1 1 220px;'>Mã sinh viên<input id='admAuditSid' class='ctl' placeholder='Để trống = tất cả'/></label>
+      <label class='field' style='width:140px;'>Số dòng<select id='admAuditLimit' class='ctl'><option>50</option><option>100</option><option>200</option></select></label>
+      <button class='btn-primary' onclick='admLoadAudit()'>Xem nhật ký</button>
+    </div>
+    <div class='table-wrap'><table><thead><tr><th>Thời gian</th><th>Người thực hiện</th><th>MSSV</th><th>Hoạt động</th><th>Chi tiết</th></tr></thead>
+    <tbody id='admAuditBody'></tbody></table></div>
+  </div>
+</section>
+<div id='admModal' class='adm-modal' onclick='if(event.target===this)admCloseModal()'>
+  <div class='adm-modal-card' role='dialog' aria-modal='true' aria-labelledby='admModalTitle'>
+    <div class='adm-modal-head'><h3 id='admModalTitle' class='panel-title'></h3><button class='btn-soft btn-sm' onclick='admCloseModal()'>Đóng</button></div>
+    <div id='admModalBody'></div>
+  </div>
+</div>
+<div id='admToast' class='adm-toast'></div>
+
+<!-- TAB: TỔNG QUAN -->
+<section id='tab-home' class='tab-panel'>
+  <div class='home-hero'>
+    <div class='home-hero-l'>
+      <div class='eyebrow'>Bảng điều khiển quản trị</div>
+      <h2 class='home-title'>Xin chào, <span id='homeHello'></span></h2>
+      <p class='home-lead'>Phát hành và quản lý thẻ sinh viên thông minh, theo dõi đầu đọc và các dịch vụ trong trường từ một nơi.</p>
+      <div class='row'><button class='btn-primary btn-lg' onclick="switchTab('issue')">Phát hành thẻ mới</button><button class='btn-soft btn-lg' onclick="switchTab('cards')">Chọn thẻ cho đầu đọc</button></div>
+    </div>
+    <div class='home-hero-r'><div class='eyebrow'>Thẻ trên đầu đọc</div><div id='homeReaderCard' class='home-reader'></div></div>
+  </div>
+  <div class='stats home-stats'>
+    <div class='stat-card'><div class='stat-lbl'>Thẻ đã phát hành</div><div id='homeStCards' class='stat-val'>–</div></div>
+    <div class='stat-card'><div class='stat-lbl'>Lượt điểm danh</div><div id='homeStAtt' class='stat-val'>–</div></div>
+    <div class='stat-card'><div class='stat-lbl'>Sách đang mượn</div><div id='homeStBooks' class='stat-val'>–</div></div>
+    <div class='stat-card'><div class='stat-lbl'>Bản ghi nhật ký</div><div id='homeStAudit' class='stat-val'>–</div></div>
+  </div>
+  <h3 class='home-sec-title'>Chức năng</h3>
+  <div class='home-tiles'>
+    <button type='button' class='home-tile' onclick="switchTab('manage')"><span class='tile-ico'><svg class='ico' aria-hidden='true'><use href='#i-list'/></svg></span><span><b>Quản lý thẻ</b><span>Tra cứu, nạp tiền, khóa/mở khóa, cấp lại và thu hồi thẻ</span></span></button>
+    <button type='button' class='home-tile' onclick="switchTab('issue')"><span class='tile-ico'><svg class='ico' aria-hidden='true'><use href='#i-plus'/></svg></span><span><b>Phát hành thẻ</b><span>Tạo hồ sơ sinh viên và ghi lên thẻ mới</span></span></button>
+    <button type='button' class='home-tile' onclick="switchTab('cards')"><span class='tile-ico'><svg class='ico' aria-hidden='true'><use href='#i-card'/></svg></span><span><b>Đầu đọc thẻ</b><span>Chọn thẻ sinh viên để gắn lên đầu đọc</span></span></button>
+    <button type='button' class='home-tile' onclick="switchTab('chip')"><span class='tile-ico'><svg class='ico' aria-hidden='true'><use href='#i-lock'/></svg></span><span><b>Thẻ trên đầu đọc</b><span>Kiểm tra PIN, đọc hồ sơ và xác thực RSA</span></span></button>
+    <button type='button' class='home-tile' onclick="switchTab('kiosk')"><span class='tile-ico'><svg class='ico' aria-hidden='true'><use href='#i-book'/></svg></span><span><b>Quầy thư viện</b><span>Mượn và trả sách bằng thẻ sinh viên</span></span></button>
+    <button type='button' class='home-tile' onclick="switchTab('attendance')"><span class='tile-ico'><svg class='ico' aria-hidden='true'><use href='#i-qr'/></svg></span><span><b>Điểm danh QR</b><span>Mở phiên điểm danh và trình chiếu mã QR</span></span></button>
+    <button type='button' class='home-tile' onclick="switchTab('audit')"><span class='tile-ico'><svg class='ico' aria-hidden='true'><use href='#i-book'/></svg></span><span><b>Nhật ký quản trị</b><span>Lịch sử thao tác của quản trị viên</span></span></button>
+    <button type='button' class='home-tile' onclick="switchTab('database')"><span class='tile-ico'><svg class='ico' aria-hidden='true'><use href='#i-db'/></svg></span><span><b>Cơ sở dữ liệu</b><span>Thẻ, ví, mượn sách và nhật ký bảo mật</span></span></button>
+  </div>
+</section>
+<!-- TAB 1: ĐẦU ĐỌC & NẠP THẺ -->
+<section id='tab-cards' class='tab-panel active'>
+  <div class='panel-card showcase'>
+    <div id='cardsShowcase' class='showcase-stage'><div class='showcase-empty'>Đang tải danh sách thẻ...</div></div>
+    <div class='rail'>
+      <button type='button' class='rail-nav prev' onclick='showcaseStep(-1)' aria-label='Thẻ trước'><svg class='ico' aria-hidden='true'><use href='#i-chev'/></svg></button>
+      <div id='cardsListContainer' class='rail-track'></div>
+      <button type='button' class='rail-nav next' onclick='showcaseStep(1)' aria-label='Thẻ sau'><svg class='ico' aria-hidden='true'><use href='#i-chev'/></svg></button>
+    </div>
+  </div>
+</section>
+<section id='tab-jcide' class='tab-panel'>
+  <div class='panel-card'>
+      <div class='panel-head'><div><h2 class='panel-title'>Nạp từ kịch bản JCIDE</h2><div class='panel-sub'>Chạy các lệnh APDU trong file .scr lên đầu đọc</div></div></div>
+      <div class='upload-row'><label class='btn-soft'>Chọn file .scr<input type='file' id='scrFile' class='vh' accept='.scr,.txt' onchange='uploadCustomScr(this)'/></label><span id='scrFileName'>Chưa chọn file</span></div>
+      <div class='lbl'>Nhật ký nạp thẻ</div>
+      <pre id='logBox'>Sẵn sàng nạp thẻ...</pre>
+  </div>
+</section>
+<!-- TAB: PIN VÀ HỒ SƠ TRÊN THẺ -->
+<section id='tab-chip' class='tab-panel'>
+  <div class='panel-card'>
+    <div class='panel-head'>
+      <div><h2 class='panel-title'>Thẻ trên đầu đọc</h2><div id='chipStatus' class='panel-sub'>Nhấn Kiểm tra thẻ để xem trạng thái</div></div>
+      <button class='btn-soft chip-btn' onclick="chipAction('STATUS')">Kiểm tra thẻ</button>
+    </div>
+    <div id='chipBanner' class='kiosk-banner' role='status'></div>
+    <div class='toolbar' style='margin-bottom:0;'>
+      <label class='field grow'>PIN hiện tại (6 số)<input id='chipPin' class='ctl' type='password' inputmode='numeric' maxlength='6' autocomplete='off' onkeydown="if(event.key==='Enter')chipAction('READ')"/></label>
+      <button class='btn-primary chip-btn' onclick="chipAction('READ')">Kiểm tra PIN và đọc hồ sơ</button>
+    </div>
+  </div>
+  <div class='panel-card' style='margin-top:18px;'>
+    <div class='panel-head'>
+      <div><h2 class='panel-title'>Xác thực thẻ bằng RSA</h2><div class='panel-sub'>Máy tính gửi một chuỗi ngẫu nhiên, thẻ ký bằng khóa bí mật, máy tính kiểm tra bằng khóa công khai đã đăng ký. Không cần PIN</div></div>
+      <button class='btn-primary chip-btn' onclick="chipAction('AUTH')">Xác thực thẻ</button>
+    </div>
+    <div id='chipAuthResult' class='inspect-res' style='margin-bottom:0;'></div>
+  </div>
+  <div class='split' style='margin-top:18px;'>
+    <div class='panel-card'>
+      <div class='panel-head'><div><h2 class='panel-title'>Hồ sơ lưu trên thẻ</h2><div class='panel-sub'>Cần nhập PIN hiện tại. Mã sinh viên chỉ nhập được khi thẻ chưa có hồ sơ</div></div></div>
+      <div class='toolbar'>
+        <label class='field grow'>Mã sinh viên<input id='chipSid' class='ctl' maxlength='20' autocomplete='off'/></label>
+        <label class='field grow'>Họ và tên<input id='chipName' class='ctl' autocomplete='off'/></label>
+        <label class='field grow'>Ngày sinh<input id='chipDob' class='ctl' maxlength='10' placeholder='15/08/2003' autocomplete='off'/></label>
+        <label class='field grow'>Lớp<input id='chipClass' class='ctl' autocomplete='off'/></label>
+        <label class='field grow'>Khoa<input id='chipDept' class='ctl' autocomplete='off'/></label>
+      </div>
+      <button class='btn-primary chip-btn' onclick="chipAction('WRITE')">Ghi hồ sơ lên thẻ</button>
+    </div>
+    <div>
+      <div class='panel-card'>
+        <div class='panel-head'><div><h2 class='panel-title'>Đổi PIN</h2><div class='panel-sub'>Thẻ mới có PIN mặc định 123456</div></div></div>
+        <div class='toolbar'>
+          <label class='field grow'>PIN mới (6 số)<input id='chipNewPin' class='ctl' type='password' inputmode='numeric' maxlength='6' autocomplete='new-password'/></label>
+          <label class='field grow'>Nhập lại PIN mới<input id='chipNewPin2' class='ctl' type='password' inputmode='numeric' maxlength='6' autocomplete='new-password'/></label>
+        </div>
+        <button class='btn-primary chip-btn' onclick="chipAction('CHANGE_PIN')">Đổi PIN</button>
+      </div>
+      <div class='panel-card'>
+        <div class='panel-head'><div><h2 class='panel-title'>Mở khóa thẻ</h2><div class='panel-sub'>Nhập sai PIN 3 lần thì thẻ bị khóa. Xác nhận bằng mật khẩu quản trị, máy chủ dùng mã PUK riêng của thẻ. Mã PIN của sinh viên giữ nguyên</div></div></div>
+        <div class='toolbar'><label class='field grow'>Mật khẩu quản trị của bạn (xác nhận)<input id='chipAdminPass' class='ctl' type='password' autocomplete='current-password'/></label></div>
+        <button class='btn-soft chip-btn' onclick="chipAction('UNBLOCK')">Mở khóa thẻ</button>
+      </div>
+    </div>
+  </div>
+</section>
+<!-- TAB: BỘ NHỚ CHIP (EEPROM) -->
+<section id='tab-eeprom' class='tab-panel'>
+  <div class='panel-card'>
+    <div class='panel-head'>
+      <div><h2 class='panel-title'>Toàn bộ dữ liệu lưu trên Chip thẻ (EEPROM)</h2><div id='eepromMeta' class='panel-sub'>Đọc trực tiếp qua APDU từ SmartCampusApplet và BankWalletApplet</div></div>
+      <div class='row'>
+        <button class='btn-soft eeprom-btn' onclick='loadChipDump(false)'>Đọc công khai (không PIN)</button>
+        <button class='btn-primary eeprom-btn' onclick='loadChipDump(true)'>Mở khóa &amp; Đọc toàn bộ chip</button>
+      </div>
+    </div>
+    <div id='eepromBanner' class='kiosk-banner' role='status'></div>
+    <div class='toolbar' style='margin-bottom:0;'>
+      <label class='field' style='min-width:175px;'>PIN Thẻ SV (6 số)<input id='eepromCampusPin' class='ctl' type='password' inputmode='numeric' maxlength='6' placeholder='Mặc định 123456' autocomplete='off' onkeydown="if(event.key==='Enter')loadChipDump(true)"/></label>
+      <label class='field' style='min-width:195px;'>PIN Ví (6 số)<input id='eepromWalletPin' class='ctl' type='password' inputmode='numeric' maxlength='6' placeholder='Để trống = dùng PIN Thẻ SV' autocomplete='off' onkeydown="if(event.key==='Enter')loadChipDump(true)"/></label>
+    </div>
+  </div>
+  <div id='eepromContent' style='margin-top:18px;'></div>
+</section>
+<!-- TAB 2: QUẦY THƯ VIỆN -->
+<section id='tab-kiosk' class='tab-panel'>
+  <div class='panel-card' style='margin-bottom:18px;'>
+    <div class='panel-head'>
+      <div><h2 class='panel-title'>Yêu cầu mượn từ điện thoại</h2><div class='panel-sub'>Sinh viên chọn sách trên ứng dụng, sách được giữ tới cuối ngày. Bấm Duyệt, sinh viên đặt thẻ lên đầu đọc ở quầy: thẻ ký từng cuốn, không cần mã PIN.</div></div>
+      <button class='btn-soft' onclick='refreshLibraryKiosk()'>Làm mới</button>
+    </div>
+    <div class='table-wrap'><table><thead><tr><th>Mã</th><th>Sinh viên</th><th>Sách</th><th>Trạng thái</th><th></th></tr></thead>
+    <tbody id='kioskRequestsBody'><tr><td colspan='5' class='cell-sub'>Chưa có yêu cầu mượn nào.</td></tr></tbody></table></div>
+  </div>
+  <div class='split'>
+    <div class='panel-card'>
+      <div class='panel-head'>
+        <div><h2 class='panel-title'>Mượn và trả sách</h2><div id='kioskCardStatus' class='panel-sub'>Đang đọc thẻ trên đầu đọc...</div><div id='kioskReaderMeta' class='panel-sub'></div></div>
+        <button class='btn-soft' onclick='refreshLibraryKiosk()'>Làm mới</button>
+      </div>
+      <div class='toolbar'>
+        <div class='panel-sub'>Bấm Mượn: sinh viên chỉ cần đặt thẻ lên đầu đọc ở quầy. Bấm Trả: đặt thẻ rồi nhập mã PIN thẻ.</div>
+      </div>
+      <div class='table-wrap'><table><thead><tr><th>Mã</th><th>Sách</th><th>Trạng thái</th><th>Chữ ký RSA</th><th>Đầu đọc</th></tr></thead>
+      <tbody id='kioskBooksBody'></tbody></table></div>
+    </div>
+    <div class='panel-card'>
+      <div class='panel-head'>
+        <div><h2 class='panel-title'>Nhật ký giao dịch APDU</h2><div class='panel-sub'>Các bước chip xử lý lệnh và ký RSA-1024</div></div>
+        <button class='btn-soft' onclick="document.getElementById('kioskApduLog').textContent='Đã xóa log. Sẵn sàng quẹt thẻ...';document.getElementById('kioskResultBanner').className='kiosk-banner';">Xóa log</button>
+      </div>
+      <div class='step-row'>
+        <span class='step-chip'>1. SELECT</span>
+        <span class='step-chip'>2. VERIFY PIN</span>
+        <span class='step-chip'>3. INS 0x31/32</span>
+        <span class='step-chip'>4. RSA-1024</span>
+        <span class='step-chip'>5. INS 0x30</span>
+      </div>
+      <div id='kioskResultBanner' class='kiosk-banner'></div>
+      <pre id='kioskApduLog'>Sẵn sàng quẹt thẻ. Chọn một cuốn sách để thực hiện giao dịch.</pre>
+    </div>
+  </div>
+</section>
+<!-- TAB 3: ĐIỂM DANH QR -->
+<section id='tab-attendance' class='tab-panel'>
+  <div class='panel-card'>
+    <div class='panel-head'><div><h2 class='panel-title'>Điểm danh lớp học</h2><div class='panel-sub'>Mã QR đổi liên tục để chống gian lận, mỗi lượt điểm danh được ký RSA-1024 trên thẻ</div></div></div>
+    <div class='toolbar'>
+      <label class='field grow'>Môn học<select id='attCourseSelect' class='ctl'></select></label>
+      <label class='field'>Thời lượng<select id='attDurationSelect' class='ctl'><option value='5'>5 phút</option><option value='10'>10 phút</option><option value='15' selected>15 phút</option><option value='30'>30 phút</option></select></label>
+      <label class='field'>Đổi mã QR<select id='attRotationSelect' class='ctl'><option value='15'>Mỗi 15 giây</option><option value='20' selected>Mỗi 20 giây</option><option value='30'>Mỗi 30 giây</option></select></label>
+      <button class='btn-primary' onclick='openAttSession()'>Mở phiên điểm danh</button>
+      <button class='btn-soft' id='btnFullscreenProj' style='display:none;' onclick='openFullscreenProjector()'>Phóng to máy chiếu</button>
+      <button class='btn-danger' id='btnCloseSession' style='display:none;' onclick='closeAttSession()'>Đóng phiên</button>
+    </div>
+    <div id='noSessionBanner' class='empty'>Chưa có phiên điểm danh nào đang mở.<br>Chọn môn học rồi nhấn <strong>Mở phiên điểm danh</strong> để chiếu mã QR cho cả lớp.</div>
+    <div id='projectorBox' class='proj-grid' style='display:none;'>
+      <div class='qr-card'>
+        <div id='projCourseTitle' class='proj-title'></div>
+        <div id='projCourseMeta' class='panel-sub' style='margin-bottom:8px;'></div>
+        <div id='projSessionRemaining' class='pill-ok'></div>
+        <img id='projectorQrImg' class='qr-img' alt='Mã QR điểm danh lớp học'/>
+        <div class='bar-bg'><div id='projQrBar' class='bar-fill'></div></div>
+        <div id='projQrCountdown' class='countdown'></div>
+        <div class='otp-box'>Mã dự phòng khi không quét được QR<div id='projOtpCode' class='otp-val'>------</div></div>
+      </div>
+      <div style='min-width:0;'>
+        <div class='panel-head' style='align-items:center;margin-bottom:10px;'><div id='projCountText' class='proj-title'>Đã điểm danh: 0 / 0 sinh viên</div><button class='btn-soft' onclick='refreshSessions()'>Làm mới</button></div>
+        <div class='table-wrap'><table><thead><tr><th>MSSV</th><th>Họ tên</th><th>Lớp</th><th>Trạng thái</th><th>Phương thức</th><th>Thời gian</th><th>RSA-1024</th></tr></thead>
+        <tbody id='projRosterBody' class='nw'></tbody></table></div>
+      </div>
+    </div>
+  </div>
+</section>
+<!-- TAB 4: CƠ SỞ DỮ LIỆU -->
+<section id='tab-database' class='tab-panel'>
+  <div class='panel-card'>
+    <div class='panel-head'><div><h2 class='panel-title'>Tổng quan dữ liệu</h2><div class='panel-sub'>Trạng thái thẻ, ví điện tử, mượn sách và nhật ký kiểm toán</div></div><button class='btn-soft' onclick='refreshDb()'>Làm mới</button></div>
+    <div class='stats'>
+      <div class='stat-card'><div class='stat-lbl'>Tổng số thẻ</div><div class='stat-val' id='stCards'>-</div></div>
+      <div class='stat-card'><div class='stat-lbl'>Lượt điểm danh</div><div class='stat-val' id='stAtt'>-</div></div>
+      <div class='stat-card'><div class='stat-lbl'>Sách đang mượn</div><div class='stat-val' id='stBooks'>-</div></div>
+      <div class='stat-card'><div class='stat-lbl'>Nhật ký bảo mật</div><div class='stat-val' id='stAudit'>-</div></div>
+    </div>
+    <div class='table-wrap'><table><thead><tr><th>MSSV / Serial</th><th>Họ và tên</th><th>Ngày sinh</th><th>Lớp</th><th>Khoa</th><th class='num'>Số dư ví</th><th class='num'>Điểm RL</th><th class='num'>Điểm danh</th><th>Trạng thái</th><th>Thao tác</th></tr></thead>
+    <tbody id='cardsTableBody'></tbody></table></div>
+  </div>
+</section>
+<section id='tab-sqlite' class='tab-panel'>
+  <div class='panel-card'>
+    <div class='panel-head'>
+      <div><h2 class='panel-title'>Trình duyệt SQLite</h2><div id='dbExplorerMeta' class='panel-sub'>Đang tải danh sách bảng...</div></div>
+      <div class='row'><button class='btn-soft' onclick='refreshDbExplorer(true)'>Làm mới</button><button class='btn-soft' onclick='downloadSqliteDb()'>Tải smartcard.db</button></div>
+    </div>
+    <div class='db-explorer-grid'>
+      <div style='min-width:0;'><div class='lbl'>Danh sách bảng</div><div id='dbTableList' class='db-table-list'>Đang tải...</div></div>
+      <div style='min-width:0;'>
+        <div class='db-subtabs'>
+          <div class='db-subtab-group'>
+            <button id='dbSubBtnData' class='db-subtab active' onclick="switchDbSubTab('data')">Dữ liệu</button>
+            <button id='dbSubBtnSchema' class='db-subtab' onclick="switchDbSubTab('schema')">Cấu trúc</button>
+            <button id='dbSubBtnSql' class='db-subtab' onclick="switchDbSubTab('sql')">Truy vấn SQL</button>
+          </div>
+          <span id='dbActiveTableBadge' class='code-pill'>cards</span>
+        </div>
+        <div id='dbViewData'>
+          <div class='db-toolbar'>
+            <input id='dbSearchInput' class='ctl db-search' type='text' aria-label='Lọc dữ liệu bảng' placeholder='Lọc theo bất kỳ cột nào...' onkeydown="if(event.key==='Enter')applyDbSearch()"/>
+            <div class='row'>
+              <button class='btn-primary' onclick='applyDbSearch()'>Tìm</button>
+              <button class='btn-soft' onclick='clearDbSearch()'>Xóa lọc</button>
+              <span id='dbPageInfo'>0 dòng</span>
+              <button id='dbPrevBtn' class='btn-soft' onclick='pageDbTable(-1)'>Trước</button>
+              <button id='dbNextBtn' class='btn-soft' onclick='pageDbTable(1)'>Sau</button>
+            </div>
+          </div>
+          <div class='table-wrap tall'><table><thead id='dbRawHead'></thead><tbody id='dbRawBody'></tbody></table></div>
+        </div>
+        <div id='dbViewSchema' style='display:none;'>
+          <div class='table-wrap' style='margin-bottom:16px;'><table><thead><tr><th>#</th><th>Tên cột</th><th>Kiểu dữ liệu</th><th>PK</th><th>NOT NULL</th><th>Mặc định</th><th>Khóa ngoại</th></tr></thead><tbody id='dbSchemaBody'></tbody></table></div>
+          <div class='lbl'>Lệnh tạo bảng (DDL)</div>
+          <pre id='dbDdlBox'></pre>
+        </div>
+        <div id='dbViewSql' style='display:none;'>
+          <div class='db-chip-row' id='dbSqlPresetChips'></div>
+          <textarea id='dbSqlInput' class='db-sql-box' aria-label='Câu lệnh SQL' spellcheck='false' placeholder='SELECT * FROM cards LIMIT 50;' onkeydown="if((event.ctrlKey||event.metaKey)&&event.key==='Enter')runReadOnlySql()">SELECT * FROM cards ORDER BY created_at DESC LIMIT 50;</textarea>
+          <div class='db-toolbar' style='margin-top:10px;flex-wrap:nowrap;'>
+            <div id='dbSqlMeta' class='panel-sub'>Chỉ cho phép câu lệnh chỉ đọc: SELECT, WITH, PRAGMA, EXPLAIN (Ctrl+Enter để chạy)</div>
+            <button class='btn-primary' onclick='runReadOnlySql()'>Chạy truy vấn</button>
+          </div>
+          <div class='table-wrap tall'><table><thead id='dbSqlHead'></thead><tbody id='dbSqlBody'></tbody></table></div>
+        </div>
+      </div>
+    </div>
+  </div>
+</section>
+</main>
+</div></div>
+</div>
+</div>
+<button id='apduFloatingFab' class='apdu-fab' onclick='toggleApduPopup()' title='Bật/tắt popup Giám sát APDU'>
+  <svg class='ico' aria-hidden='true'><use href='#i-pulse'/></svg>
+  <span>Giám sát APDU</span>
+  <span id='fabBadgeApdu' class='tab-badge' style='background:rgba(255,255,255,0.2);color:#fff;'>0</span></button>
+<!-- POPUP: LIVE APDU MONITOR -->
+<div id='tab-monitor' class='apdu-modal-overlay' role='dialog' aria-modal='true' aria-label='Giám sát APDU trực tiếp' onclick="if(event.target===this)setApduPopupOpen(false)">
+  <div class='apdu-modal-card'>
+    <div class='panel-head'>
+      <div><h2 class='panel-title'>Giám sát APDU trực tiếp (Hex &amp; Bản rõ)</h2><div id='apduMonitorMeta' class='panel-sub'>Nhận mọi lệnh APDU từ điện thoại theo thời gian thực</div></div>
+      <div class='row'><button id='btnToggleApduPause' class='btn-soft' onclick='toggleApduPause()'>Tạm dừng</button><button class='btn-danger' onclick='clearApduMonitor()'>Xóa log</button><button class='btn-primary' onclick='setApduPopupOpen(false)'>Đóng</button></div>
+    </div>
+    <div class='lbl'>Đọc trực tiếp từ chip</div>
+    <div class='inspect-bar'>
+      <button class='btn-soft' title='APDU 80 21 01' onclick="inspectChip('AES_RAW')">Bản mã AES thô</button>
+      <button class='btn-soft' title='APDU 80 13 01/02' onclick="inspectChip('RSA_CAMPUS')">Khóa công khai RSA Campus</button>
+      <button class='btn-soft' title='APDU 80 13 01/02' onclick="inspectChip('RSA_WALLET')">Khóa công khai RSA Ví</button>
+    </div>
+    <div id='inspectResultBox' class='inspect-res'></div>
+    <div class='apdu-toolbar'>
+      <label class='field'>Nhóm lệnh<select id='apduFilterSelect' class='ctl' onchange='renderApduEntries()'>
+        <option value='ALL'>Tất cả gói APDU</option>
+        <option value='PIN'>PIN &amp; PUK (0x10-0x12)</option>
+        <option value='DATA'>Hồ sơ AES &amp; Ảnh (0x20-0x23)</option>
+        <option value='RSA'>RSA-1024 (0x13-0x15)</option>
+        <option value='WALLET'>Ví điện tử (0x40-0x42)</option>
+        <option value='CAMPUS'>Điểm danh &amp; Thư viện (0x30-0x33)</option>
+        <option value='SELECT'>SELECT Applet (00 A4)</option>
+      </select></label>
+      <span id='apduCountInfo' class='countdown'>0 gói APDU</span>
+    </div>
+    <div id='apduStreamBox' class='apdu-stream'><div class='panel-sub'>Đang chờ lệnh APDU từ điện thoại...</div></div>
+  </div>
+</div>
+<!-- CHẾ ĐỘ MÁY CHIẾU -->
+<div id='fsProjectorModal' class='fs-modal'>
+  <div id='fsCourseTitle' class='fs-title'></div>
+  <div id='fsCourseMeta' class='fs-meta'></div>
+  <img id='fsQrImg' class='fs-qr' alt='Mã QR điểm danh'/>
+  <div class='fs-bar'><div class='bar-bg'><div id='fsQrBar' class='bar-fill'></div></div><div id='fsQrCountdown' class='countdown'></div></div>
+  <div class='otp-box'>Mã dự phòng<div id='fsOtpCode' class='otp-val'>------</div></div>
+  <div id='fsCountText' class='fs-count'></div>
+  <button class='btn-soft' onclick='closeFullscreenProjector()'>Thu nhỏ</button>
+</div>
+<script>
+{{admin-cards.js}}
+{{layout.js}}
+{{console.js}}
+</script></body></html>

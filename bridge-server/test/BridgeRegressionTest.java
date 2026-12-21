@@ -39,7 +39,7 @@ public class BridgeRegressionTest {
 
     private static int passed;
     private static int failed;
-    private static BridgeServer.VirtualSmartCardEmulator card;
+    private static VirtualSmartCardEmulator card;
 
     public static void main(String[] args) throws Exception {
         if (new File("bridge-server/data/smartcard.db").exists()) {
@@ -51,7 +51,7 @@ public class BridgeRegressionTest {
                 "sandbox.enabled=true\n".getBytes(StandardCharsets.UTF_8));
         DatabaseManager.initDatabase();
         field("dbInitialized").set(null, true);
-        card = (BridgeServer.VirtualSmartCardEmulator) field("virtualCard").get(null);
+        card = (VirtualSmartCardEmulator) field("virtualCard").get(null);
         // Read before check() puts the virtual card on the reader for the checks below.
         boolean cardOnReaderAtStart = (Boolean) call("isCardOnReader");
         String studentOnReaderAtStart = (String) call("readerStudentInfo");
@@ -76,14 +76,14 @@ public class BridgeRegressionTest {
             assertSw("9000", apdu(SELECT_CAMPUS));
             assertSw("9000", apdu("8010000006313233343536"));
             assertSw("9000", apdu(String.format("80200000%02X", info.length) + hex(info)));
-            BridgeServer.VirtualSmartCardEmulator restarted = new BridgeServer.VirtualSmartCardEmulator(true);
+            VirtualSmartCardEmulator restarted = new VirtualSmartCardEmulator(true);
             assertSw("9000", hex(restarted.processApdu(bytes(SELECT_CAMPUS))));
             assertSw("9000", hex(restarted.processApdu(bytes("8010000006313233343536"))));
             assertEquals(edited, text(hex(restarted.processApdu(bytes("8021000000")))));
 
             assertSw("63C4", hex(restarted.processApdu(bytes("80120000083939393939393939"))));
             assertSw("63C2", hex(restarted.processApdu(bytes("8010000006303030303030"))));
-            restarted = new BridgeServer.VirtualSmartCardEmulator(true);
+            restarted = new VirtualSmartCardEmulator(true);
             assertSw("63C3", hex(restarted.processApdu(bytes("80120000083939393939393939"))));
             assertSw("63C1", hex(restarted.processApdu(bytes("8010000006303030303030"))));
         });
@@ -163,7 +163,7 @@ public class BridgeRegressionTest {
             try (java.io.OutputStream out = new java.io.FileOutputStream(eeprom)) {
                 props.store(out, null);
             }
-            BridgeServer.VirtualSmartCardEmulator restarted = new BridgeServer.VirtualSmartCardEmulator(true);
+            VirtualSmartCardEmulator restarted = new VirtualSmartCardEmulator(true);
             restarted.loadSnapshot(SID, INFO, "");
             assertSw("9000", hex(restarted.processApdu(bytes(SELECT_CAMPUS))));
             assertSw("63C2", hex(restarted.processApdu(bytes("8010000006303030303030"))));
@@ -188,7 +188,7 @@ public class BridgeRegressionTest {
             assertSw("9000", otherLog);
             assertTrue("other card must not show SID's entries", !otherLog.contains("0B0300000002") && !otherLog.contains("0B0300000001"));
             // Restarting the bridge restores SID's persisted activity logs from disk
-            BridgeServer.VirtualSmartCardEmulator restarted = new BridgeServer.VirtualSmartCardEmulator(true);
+            VirtualSmartCardEmulator restarted = new VirtualSmartCardEmulator(true);
             restarted.loadSnapshot(SID, INFO, "");
             assertSw("9000", hex(restarted.processApdu(bytes(SELECT_CAMPUS))));
             assertSw("9000", hex(restarted.processApdu(bytes("8010000006313233343536"))));
@@ -1297,7 +1297,7 @@ public class BridgeRegressionTest {
             assertTrue("no plaintext wallet PIN in eeprom", !eepromText.contains("246810"));
             assertEquals("123456", DatabaseManager.getCardDefaultPin(SID));
 
-            BridgeServer.VirtualSmartCardEmulator restarted = new BridgeServer.VirtualSmartCardEmulator(true);
+            VirtualSmartCardEmulator restarted = new VirtualSmartCardEmulator(true);
             restarted.loadSnapshot(SID, INFO, "");
             assertSw("9000", hex(restarted.processApdu(bytes(SELECT_CAMPUS))));
             assertSw("63C2", hex(restarted.processApdu(bytes("8010000006313233343536"))));
@@ -1321,7 +1321,7 @@ public class BridgeRegressionTest {
             assertSw("9000", apdu("801100000E0631323334353606383839393030"));
             assertSw("9000", apdu("8012000008" + hex(cardPuk().getBytes(StandardCharsets.UTF_8))));
 
-            BridgeServer.VirtualSmartCardEmulator restarted = new BridgeServer.VirtualSmartCardEmulator(true);
+            VirtualSmartCardEmulator restarted = new VirtualSmartCardEmulator(true);
             restarted.loadSnapshot(SID, INFO, "");
             assertSw("9000", hex(restarted.processApdu(bytes(SELECT_CAMPUS))));
             assertSw("63C2", hex(restarted.processApdu(bytes("8010000006313233343536"))));
@@ -1372,7 +1372,7 @@ public class BridgeRegressionTest {
             assertSw("9000", apdu("8012000008" + hex(own.getBytes(StandardCharsets.UTF_8))));
         });
         check("a chip without a PUK refuses unblock, and its PUK can be set only once", () -> {
-            BridgeServer.VirtualSmartCardEmulator chip = new FakeReader().chip;
+            VirtualSmartCardEmulator chip = new FakeReader().chip;
             chip.activeCardId = "";
             String puk = hex("13572468".getBytes(StandardCharsets.UTF_8));
             for (String select : new String[]{SELECT_CAMPUS, SELECT_WALLET}) {
@@ -3593,7 +3593,7 @@ public class BridgeRegressionTest {
     }
 
     private static class FakeReader extends CardChannel {
-        final BridgeServer.VirtualSmartCardEmulator chip = new BridgeServer.VirtualSmartCardEmulator();
+        final VirtualSmartCardEmulator chip = new VirtualSmartCardEmulator();
         int failAtIns = -1;
 
         @Override

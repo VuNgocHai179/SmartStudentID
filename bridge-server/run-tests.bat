@@ -10,7 +10,7 @@ if errorlevel 1 (
     exit /b 1
 )
 cd /d "%WORK%"
-java -Dfile.encoding=UTF-8 --add-modules java.smartcardio,jdk.httpserver,java.sql -cp "%WORK%\out;%ROOT%\bridge-server\lib\*" BridgeRegressionTest
+java -Dfile.encoding=UTF-8 --add-modules java.smartcardio,jdk.httpserver,java.sql -cp "%WORK%\out;%ROOT%\bridge-server\web;%ROOT%\bridge-server\lib\*" BridgeRegressionTest
 set "RESULT=%ERRORLEVEL%"
 cd /d "%ROOT%"
 rmdir /s /q "%WORK%"

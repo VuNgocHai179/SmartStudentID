@@ -1,0 +1,290 @@
+const ADM_DEPTS=['An toàn thông tin','Công nghệ thông tin','Điện tử viễn thông','Kỹ thuật phần mềm','Khoa học máy tính'];
+const ADM_REASONS=['Mất thẻ','Hỏng chip vật lý','Thôi học / Tốt nghiệp','Nghi ngờ giả mạo / Khác'];
+const ADM_STATUS={ACTIVE:['Hoạt động','adm-st-ok'],PIN_LOCKED:['Khóa PIN','adm-st-warn'],REVOKED:['Thu hồi','adm-st-bad'],EXPIRED:['Hết hạn','adm-st-wait']};
+const ADM_ACTIONS={ADMIN_LOGIN:'Đăng nhập quản trị',ADMIN_LOGOUT:'Đăng xuất quản trị',CHANGE_ADMIN_PASSWORD:'Đổi mật khẩu quản trị',CREATE_ADMIN_ACCOUNT:'Tạo tài khoản cán bộ',ISSUE_CARD:'Phát hành thẻ',UPDATE_CARD:'Cập nhật thông tin thẻ',UPSERT_CARD:'Cập nhật thông tin thẻ',RSA_AUTH_FAILED:'Đăng nhập thẻ thất bại',REISSUE_CARD:'Cấp lại thẻ',REISSUE:'Cấp lại thẻ',REVOKE_CARD:'Thu hồi thẻ',LOCK_BY_PUK:'Khóa thẻ bằng PUK',ADMIN_REAUTH_FAILED:'Xác nhận mật khẩu quản trị thất bại',UNBLOCK_BY_PUK:'Mở khóa bằng PUK',STUDENT_PIN_CHANGED:'Sinh viên đổi PIN',VERIFY_IDENTITY_QR:'Xác thực QR định danh',ADMIN_TOPUP:'Nạp tiền tại quầy',WALLET_CREDIT:'Nạp tiền vào ví',WALLET_DEBIT:'Thanh toán bằng ví',BORROW_BOOK:'Mượn sách',RETURN_BOOK:'Trả sách',OPEN_ATT_SESSION:'Mở phiên điểm danh',CLOSE_ATT_SESSION:'Đóng phiên điểm danh',PIN_RESET_OTP_SENT:'Gửi mã OTP đặt lại PIN',PIN_RESET_BY_OTP:'Sinh viên đặt lại PIN Thẻ SV (OTP)',WALLET_PIN_RESET_BY_OTP:'Sinh viên đặt lại PIN Ví (OTP)',EMAIL_CHANGE_OTP_SENT:'Gửi mã xác minh email mới',EMAIL_CHANGED:'Sinh viên đổi email nhận mã',ONLINE_TOPUP_PAID:'Đã nhận tiền nạp online',ONLINE_TOPUP_APPLIED:'Nạp online vào thẻ',ONLINE_TOPUP_RECONCILED:'Đối soát nạp online',BANK_PAYMENT_PAID:'Đã nhận chuyển khoản thanh toán',BANK_TRANSFER_REVIEW:'Chuyển khoản cần xử lý thủ công'};
+const ADM_MAX_BALANCE=50000000;
+let admCards=[]; let admDetail=null; let admIssueAvatarB64=''; let admIssueHasPhoto=false; let admEditAvatarB64='';
+function admMoney(n){return Number(n||0).toLocaleString('vi-VN')+' đ';}
+function admTime(s){if(!s||s<=0)return '--';const d=new Date(s*1000);const p=n=>String(n).padStart(2,'0');return p(d.getDate())+'/'+p(d.getMonth()+1)+'/'+d.getFullYear()+' '+p(d.getHours())+':'+p(d.getMinutes());}
+function admStatus(st){const s=ADM_STATUS[st]||[st||'--','adm-st-wait'];return `<span class='adm-st ${s[1]}'>${escHtml(s[0])}</span>`;}
+function admActionLabel(a){if(!a)return 'Hoạt động khác';return ADM_ACTIONS[a]||(a.startsWith('ATTENDANCE_')?'Điểm danh':a);}
+function admActorRole(r){return r==='CARD'?'Thẻ sinh viên':roleLabel(r);}
+function admList(d,key){return Array.isArray(d)?d:((d&&Array.isArray(d[key]))?d[key]:[]);}
+async function admJson(url,opts){
+  let r; try{r=await authFetch(url,opts);}catch(e){return {ok:false,status:0,data:{message:'Không kết nối được máy chủ.'}};}
+  let d={}; try{d=await r.json();}catch(e){}
+  return {ok:r.ok,status:r.status,data:d||{}};
+}
+function admPost(url,body){return admJson(url,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});}
+function admMsg(res,fallback){const d=res.data||{};return d.message||d.error||(res.ok?(fallback||'Xong.'):('Lỗi máy chủ (HTTP '+res.status+').'));}
+function admSucceeded(res){const d=res.data||{};return res.ok&&d.ok!==false&&d.created!==false&&d.changed!==false;}
+function admNote(text,kind){return `<div class='adm-note ${kind}'>${escHtml(text)}</div>`;}
+function admToast(text,ok){const t=document.getElementById('admToast');if(!t)return;t.textContent=text;t.className='adm-toast '+(ok?'ok':'bad')+' show';clearTimeout(admToast.timer);admToast.timer=setTimeout(()=>t.classList.remove('show'),5000);}
+async function admBusy(btn,fn){const old=btn?btn.textContent:'';if(btn){btn.disabled=true;btn.textContent='Đang xử lý...';}try{return await fn();}finally{if(btn){btn.disabled=false;btn.textContent=old;}}}
+function admVal(id){const el=document.getElementById(id);return el?String(el.value||'').trim():'';}
+function admOpenModal(title,html){document.getElementById('admModalTitle').textContent=title;document.getElementById('admModalBody').innerHTML=html;document.getElementById('admModal').style.display='flex';}
+function admCloseModal(){const m=document.getElementById('admModal');if(m)m.style.display='none';admDetail=null;}
+function admClearState(){admCards=[];admCloseModal();['admCardsBody','admAuditBody','admIssueResult'].forEach(id=>{const el=document.getElementById(id);if(el)el.innerHTML='';});}
+function admDeptOptions(selected){const list=ADM_DEPTS.slice();if(selected&&!list.includes(selected))list.push(selected);return list.map(d=>`<option ${d===selected?'selected':''}>${escHtml(d)}</option>`).join('');}
+function admIsoDate(d){return d.getFullYear()+'-'+String(d.getMonth()+1).padStart(2,'0')+'-'+String(d.getDate()).padStart(2,'0');}
+function admAge(y,mo,d,t){let a=t.getFullYear()-y;if(t.getMonth()+1<mo||(t.getMonth()+1===mo&&t.getDate()<d))a--;return a;}
+/* The picker only offers ages 16-70, the range the server accepts. */
+function admDobBounds(){const t=new Date();return {min:admIsoDate(new Date(t.getFullYear()-71,t.getMonth(),t.getDate()+1)),max:admIsoDate(new Date(t.getFullYear()-16,t.getMonth(),t.getDate()))};}
+function admDobAttrs(){const b=admDobBounds();return "type='date' min='"+b.min+"' max='"+b.max+"'";}
+function admIsoToDob(iso){const p=iso.split('-');return p[2]+'/'+p[1]+'/'+p[0];}
+function admDobToIso(s){const m=/^([0-9]{2})[/]([0-9]{2})[/]([0-9]{4})$/.exec(s||'');return m?m[3]+'-'+m[2]+'-'+m[1]:'';}
+/* Why the yyyy-MM-dd value of a date input is not a valid birth date, or ''. */
+function admDobError(iso){
+  if(!iso)return 'Vui lòng chọn ngày sinh.';
+  const m=/^([0-9]{4})-([0-9]{2})-([0-9]{2})$/.exec(iso);if(!m)return 'Ngày sinh không hợp lệ.';
+  const y=+m[1],mo=+m[2],d=+m[3];const dt=new Date(y,mo-1,d);
+  if(dt.getFullYear()!==y||dt.getMonth()!==mo-1||dt.getDate()!==d)return 'Ngày sinh không hợp lệ.';
+  const t=new Date();if(iso>admIsoDate(t))return 'Ngày sinh không được ở tương lai.';
+  const age=admAge(y,mo,d,t);
+  if(age<16)return 'Sinh viên phải từ 16 tuổi trở lên (ngày sinh này mới '+age+' tuổi).';
+  if(age>70)return 'Tuổi vượt quá 70, vui lòng kiểm tra lại năm sinh.';
+  return '';
+}
+
+/* ---------- Danh sách thẻ ---------- */
+async function admLoadCards(){
+  const res=await admJson('/api/cards');
+  if(!res.ok){admToast(admMsg(res),false);return;}
+  admCards=admList(res.data,'cards');admRenderCards();
+}
+function admRenderCards(){
+  const body=document.getElementById('admCardsBody');if(!body)return;
+  const q=admVal('admSearch').toLowerCase();const f=admVal('admFilter');
+  const counts={ALL:admCards.length,ACTIVE:0,PIN_LOCKED:0,REVOKED:0,EXPIRED:0};
+  admCards.forEach(c=>{if(counts[c.cardStatus]!==undefined)counts[c.cardStatus]++;});
+  Object.keys(counts).forEach(k=>{const el=document.getElementById('admCount'+k);if(el)el.textContent=counts[k];});
+  const rows=admCards.filter(c=>(!f||c.cardStatus===f)&&(!q||[c.studentId,c.fullName,c.className,c.department,c.cardSerial].some(v=>String(v||'').toLowerCase().includes(q))));
+  if(!rows.length){body.innerHTML=`<tr><td colspan='6' class='adm-empty'>${admCards.length?'Không có thẻ nào khớp bộ lọc.':'Chưa có thẻ nào được phát hành.'}</td></tr>`;return;}
+  body.innerHTML=rows.map(c=>`<tr><td class='nw'><span class='code-pill'>${escHtml(c.studentId)}</span></td><td>${escHtml(c.fullName)}<div class='cell-sub'>${escHtml(c.dob)}</div></td><td>${escHtml(c.className)}<div class='cell-sub'>${escHtml(c.department)}</div></td><td class='num nw'>${admMoney(c.walletBalance)}</td><td>${admStatus(c.cardStatus)}</td><td class='nw'><button class='btn-soft btn-sm' data-sid='${escHtml(c.studentId)}' onclick='admOpenCard(this.dataset.sid)'>Chi tiết</button></td></tr>`).join('');
+}
+
+/* ---------- Chi tiết thẻ ---------- */
+async function admOpenCard(sid){
+  const res=await admJson('/api/cards/detail?studentId='+encodeURIComponent(sid));
+  if(!res.ok||!res.data.card){admToast(admMsg(res,'Không tải được thông tin thẻ.'),false);return;}
+  admDetail=res.data;admRenderDetail();
+}
+function admRenderDetail(){
+  const c=admDetail.card;const st=c.cardStatus;const revoked=st==='REVOKED';const expired=st==='EXPIRED';
+  const kv=(k,v)=>`<div><div class='lbl'>${k}</div><div class='adm-v'>${v}</div></div>`;
+  const acts=[];
+  if(!revoked&&!expired)acts.push(`<button class='btn-primary btn-sm' onclick='admShowTopup()'>Nạp tiền</button>`);
+  if(!revoked)acts.push(`<button class='btn-soft btn-sm' onclick='admShowEdit()'>Sửa thông tin</button>`);
+  if(!revoked)acts.push(`<button class='btn-soft btn-sm' onclick='admShowPuk()'>Khóa / mở khóa bằng PUK</button>`);
+  acts.push(`<button class='btn-soft btn-sm' onclick='admShowReissue()'>Cấp lại thẻ</button>`);
+  if(!revoked)acts.push(`<button class='btn-danger btn-sm' onclick='admShowRevoke()'>Thu hồi thẻ</button>`);
+  const tx=admList(admDetail.walletTransactions).slice(0,10);
+  const logs=admList(admDetail.auditLogs).slice(0,10);
+  const txHtml=tx.length?tx.map(t=>`<tr><td class='nw'>${admTime(t.timestampSeconds)}</td><td>${escHtml(t.description||t.txType)}</td><td class='num nw'>${(t.balanceAfter>=t.balanceBefore?'+':'-')+admMoney(Math.abs(t.amount))}</td><td class='num nw'>${admMoney(t.balanceAfter)}</td></tr>`).join(''):`<tr><td colspan='4' class='adm-empty'>Chưa có giao dịch.</td></tr>`;
+  const logHtml=logs.length?logs.map(l=>`<tr><td class='nw'>${admTime(l.timestampSeconds)}</td><td>${escHtml(admActionLabel(l.actionType))}<div class='cell-sub'>${escHtml(l.description)}</div></td><td>${escHtml(l.actor)}<div class='cell-sub'>${escHtml(admActorRole(l.actorRole))}</div></td></tr>`).join(''):`<tr><td colspan='3' class='adm-empty'>Chưa có hoạt động.</td></tr>`;
+  const html=`<div class='adm-kv'>${kv('Mã sinh viên',escHtml(c.studentId))}${kv('Họ tên',escHtml(c.fullName))}${kv('Ngày sinh',escHtml(c.dob))}${kv('Lớp',escHtml(c.className))}${kv('Khoa',escHtml(c.department))}${kv('Trạng thái',admStatus(st))}${kv('Số dư ví',admMoney(c.walletBalance))}${kv('Điểm rèn luyện',c.trainingScore)}${kv('Số buổi điểm danh',c.attendanceCount)}${kv('Serial thẻ',escHtml(c.cardSerial||'--'))}${kv('Ngày phát hành',admTime(c.issuedAt))}${kv('Hết hạn',admTime(c.expiresAt))}</div>`
+    +(revoked&&c.revokeReason?admNote('Lý do thu hồi: '+c.revokeReason,'bad'):'')
+    +(c.mustChangePin?admNote('Sinh viên chưa đổi PIN mặc định.','info'):'')
+    +`<div class='adm-actions'>${acts.join('')}</div><div id='admAction' class='adm-action'></div>`
+    +`<div class='adm-sec'>Giao dịch ví gần đây</div><div class='table-wrap'><table><thead><tr><th>Thời gian</th><th>Nội dung</th><th class='num'>Số tiền</th><th class='num'>Số dư sau</th></tr></thead><tbody>${txHtml}</tbody></table></div>`
+    +`<div class='adm-sec'>Nhật ký thẻ</div><div class='table-wrap'><table><thead><tr><th>Thời gian</th><th>Hoạt động</th><th>Người thực hiện</th></tr></thead><tbody>${logHtml}</tbody></table></div>`;
+  admOpenModal('Thẻ '+c.studentId+' – '+c.fullName,html);
+}
+function admSetAction(html){const el=document.getElementById('admAction');if(el){el.innerHTML=html;el.scrollIntoView({block:'nearest'});}}
+function admActionMsg(text,ok){const el=document.getElementById('admActionMsg');if(el)el.innerHTML=admNote(text,ok?'ok':'bad');return false;}
+async function admAfter(res,okMsg){
+  if(!admSucceeded(res)){admActionMsg(admMsg(res,'Thao tác thất bại.'),false);return false;}
+  const sid=admDetail?admDetail.card.studentId:'';
+  admToast((res.data&&res.data.message)||okMsg,true);
+  await admLoadCards();if(sid)await admOpenCard(sid);return true;
+}
+function admShowTopup(){
+  const c=admDetail.card;
+  admSetAction(`<h4>Nạp tiền vào ví</h4><div class='panel-sub'>Số dư hiện tại: ${admMoney(c.walletBalance)} · tối đa ${admMoney(ADM_MAX_BALANCE)}</div>
+  <div class='adm-presets'>${[50000,100000,200000,500000].map(v=>`<button class='btn-soft btn-sm' onclick="document.getElementById('admTopAmount').value=${v}">${admMoney(v)}</button>`).join('')}</div>
+  <div class='adm-grid'><label class='field'>Số tiền (đ)<input id='admTopAmount' class='ctl' type='number' min='1000' step='1000'/></label>
+  <label class='field'>PIN Ví (chỉ cần khi thẻ thật trên đầu đọc PC/SC)<input id='admTopPin' class='ctl' type='password' inputmode='numeric' maxlength='6'/></label>
+  <label class='field full'>Ghi chú<input id='admTopNote' class='ctl' maxlength='120' value='Nạp tiền mặt tại quầy quản trị'/></label></div>
+  <div class='adm-act-row'><button class='btn-primary' onclick='admDoTopup(this)'>Xác nhận nạp</button></div><div id='admActionMsg'></div>`);
+}
+async function admDoTopup(btn){
+  const c=admDetail.card;const amount=Number(admVal('admTopAmount'));const pin=admVal('admTopPin');
+  if(!(Number.isInteger(amount)&&amount>=1000&&amount<=ADM_MAX_BALANCE&&amount%1000===0))return admActionMsg('Số tiền phải từ 1.000 đến 50.000.000 đ và là bội số của 1.000.',false);
+  if(Number(c.walletBalance||0)+amount>ADM_MAX_BALANCE)return admActionMsg('Số dư sau khi nạp sẽ vượt quá '+admMoney(ADM_MAX_BALANCE)+'.',false);
+  if(pin&&!/^[0-9]{6}$/.test(pin))return admActionMsg('PIN Ví gồm đúng 6 chữ số.',false);
+  const res=await admBusy(btn,()=>admPost('/api/cards/topup',{studentId:c.studentId,amount:amount,note:admVal('admTopNote'),walletPin:pin}));
+  await admAfter(res,'Đã nạp '+admMoney(amount)+' cho '+c.studentId+'.');
+}
+function admShowEdit(){
+  const c=admDetail.card;admEditAvatarB64='';
+  admSetAction(`<h4>Sửa thông tin thẻ</h4><div class='panel-sub'>Thông tin được ghi lại lên chip bằng PUK riêng của thẻ do máy chủ giữ; bạn chỉ cần nhập lại mật khẩu quản trị. Thẻ phải đang ở trên đầu đọc (thẻ ảo được tự đặt lên).</div>
+  <div class='adm-grid' style='margin-top:12px;'><label class='field'>Họ và tên<input id='admEditName' class='ctl' maxlength='60' value='${escHtml(c.fullName)}'/></label>
+  <label class='field'>Ngày sinh<input id='admEditDob' class='ctl' ${admDobAttrs()} value='${admDobToIso(c.dob)}'/></label>
+  <label class='field'>Lớp<input id='admEditClass' class='ctl' maxlength='30' value='${escHtml(c.className)}'/></label>
+  <label class='field'>Email nhận mã đặt lại PIN<input id='admEditEmail' class='ctl' type='email' maxlength='120' value='${escHtml(c.email||'')}'/></label>
+  <label class='field'>Khoa<select id='admEditDept' class='ctl'>${admDeptOptions(c.department)}</select></label>
+  <label class='field'>Điểm rèn luyện (0-100)<input id='admEditScore' class='ctl' type='number' min='0' max='100' value='${Number(c.trainingScore||0)}'/></label>
+  <label class='field'>Mật khẩu quản trị của bạn (xác nhận)<input id='admEditPass' class='ctl' type='password' autocomplete='current-password'/></label>
+  <label class='field full'>Ảnh thẻ mới (không bắt buộc)<input type='file' accept='image/*' onchange='admPickEditAvatar(this)'/></label></div>
+  <img id='admEditAvatar' class='adm-avatar adm-avatar-sm' alt='' style='display:none;'/>
+  <div class='adm-act-row'><button class='btn-primary' onclick='admDoEdit(this)'>Lưu thay đổi</button></div><div id='admActionMsg'></div>`);
+}
+async function admPickEditAvatar(input){
+  admEditAvatarB64='';const f=input.files&&input.files[0];if(!f)return;
+  try{const r=await admEncodeAvatar(await admLoadImage(f));admEditAvatarB64=r.b64;const img=document.getElementById('admEditAvatar');img.src=r.dataUrl;img.style.display='block';}
+  catch(e){admActionMsg('Không đọc được ảnh đã chọn.',false);}
+}
+async function admDoEdit(btn){
+  const c=admDetail.card;const name=admVal('admEditName');const dobIso=admVal('admEditDob');const score=Number(admVal('admEditScore'));const pass=document.getElementById('admEditPass').value;
+  if(name.length<2)return admActionMsg('Vui lòng nhập họ tên.',false);
+  const dobErr=admDobError(dobIso);if(dobErr)return admActionMsg(dobErr,false);const dob=admIsoToDob(dobIso);
+  if(!(Number.isInteger(score)&&score>=0&&score<=100))return admActionMsg('Điểm rèn luyện phải từ 0 đến 100.',false);
+  if(!pass)return admActionMsg('Nhập mật khẩu quản trị để xác nhận.',false);
+  const res=await admBusy(btn,()=>admPost('/api/admin/cards/update',{studentId:c.studentId,fullName:name,dob:dob,className:admVal('admEditClass'),department:admVal('admEditDept'),trainingScore:score,email:admVal('admEditEmail'),avatarBase64:admEditAvatarB64,adminPassword:pass}));
+  await admAfter(res,'Đã cập nhật thông tin thẻ '+c.studentId+'.');
+}
+function admShowPuk(){
+  const c=admDetail.card;const expired=c.cardStatus==='EXPIRED';
+  admSetAction(`<h4>Khóa / mở khóa bằng PUK</h4><div class='panel-sub'>Mở khóa thẻ giữ nguyên PIN Thẻ SV và PIN Ví của sinh viên. "Mở khóa riêng ví" chỉ mở ví. Sinh viên quên PIN tự đặt lại trên app bằng thẻ + mã OTP gửi về email. Máy chủ tự dùng PUK riêng của thẻ; bạn chỉ cần nhập lại mật khẩu quản trị.</div>
+  <div class='adm-grid' style='margin-top:12px;'><label class='field'>Mật khẩu quản trị của bạn (xác nhận)<input id='admPukPass' class='ctl' type='password' autocomplete='current-password'/></label></div>
+  <div class='adm-act-row'><button class='btn-danger' onclick="admDoPuk(this,'LOCK')">Khóa thẻ</button><button class='btn-primary' onclick="admDoPuk(this,'UNBLOCK')">Mở khóa thẻ</button>${expired?'':`<button class='btn-soft' onclick="admDoPuk(this,'UNLOCK_WALLET')">Mở khóa riêng ví</button>`}</div><div id='admActionMsg'></div>`);
+}
+async function admDoPuk(btn,action){
+  const c=admDetail.card;const pass=document.getElementById('admPukPass').value;
+  if(!pass)return admActionMsg('Nhập mật khẩu quản trị để xác nhận.',false);
+  if(action==='LOCK'&&!confirm('Khóa thẻ '+c.studentId+'? Sinh viên sẽ không dùng được thẻ cho đến khi mở khóa.'))return;
+  const res=await admBusy(btn,()=>admPost('/api/admin/cards/puk',{studentId:c.studentId,adminPassword:pass,action:action}));
+  await admAfter(res,'Đã thực hiện.');
+}
+function admShowReissue(){
+  const c=admDetail.card;
+  admSetAction(`<h4>Cấp lại thẻ</h4><div class='panel-sub'>Ghi hồ sơ của ${escHtml(c.studentId)} lên thẻ trắng đang ở trên đầu đọc PC/SC (hoặc thẻ ảo mới). Serial, khóa RSA và mã PUK được tạo mới; số dư và lịch sử được giữ nguyên. Thẻ cũ không còn dùng được nên cần xác nhận bằng mật khẩu quản trị.</div>
+  <div class='adm-grid' style='margin-top:12px;'><label class='field'>Mật khẩu quản trị của bạn (xác nhận)<input id='admActPass' class='ctl' type='password' autocomplete='current-password'/></label></div>
+  <div class='adm-act-row'><button class='btn-primary' onclick='admDoReissue(this)'>Cấp lại thẻ</button></div><div id='admActionMsg'></div>`);
+}
+async function admDoReissue(btn){
+  const c=admDetail.card;
+  if(!confirm('Cấp lại thẻ cho '+c.studentId+'? Thẻ cũ sẽ bị vô hiệu.'))return;
+  const pass=document.getElementById('admActPass').value;
+  if(!pass){admToast('Nhập mật khẩu quản trị để xác nhận.',false);return;}
+  const res=await admBusy(btn,()=>admPost('/api/admin/cards/reissue',{studentId:c.studentId,adminPassword:pass}));
+  await admAfter(res,'Đã cấp lại thẻ cho '+c.studentId+'.');
+}
+function admShowRevoke(){
+  admSetAction(`<h4>Thu hồi thẻ</h4><div class='panel-sub'>Thẻ bị thu hồi không dùng được để đăng nhập, thanh toán hay điểm danh. Thao tác không hoàn tác được nên cần xác nhận bằng mật khẩu quản trị.</div>
+  <div class='adm-grid' style='margin-top:12px;'><label class='field'>Lý do<select id='admRevokeReason' class='ctl'>${ADM_REASONS.map(r=>`<option>${escHtml(r)}</option>`).join('')}</select></label><label class='field'>Mật khẩu quản trị của bạn (xác nhận)<input id='admActPass' class='ctl' type='password' autocomplete='current-password'/></label></div>
+  <div class='adm-act-row'><button class='btn-danger' onclick='admDoRevoke(this)'>Xác nhận thu hồi</button></div><div id='admActionMsg'></div>`);
+}
+async function admDoRevoke(btn){
+  const c=admDetail.card;const reason=admVal('admRevokeReason');const pass=document.getElementById('admActPass').value;
+  if(!pass){admToast('Nhập mật khẩu quản trị để xác nhận.',false);return;}
+  if(!confirm('Thu hồi thẻ '+c.studentId+' với lý do "'+reason+'"?'))return;
+  const res=await admBusy(btn,()=>admPost('/api/cards/revoke',{studentId:c.studentId,reason:reason,adminPassword:pass}));
+  await admAfter(res,'Đã thu hồi thẻ '+c.studentId+'.');
+}
+
+/* ---------- Xác thực QR ---------- */
+/* ---------- QR thanh toán của đơn vị thu ---------- */
+async function admOpenMerchantQr(){
+  admOpenModal('QR thanh toán ví',`<div class='panel-sub'>In hoặc hiển thị mã này tại điểm thu tiền. Sinh viên quét bằng ứng dụng, xác nhận và nhập PIN Ví; tiền trừ trên chip. Để trống số tiền nếu muốn sinh viên tự nhập.</div><div id='admPayForm'>${admNote('Đang tải danh mục đơn vị thu...','ok')}</div><div id='admPayResult'></div>`);
+  const res=await admJson('/api/wallet/merchant-qr');
+  const list=admList(res.data,'merchants');const form=document.getElementById('admPayForm');
+  if(!res.ok||!list.length){form.innerHTML=admNote(admMsg(res,'Không tải được danh mục đơn vị thu.'),'bad');return;}
+  form.innerHTML=`<div class='adm-grid' style='margin-top:10px;'><label class='field'>Đơn vị thu<select id='admPayCode' class='ctl'>${list.map(m=>`<option value='${escHtml(m.code)}'>${escHtml(m.name)}</option>`).join('')}</select></label>
+  <label class='field'>Số tiền (đ, để trống nếu sinh viên tự nhập)<input id='admPayAmount' class='ctl' type='number' min='1000' max='10000000' step='1000'/></label>
+  <label class='field full'>Nội dung<input id='admPayNote' class='ctl' maxlength='120'/></label></div>
+  <div class='adm-act-row'><button class='btn-primary' onclick='admDoMerchantQr(this)'>Tạo mã QR</button></div>`;
+}
+async function admDoMerchantQr(btn){
+  const out=document.getElementById('admPayResult');const amount=admVal('admPayAmount');
+  const q='code='+encodeURIComponent(admVal('admPayCode'))+'&amount='+encodeURIComponent(amount||'')+'&note='+encodeURIComponent(admVal('admPayNote')||'');
+  const res=await admBusy(btn,()=>admJson('/api/wallet/merchant-qr?'+q));
+  const d=res.data||{};
+  if(!res.ok||!d.svg){out.innerHTML=admNote(admMsg(res,'Không tạo được mã QR.'),'bad');return;}
+  out.innerHTML=`<div style='display:flex;justify-content:center;margin-top:12px;'>${d.svg}</div><div class='panel-sub' style='word-break:break-all;text-align:center;'>${escHtml(d.payload)}</div>`;
+}
+
+/* ---------- Phát hành thẻ ---------- */
+function admInitials(name){const w=String(name||'').trim().split(' ').filter(Boolean);if(!w.length)return '?';return ((w.length>1?w[0][0]:'')+w[w.length-1][0]).toUpperCase();}
+function admPlaceholderCanvas(name){
+  const cv=document.createElement('canvas');cv.width=160;cv.height=160;const g=cv.getContext('2d');
+  g.fillStyle='#1d4ed8';g.fillRect(0,0,160,160);g.fillStyle='#fff';g.font='600 60px system-ui,sans-serif';g.textAlign='center';g.textBaseline='middle';g.fillText(admInitials(name),80,84);
+  return cv;
+}
+function admLoadImage(file){return new Promise((ok,bad)=>{const u=URL.createObjectURL(file);const i=new Image();i.onload=()=>{URL.revokeObjectURL(u);ok(i);};i.onerror=()=>{URL.revokeObjectURL(u);bad(new Error('image'));};i.src=u;});}
+function admB64Bytes(b64){const pad=b64.endsWith('==')?2:(b64.endsWith('=')?1:0);return Math.floor(b64.length*3/4)-pad;}
+async function admEncodeAvatar(src){
+  const sw=src.naturalWidth||src.width,sh=src.naturalHeight||src.height;const side=Math.min(sw,sh);
+  for(const size of [192,160,128,96,72,56]){
+    const cv=document.createElement('canvas');cv.width=size;cv.height=size;const g=cv.getContext('2d');
+    g.fillStyle='#fff';g.fillRect(0,0,size,size);g.drawImage(src,(sw-side)/2,(sh-side)/2,side,side,0,0,size,size);
+    for(const q of [0.85,0.7,0.55,0.4,0.3]){
+      let url=cv.toDataURL('image/webp',q);if(!url.startsWith('data:image/webp'))url=cv.toDataURL('image/jpeg',q);
+      const b64=url.split(',')[1]||'';
+      if(b64&&admB64Bytes(b64)<=8192)return {b64:b64,dataUrl:url};
+    }
+  }
+  throw new Error('Ảnh quá lớn');
+}
+async function admIssuePlaceholder(){
+  if(admIssueHasPhoto)return;
+  const r=await admEncodeAvatar(admPlaceholderCanvas(admVal('admIssueName')));
+  admIssueAvatarB64=r.b64;const img=document.getElementById('admIssueAvatar');if(img)img.src=r.dataUrl;
+}
+async function admPickIssueAvatar(input){
+  const f=input.files&&input.files[0];const hint=document.getElementById('admIssueAvatarHint');
+  if(!f){admIssueHasPhoto=false;admIssuePlaceholder();return;}
+  try{const r=await admEncodeAvatar(await admLoadImage(f));admIssueHasPhoto=true;admIssueAvatarB64=r.b64;document.getElementById('admIssueAvatar').src=r.dataUrl;hint.textContent='Ảnh đã nén: '+admB64Bytes(r.b64).toLocaleString('vi-VN')+' byte.';}
+  catch(e){admIssueHasPhoto=false;input.value='';hint.textContent='Không đọc được ảnh, đang dùng ảnh chữ cái tên.';admIssuePlaceholder();}
+}
+function admResetIssue(){
+  ['admIssueSid','admIssueName','admIssueDob','admIssueClass','admIssueEmail'].forEach(id=>{document.getElementById(id).value='';});
+  document.getElementById('admIssueBalance').value='0';document.getElementById('admIssueFile').value='';
+  document.getElementById('admIssueResult').innerHTML='';admIssueHasPhoto=false;admIssuePlaceholder();
+}
+function admInitIssueForm(){const dobEl=document.getElementById('admIssueDob');if(dobEl){const b=admDobBounds();dobEl.min=b.min;dobEl.max=b.max;}const sel=document.getElementById('admIssueDept');if(sel&&!sel.options.length)sel.innerHTML=admDeptOptions('');if(!admIssueAvatarB64)admIssuePlaceholder();}
+async function admDoIssue(btn){
+  const out=document.getElementById('admIssueResult');const bad=t=>{out.innerHTML=admNote(t,'bad');};
+  const sid=admVal('admIssueSid');const name=admVal('admIssueName');const dobIso=admVal('admIssueDob');const cls=admVal('admIssueClass');const bal=Number(admVal('admIssueBalance')||'0');
+  if(!/^[A-Za-z0-9_-]{4,20}$/.test(sid))return bad('Mã sinh viên dài 4-20 ký tự (chữ, số, _ hoặc -).');
+  if(name.length<2)return bad('Vui lòng nhập họ tên.');
+  const dobErr=admDobError(dobIso);if(dobErr)return bad(dobErr);const dob=admIsoToDob(dobIso);
+  if(!cls)return bad('Vui lòng nhập lớp.');
+  if(!(Number.isInteger(bal)&&bal>=0&&bal<=ADM_MAX_BALANCE&&bal%1000===0))return bad('Số dư ban đầu từ 0 đến 50.000.000 đ và là bội số của 1.000.');
+  if(!admIssueAvatarB64)await admIssuePlaceholder();
+  out.innerHTML=admNote('Đang tạo thẻ ảo mới...','info');
+  const res=await admBusy(btn,()=>admPost('/api/admin/cards/issue',{studentId:sid,fullName:name,dob:dob,className:cls,department:admVal('admIssueDept'),initialBalance:bal,email:admVal('admIssueEmail'),avatarBase64:admIssueAvatarB64,target:'VIRTUAL'}));
+  if(!admSucceeded(res))return bad(admMsg(res,'Phát hành thẻ thất bại.'));
+  out.innerHTML=admNote(admMsg(res,'Đã phát hành thẻ '+sid+'. PIN mặc định 123456, sinh viên phải đổi PIN ở lần đăng nhập đầu.'),'ok');
+  admToast('Đã phát hành thẻ '+sid+'.',true);admLoadCards();
+}
+
+/* ---------- Nhật ký ---------- */
+async function admLoadAudit(){
+  const body=document.getElementById('admAuditBody');if(!body)return;
+  const sid=admVal('admAuditSid');const limit=admVal('admAuditLimit')||'50';
+  const res=await admJson('/api/audit-logs?limit='+encodeURIComponent(limit)+(sid?'&studentId='+encodeURIComponent(sid):''));
+  if(!res.ok){body.innerHTML=`<tr><td colspan='5' class='adm-empty'>${escHtml(admMsg(res))}</td></tr>`;return;}
+  const logs=admList(res.data,'logs');
+  if(!logs.length){body.innerHTML=`<tr><td colspan='5' class='adm-empty'>Chưa có hoạt động nào.</td></tr>`;return;}
+  body.innerHTML=logs.map(l=>`<tr><td class='nw'>${admTime(l.timestampSeconds)}</td><td>${escHtml(l.actor)}<div class='cell-sub'>${escHtml(admActorRole(l.actorRole))}</div></td><td class='nw'>${l.studentId?`<span class='code-pill'>${escHtml(l.studentId)}</span>`:'--'}</td><td>${escHtml(admActionLabel(l.actionType))}</td><td>${escHtml(l.description)}</td></tr>`).join('');
+}
+
+/* ---------- Đổi mật khẩu của chính mình ---------- */
+let admMustChangePassword=false;
+function admOpenChangePassword(forced){
+  admMustChangePassword=!!forced;
+  admOpenModal('Đổi mật khẩu',(forced?admNote('Tài khoản đang dùng mật khẩu mặc định. Hãy đổi mật khẩu trước khi dùng console.','bad'):'')+`<div class='adm-grid'><label class='field full'>Mật khẩu hiện tại<input id='admPwOld' class='ctl' type='password' autocomplete='current-password'/></label>
+  <label class='field'>Mật khẩu mới (tối thiểu 6 ký tự)<input id='admPwNew' class='ctl' type='password' autocomplete='new-password'/></label>
+  <label class='field'>Nhập lại mật khẩu mới<input id='admPwNew2' class='ctl' type='password' autocomplete='new-password'/></label></div>
+  <div class='adm-act-row'><button class='btn-primary' onclick='admDoChangePassword(this)'>Đổi mật khẩu</button></div><div id='admPwResult'></div>`);
+}
+async function admDoChangePassword(btn){
+  const out=document.getElementById('admPwResult');
+  const oldPw=document.getElementById('admPwOld').value;const pw=document.getElementById('admPwNew').value;const pw2=document.getElementById('admPwNew2').value;
+  if(pw.length<6){out.innerHTML=admNote('Mật khẩu mới phải có ít nhất 6 ký tự.','bad');return;}
+  if(pw!==pw2){out.innerHTML=admNote('Hai lần nhập mật khẩu mới không khớp.','bad');return;}
+  const res=await admBusy(btn,()=>admPost('/api/admin/change-password',{oldPassword:oldPw,newPassword:pw}));
+  out.innerHTML=admNote(admMsg(res,'Đổi mật khẩu thành công.'),admSucceeded(res)?'ok':'bad');
+  if(admSucceeded(res)&&admMustChangePassword){admMustChangePassword=false;loadInitialStaffData();}
+}

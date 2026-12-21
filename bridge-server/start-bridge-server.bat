@@ -25,5 +25,5 @@ if errorlevel 1 (
     pause
     exit /b 1
 )
-java -Dfile.encoding=UTF-8 --add-modules java.smartcardio,jdk.httpserver,java.sql -cp "bridge-server\out;bridge-server\lib\*" BridgeServer
+java -Dfile.encoding=UTF-8 --add-modules java.smartcardio,jdk.httpserver,java.sql -cp "bridge-server\out;bridge-server\web;bridge-server\lib\*" BridgeServer
 pause
