@@ -22,11 +22,11 @@
     <div class='brand'><div class='brand-ico'><svg class='ico' aria-hidden='true'><use href='#i-card'/></svg></div><div><div class='brand-title'>Smart Student ID</div><div class='brand-sub'>Trạm đầu đọc PC</div></div></div>
     <div><h2>Quản trị thẻ sinh viên thông minh</h2><p>Phát hành, quản lý và giám sát thẻ sinh viên Java Card cùng ví điện tử, thư viện và điểm danh trên một trạm duy nhất.</p>
     <ul class='auth-points'><li>Phát hành và cấp lại thẻ, khóa / mở khóa bằng PUK</li><li>Xác thực thẻ bằng chữ ký RSA, hồ sơ mã hóa trên chip</li><li>Giám sát APDU và cơ sở dữ liệu theo thời gian thực</li></ul></div>
-    <div class='auth-foot'>Chỉ dành cho cán bộ quản trị được cấp tài khoản.</div>
+    <div class='auth-foot'>Dành cho cán bộ được quản trị viên cấp tài khoản.</div>
   </div>
   <div class='auth-card'>
-    <h1 class='auth-title'>Đăng nhập quản trị</h1>
-    <p class='auth-lead'>Quản trị viên dùng tài khoản quản trị; kỹ thuật viên dùng tài khoản kỹ thuật để mở công cụ kỹ thuật.</p>
+    <h1 class='auth-title'>Đăng nhập cán bộ</h1>
+    <p class='auth-lead'>Mỗi cán bộ dùng tài khoản riêng. Các mục hiện ra theo vai trò của tài khoản.</p>
     <div id='webLoginErr' class='auth-err' role='alert'></div>
     <label class='field'>Tên đăng nhập<input id='webLoginUser' class='ctl' type='text' autocomplete='username' onkeydown="if(event.key==='Enter')document.getElementById('webLoginPass').focus()"/></label>
     <label class='field'>Mật khẩu<input id='webLoginPass' class='ctl' type='password' autocomplete='current-password' onkeydown="if(event.key==='Enter')doStaffLogin()"/></label>
@@ -92,6 +92,7 @@
       <button id='tab-btn-bank' class='tab-btn' onclick="switchTab('bank')"><svg class='ico' aria-hidden='true'><use href='#i-bank'/></svg><span>Giao dịch ngân hàng</span></button>
     </div></div>
     <div class='nav-group' data-label='Hệ thống'><div class='nav-label'>Hệ thống</div><div class='nav-menu'>
+      <button id='tab-btn-staff' class='tab-btn' onclick="switchTab('staff')"><svg class='ico' aria-hidden='true'><use href='#i-lock'/></svg><span>Tài khoản cán bộ</span></button>
       <button id='tab-btn-database' class='tab-btn' onclick="switchTab('database')"><svg class='ico' aria-hidden='true'><use href='#i-db'/></svg><span>Cơ sở dữ liệu</span><span id='tabBadgeDb' class='tab-badge'>0</span></button>
     </div></div>
     <div class='nav-group' data-label='Công cụ kỹ thuật'><div class='nav-label'>Công cụ kỹ thuật</div><div class='nav-menu'>
@@ -161,6 +162,14 @@
     <div class='table-wrap'><table><thead><tr><th>Tạo lúc</th><th>Sinh viên</th><th>Nội dung</th><th class='num'>Số tiền</th><th>Trạng thái</th><th>Đã nhận</th></tr></thead>
     <tbody id='bankOrdersBody'></tbody></table></div>
     <div id='bankOrdersMeta' class='panel-sub' style='margin-top:10px;'></div>
+  </div>
+</section>
+<section id='tab-staff' class='tab-panel'>
+  <div class='panel-card'>
+    <div class='panel-head'><div><h2 class='panel-title'>Tài khoản cán bộ</h2><div class='panel-sub'>Mỗi người dùng một tài khoản và một vai trò. Người nghỉ việc thì khóa tài khoản, nhật ký vẫn giữ tên.</div></div>
+      <div class='row'><button class='btn-primary btn-sm' onclick='admOpenNewStaff()'>Thêm tài khoản</button></div></div>
+    <div class='table-wrap'><table><thead><tr><th>Cán bộ</th><th>Vai trò</th><th>Trạng thái</th><th>Đăng nhập gần nhất</th><th></th></tr></thead>
+    <tbody id='staffBody'></tbody></table></div>
   </div>
 </section>
 <section id='tab-issue' class='tab-panel'>

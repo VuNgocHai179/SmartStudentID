@@ -2017,23 +2017,29 @@ public class BridgeServer {
                             + ",\"message\":\"Sai mật khẩu quá nhiều lần. Thử lại sau " + retrySec + " giây.\"}");
                     return;
                 }
-                DatabaseManager.AdminUser admin = DatabaseManager.authenticateAdmin(username.trim(), password);
+                String token = java.util.UUID.randomUUID().toString();
+                long expiresAt = System.currentTimeMillis() + ADMIN_SESSION_TTL_MS;
+                DatabaseManager.AdminUser admin;
+                // Held with staffAccountAction, so a login under way cannot open a session with a role just taken away
+                synchronized (activeAdminSessions) {
+                    admin = DatabaseManager.authenticateAdmin(username.trim(), password);
+                    if (admin != null) {
+                        AdminSession session = new AdminSession(token, admin.username, admin.fullName, admin.role, expiresAt);
+                        session.mustChangePassword = admin.mustChangePassword;
+                        activeAdminSessions.put(token, session);
+                    }
+                }
                 if (admin != null) {
                     clearAdminLoginFailures(throttleKey);
-                    String token = java.util.UUID.randomUUID().toString();
-                    long expiresAt = System.currentTimeMillis() + ADMIN_SESSION_TTL_MS;
-                    AdminSession session = new AdminSession(token, admin.username, admin.fullName, admin.role, expiresAt);
-                    session.mustChangePassword = admin.mustChangePassword;
-                    activeAdminSessions.put(token, session);
                     String resp = String.format(
-                            "{\"status\":\"success\",\"message\":\"Đăng nhập quản trị viên thành công\","
+                            "{\"status\":\"success\",\"message\":\"Đăng nhập thành công\","
                                     + "\"token\":\"%s\",\"expiresAt\":%d,\"mustChangePassword\":%b,\"admin\":{\"id\":%d,\"username\":\"%s\",\"fullName\":\"%s\",\"role\":\"%s\",\"lastLogin\":\"%s\"}}",
                             token, expiresAt, admin.mustChangePassword, admin.id, escapeJson(admin.username), escapeJson(admin.fullName), escapeJson(admin.role), escapeJson(admin.lastLogin)
                     );
                     sendJson(exchange, 200, resp);
                 } else {
                     recordAdminLoginFailure(throttleKey, System.currentTimeMillis());
-                    sendJson(exchange, 401, "{\"status\":\"error\",\"message\":\"Tên đăng nhập hoặc mật khẩu quản trị viên không chính xác\"}");
+                    sendJson(exchange, 401, "{\"status\":\"error\",\"message\":\"Sai tên đăng nhập hoặc mật khẩu, hoặc tài khoản đã bị khóa.\"}");
                 }
             } catch (Exception e) {
                 System.err.println("[ADMIN AUTH] Login error: " + e.getMessage());
@@ -2086,6 +2092,28 @@ public class BridgeServer {
                     staff.mustChangePassword
             );
             sendJson(exchange, 200, resp);
+        });
+
+        // 11a. Staff accounts: list, create, lock, change role, reset password. Accounts are locked, never deleted, so
+        // the audit log keeps naming a real person
+        server.createContext("/api/admin/accounts", exchange -> {
+            if (handleCorsAndPreflight(exchange)) return;
+            if (!"/api/admin/accounts".equals(exchange.getRequestURI().getPath())) {
+                sendJson(exchange, 404, "{\"error\":\"Endpoint not found\"}");
+                return;
+            }
+            AdminSession staff = requireAdmin(exchange);
+            if (staff == null) return;
+            if ("GET".equalsIgnoreCase(exchange.getRequestMethod())) {
+                sendJson(exchange, 200, "{\"accounts\":" + DatabaseManager.getAllAdminAccountsJson() + "}");
+                return;
+            }
+            if (!"POST".equalsIgnoreCase(exchange.getRequestMethod())) {
+                sendJson(exchange, 405, "{\"error\":\"Method Not Allowed\"}");
+                return;
+            }
+            Map.Entry<Integer, String> result = staffAccountAction(staff, readBody(exchange));
+            sendJson(exchange, result.getKey(), result.getValue());
         });
 
         // 11b. Endpoint: Change authenticated staff member's own password
@@ -3546,11 +3574,45 @@ public class BridgeServer {
         return adminCardResult(200, r.message);
     }
 
+    /** One action of the staff accounts screen. A new temporary password is in this answer only, never stored as text. */
+    private static Map.Entry<Integer, String> staffAccountAction(AdminSession staff, String body) {
+        String action = extractJsonString(body, "action").trim();
+        String username = extractJsonString(body, "username").trim();
+        String role = extractJsonString(body, "role").trim();
+        Map.Entry<Integer, String> denied = adminPasswordError(staff, extractJsonString(body, "adminPassword"), "");
+        if (denied != null) return denied;
+        boolean create = "CREATE".equals(action);
+        if (!create && username.equalsIgnoreCase(staff.username)) {
+            return adminCardResult(409, "Không thể tự khóa, đổi vai trò hay đặt lại mật khẩu của chính mình ở đây. Để đổi mật khẩu, dùng nút Đổi mật khẩu.");
+        }
+        String temp = create || "RESET_PASSWORD".equals(action) ? temporaryPassword() : "";
+        DatabaseManager.StaffResult r;
+        synchronized (activeAdminSessions) {
+            r = create ? DatabaseManager.createStaffAccount(username, extractJsonString(body, "fullName"), role, temp)
+                    : DatabaseManager.updateStaffAccount(username, action, role, temp);
+            if (r.ok) activeAdminSessions.values().removeIf(s -> s.username.equalsIgnoreCase(username));
+        }
+        if (!r.ok) return adminCardResult(r.status, r.message);
+        DatabaseManager.insertAdminAuditLog(staff.username, staff.role, create ? "CREATE_ADMIN_ACCOUNT" : "STAFF_" + action, "",
+                r.message + (create ? " Vai trò " + role + "." : ""));
+        return Map.entry(200, "{\"ok\":true,\"message\":\"" + escapeJson(r.message) + "\""
+                + (temp.isEmpty() ? "" : ",\"tempPassword\":\"" + temp + "\"") + "}");
+    }
+
+    /** 10 random characters without look-alikes (0/O, 1/l/I), because staff copy it by hand. */
+    private static String temporaryPassword() {
+        String chars = "abcdefghjkmnpqrstuvwxyzABCDEFGHJKLMNPQRSTUVWXYZ23456789";
+        java.security.SecureRandom random = new java.security.SecureRandom();
+        StringBuilder sb = new StringBuilder();
+        for (int i = 0; i < 10; i++) sb.append(chars.charAt(random.nextInt(chars.length())));
+        return sb.toString();
+    }
+
     /** Error of a sensitive admin action whose password is not the admin's own, logged for the card; null when it is. */
     static Map.Entry<Integer, String> adminPasswordError(AdminSession staff, String password, String sid) {
         if (DatabaseManager.verifyAdminPassword(staff.username, password)) return null;
         DatabaseManager.insertAdminAuditLog(staff.username, staff.role, "ADMIN_REAUTH_FAILED", sid,
-                "Xác nhận mật khẩu quản trị thất bại khi thao tác trên thẻ " + sid);
+                "Xác nhận mật khẩu thất bại" + (sid.isEmpty() ? "" : " khi thao tác trên thẻ " + sid));
         return adminCardResult(403, "Mật khẩu quản trị không đúng.");
     }
 
@@ -4795,7 +4857,7 @@ public class BridgeServer {
         }
         String path = exchange.getRequestURI() != null ? exchange.getRequestURI().getPath() : "";
         if (session.mustChangePassword && !"/api/admin/change-password".equals(path) && !"/api/auth/me".equals(path)) {
-            sendJson(exchange, 403, "{\"status\":\"error\",\"errorCode\":\"PASSWORD_CHANGE_REQUIRED\",\"message\":\"Cần đổi mật khẩu mặc định trước khi dùng console.\"}");
+            sendJson(exchange, 403, "{\"status\":\"error\",\"errorCode\":\"PASSWORD_CHANGE_REQUIRED\",\"message\":\"Cần đổi mật khẩu tạm trước khi dùng console.\"}");
             return null;
         }
         return session;

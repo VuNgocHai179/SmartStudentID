@@ -255,6 +255,7 @@ public class DatabaseManager {
             seedDefaultDataIfEmpty(conn);
             ensureCardLifecycleColumnsExists(conn);
             ensurePinResetColumnsExist(conn);
+            ensureStaffAccountColumnsExist(conn);
             ensureStaffAccountsSeeded(conn);
             ensureExtraLibraryBooksSeeded(conn);
             seedCoursesAndEnrollmentsIfEmpty(conn);
@@ -718,6 +719,19 @@ public class DatabaseManager {
         ps.setString(2, title);
         ps.setString(3, author);
         ps.executeUpdate();
+    }
+
+    private static void ensureStaffAccountColumnsExist(Connection conn) throws SQLException {
+        try (Statement st = conn.createStatement()) {
+            boolean migrated = false;
+            try (ResultSet rs = st.executeQuery("PRAGMA table_info(admin_accounts)")) {
+                while (rs.next()) migrated |= "disabled".equalsIgnoreCase(rs.getString("name"));
+            }
+            if (migrated) return;
+            // must_change_password: the password is a temporary one the admin handed over
+            st.execute("ALTER TABLE admin_accounts ADD COLUMN must_change_password INTEGER NOT NULL DEFAULT 0");
+            st.execute("ALTER TABLE admin_accounts ADD COLUMN disabled INTEGER NOT NULL DEFAULT 0");
+        }
     }
 
     private static void ensureStaffAccountsSeeded(Connection conn) throws SQLException {
@@ -3595,7 +3609,7 @@ public class DatabaseManager {
         public String fullName;
         public String role;
         public String lastLogin;
-        /** True when the account was opened with the shipped default password, which must be replaced first. */
+        /** True while the password is a temporary one from the admin, which must be replaced first. */
         public boolean mustChangePassword;
 
         public AdminUser(int id, String username, String fullName, String role, String lastLogin) {
@@ -3684,7 +3698,7 @@ public class DatabaseManager {
     /** True when this is the password of this admin account. Unlike a login it changes nothing in the DB. */
     public static synchronized boolean verifyAdminPassword(String username, String password) {
         if (username == null || password == null || password.isEmpty()) return false;
-        String sql = "SELECT password_hash, salt FROM admin_accounts WHERE LOWER(username) = LOWER(?) AND role = '" + ADMIN_ROLE + "'";
+        String sql = "SELECT password_hash, salt FROM admin_accounts WHERE LOWER(username) = LOWER(?) AND disabled = 0 AND role = '" + ADMIN_ROLE + "'";
         try (Connection conn = getConnection();
              PreparedStatement ps = conn.prepareStatement(sql)) {
             ps.setString(1, username.trim());
@@ -3699,7 +3713,8 @@ public class DatabaseManager {
 
     public static synchronized AdminUser authenticateAdmin(String username, String password) {
         if (username == null || password == null) return null;
-        String sql = "SELECT id, username, password_hash, salt, full_name, role, last_login FROM admin_accounts WHERE LOWER(username) = LOWER(?)";
+        String sql = "SELECT id, username, password_hash, salt, full_name, role, last_login, must_change_password "
+                + "FROM admin_accounts WHERE LOWER(username) = LOWER(?) AND disabled = 0";
         try (Connection conn = getConnection();
              PreparedStatement ps = conn.prepareStatement(sql)) {
             ps.setString(1, username.trim());
@@ -3715,6 +3730,7 @@ public class DatabaseManager {
                                 rs.getString("role"),
                                 rs.getString("last_login")
                         );
+                        user.mustChangePassword = rs.getInt("must_change_password") != 0;
 
                         // Update last_login timestamp in database
                         try (PreparedStatement updatePs = conn.prepareStatement("UPDATE admin_accounts SET last_login = CURRENT_TIMESTAMP WHERE id = ?")) {
@@ -3755,7 +3771,8 @@ public class DatabaseManager {
      */
     public static synchronized String getAllAdminAccountsJson() {
         StringBuilder sb = new StringBuilder("[");
-        String sql = "SELECT id, username, full_name, role, created_at, last_login FROM admin_accounts ORDER BY id ASC";
+        String sql = "SELECT id, username, full_name, role, created_at, last_login, must_change_password, disabled "
+                + "FROM admin_accounts ORDER BY id ASC";
         try (Connection conn = getConnection();
              Statement stmt = conn.createStatement();
              ResultSet rs = stmt.executeQuery(sql)) {
@@ -3768,7 +3785,9 @@ public class DatabaseManager {
                   .append("\"fullName\":\"").append(esc(rs.getString("full_name"))).append("\",")
                   .append("\"role\":\"").append(esc(rs.getString("role"))).append("\",")
                   .append("\"createdAt\":\"").append(esc(rs.getString("created_at"))).append("\",")
-                  .append("\"lastLogin\":\"").append(esc(rs.getString("last_login"))).append("\"")
+                  .append("\"lastLogin\":\"").append(esc(rs.getString("last_login"))).append("\",")
+                  .append("\"mustChangePassword\":").append(rs.getInt("must_change_password") != 0).append(",")
+                  .append("\"disabled\":").append(rs.getInt("disabled") != 0)
                   .append("}");
                 first = false;
             }
@@ -3776,6 +3795,118 @@ public class DatabaseManager {
         }
         sb.append("]");
         return sb.toString();
+    }
+
+    /** Outcome of an account action: the HTTP status and what to tell the admin. */
+    static final class StaffResult {
+        final int status;
+        final boolean ok;
+        final String message;
+
+        StaffResult(int status, String message) {
+            this.status = status;
+            this.ok = status == 200;
+            this.message = message;
+        }
+    }
+
+    /** Adds an account that must replace this temporary password at its first login. */
+    static synchronized StaffResult createStaffAccount(String username, String fullName, String role, String tempPassword) {
+        String user = username.trim().toLowerCase(java.util.Locale.ROOT);
+        String name = fullName.trim();
+        if (!user.matches("[a-z0-9._-]{3,50}")) {
+            return new StaffResult(400, "Tên đăng nhập gồm 3-50 ký tự: chữ không dấu, số, dấu chấm, gạch ngang hoặc gạch dưới.");
+        }
+        if (name.isEmpty() || name.length() > 100) return new StaffResult(400, "Hãy nhập họ tên, tối đa 100 ký tự.");
+        if (!STAFF_ROLES.contains(role)) return new StaffResult(400, "Vai trò không hợp lệ.");
+        try (Connection conn = getConnection()) {
+            if (staffRoleOf(conn, user) != null) return new StaffResult(409, "Tên đăng nhập " + user + " đã có người dùng.");
+            String salt = generateSalt();
+            try (PreparedStatement ps = conn.prepareStatement("INSERT INTO admin_accounts "
+                    + "(username, password_hash, salt, full_name, role, must_change_password) VALUES (?, ?, ?, ?, ?, 1)")) {
+                ps.setString(1, user);
+                ps.setString(2, hashPassword(tempPassword, salt));
+                ps.setString(3, salt);
+                ps.setString(4, name);
+                ps.setString(5, role);
+                ps.executeUpdate();
+            }
+            return new StaffResult(200, "Đã tạo tài khoản " + user + ".");
+        } catch (SQLException e) {
+            System.err.println("[SQLite DB] Error creating staff account: " + e.getMessage());
+            return new StaffResult(500, "Máy chủ chưa lưu được tài khoản. Vui lòng thử lại.");
+        }
+    }
+
+    /**
+     * LOCK, UNLOCK, SET_ROLE (role) or RESET_PASSWORD (tempPassword) on one account. Refuses to leave the console
+     * without an unlocked admin. The caller ends the sessions of the account.
+     */
+    static synchronized StaffResult updateStaffAccount(String username, String action, String role, String tempPassword) {
+        String user = username.trim();
+        if ("SET_ROLE".equals(action) && !STAFF_ROLES.contains(role)) return new StaffResult(400, "Vai trò không hợp lệ.");
+        try (Connection conn = getConnection()) {
+            String oldRole = staffRoleOf(conn, user);
+            if (oldRole == null) return new StaffResult(404, "Không tìm thấy tài khoản " + user + ".");
+            boolean losesAdmin = ADMIN_ROLE.equals(oldRole)
+                    && ("LOCK".equals(action) || "SET_ROLE".equals(action) && !ADMIN_ROLE.equals(role));
+            if (losesAdmin) {
+                try (PreparedStatement ps = conn.prepareStatement("SELECT 1 FROM admin_accounts "
+                        + "WHERE role = '" + ADMIN_ROLE + "' AND disabled = 0 AND LOWER(username) != LOWER(?)")) {
+                    ps.setString(1, user);
+                    try (ResultSet rs = ps.executeQuery()) {
+                        if (!rs.next()) return new StaffResult(409, "Đây là quản trị viên cuối cùng còn hoạt động, không thể khóa hoặc đổi vai trò.");
+                    }
+                }
+            }
+            String set;
+            String message;
+            String[] values = {};
+            switch (action) {
+                case "LOCK":
+                    set = "disabled = 1";
+                    message = "Đã khóa tài khoản " + user + ".";
+                    break;
+                case "UNLOCK":
+                    set = "disabled = 0";
+                    message = "Đã mở khóa tài khoản " + user + ".";
+                    break;
+                case "SET_ROLE":
+                    set = "role = ?";
+                    values = new String[]{role};
+                    message = "Đã đổi vai trò tài khoản " + user + " từ " + oldRole + " sang " + role + ".";
+                    break;
+                case "RESET_PASSWORD":
+                    String salt = generateSalt();
+                    set = "password_hash = ?, salt = ?, must_change_password = 1";
+                    values = new String[]{hashPassword(tempPassword, salt), salt};
+                    message = "Đã đặt lại mật khẩu tài khoản " + user + ".";
+                    break;
+                default:
+                    return new StaffResult(400, "Thao tác không hợp lệ.");
+            }
+            try (PreparedStatement ps = conn.prepareStatement("UPDATE admin_accounts SET " + set + " WHERE LOWER(username) = LOWER(?)")) {
+                for (int i = 0; i < values.length; i++) ps.setString(i + 1, values[i]);
+                ps.setString(values.length + 1, user);
+                ps.executeUpdate();
+            }
+            return new StaffResult(200, message);
+        } catch (SQLException e) {
+            System.err.println("[SQLite DB] Error updating staff account: " + e.getMessage());
+            return new StaffResult(500, "Máy chủ chưa lưu được thay đổi. Vui lòng thử lại.");
+        }
+    }
+
+    /** Role of this account, "" when it has none, null when there is no such account. */
+    private static String staffRoleOf(Connection conn, String username) throws SQLException {
+        try (PreparedStatement ps = conn.prepareStatement("SELECT role FROM admin_accounts WHERE LOWER(username) = LOWER(?)")) {
+            ps.setString(1, username);
+            try (ResultSet rs = ps.executeQuery()) {
+                if (!rs.next()) return null;
+                String role = rs.getString("role");
+                return role == null ? "" : role;
+            }
+        }
     }
 
     public static synchronized String changeAdminPassword(String username, String oldPassword, String newPassword) {
@@ -3810,7 +3941,7 @@ public class DatabaseManager {
             String newSalt = generateSalt();
             String newHash = hashPassword(newPassword, newSalt);
             try (PreparedStatement upd = conn.prepareStatement(
-                    "UPDATE admin_accounts SET password_hash = ?, salt = ? WHERE username = ?")) {
+                    "UPDATE admin_accounts SET password_hash = ?, salt = ?, must_change_password = 0 WHERE username = ?")) {
                 upd.setString(1, newHash);
                 upd.setString(2, newSalt);
                 upd.setString(3, u);

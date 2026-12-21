@@ -756,6 +756,7 @@ public class BridgeRegressionTest {
             Method m = BridgeServer.class.getDeclaredMethod("buildPcLoaderHtml");
             m.setAccessible(true);
             String html = (String) m.invoke(null);
+            assertHas(html, "id='tab-staff'", "id='tab-btn-staff'", "/api/admin/accounts");
             assertHas(html, "id='tab-manage'", "id='tab-issue'", "id='tab-audit'",
                     "id='tab-btn-manage'", "id='btnWebChangePw'",
                     "/api/admin/cards/issue", "/api/admin/cards/update", "/api/admin/cards/puk",
@@ -918,15 +919,70 @@ public class BridgeRegressionTest {
             assertEquals("JANITOR", staffRole("old_odd"));
             exec("DELETE FROM admin_accounts WHERE username IN ('old_sa','old_ca','thuthu','old_lib','old_fin','old_odd')");
         });
-        check("staff accounts can no longer be created from the web console or the API", () -> {
-            for (Method m : DatabaseManager.class.getDeclaredMethods()) {
-                assertTrue("DatabaseManager still creates staff accounts", !m.getName().equals("createAdminAccount"));
+        check("the admin creates a staff account whose temporary password must be changed first", () -> {
+            exec("DELETE FROM admin_accounts WHERE username IN ('gv.an', 'gv.an2')");
+            String admin = pukAdminToken();
+            String created = staffPost(admin, "CREATE", "gv.an", "\"fullName\":\"Nguyễn Văn An\",\"role\":\"LECTURER\"");
+            assertHas(created, "200|", "\"ok\":true");
+            String temp = between(created, "\"tempPassword\":\"", "\"");
+            String list = http("GET", "/api/admin/accounts", null, admin);
+            assertHas(list, "200|", "\"username\":\"gv.an\"", "\"mustChangePassword\":true");
+            assertTrue("no password or hash in the list", !list.contains(temp) && !list.contains("pbkdf2") && !list.contains("salt"));
+            String login = staffLogin("gv.an", temp);
+            assertHas(login, "200|", "\"mustChangePassword\":true", "\"role\":\"LECTURER\"");
+            String token = "Bearer " + between(login, "\"token\":\"", "\"");
+            assertHas(http("GET", "/api/student/email?studentId=" + SID, null, token), "403|");
+            assertHas(http("GET", "/api/auth/me", null, token), "200|", "\"mustChangePassword\":true");
+            assertHas(http("POST", "/api/admin/change-password", "{\"oldPassword\":\"" + temp + "\",\"newPassword\":\"" + temp + "\"}", token), "400|");
+            assertHas(http("POST", "/api/admin/change-password", "{\"oldPassword\":\"" + temp + "\",\"newPassword\":\"Rieng-2026\"}", token), "200|");
+            assertHas(staffLogin("gv.an", "Rieng-2026"), "200|", "\"mustChangePassword\":false");
+            // Edge: the same name in capitals is the same account
+            assertHas(staffPost(admin, "CREATE", "GV.An", "\"fullName\":\"Trùng Tên\",\"role\":\"FINANCE\""), "409|");
+            assertHas(staffPost(admin, "CREATE", "gv.an2", "\"fullName\":\"Sai Vai\",\"role\":\"JANITOR\""), "400|");
+            assertHas(staffPost(admin, "CREATE", "a b", "\"fullName\":\"Sai Tên\",\"role\":\"FINANCE\""), "400|");
+            assertHas(staffPost(admin, "CREATE", "gv.an2", "\"fullName\":\" \",\"role\":\"FINANCE\""), "400|");
+        });
+        check("locking an account, changing its role or resetting its password ends its sessions at once", () -> {
+            String admin = pukAdminToken();
+            String token = staffToken("LIBRARIAN");
+            assertHas(staffPost(admin, "LOCK", "staff_librarian", ""), "200|");
+            assertHas(http("GET", "/api/auth/me", null, token), "401|");
+            assertHas(staffLogin("staff_librarian", "Staff-Pass-1"), "401|");
+            assertHas(staffPost(admin, "UNLOCK", "staff_librarian", ""), "200|");
+            token = "Bearer " + between(staffLogin("staff_librarian", "Staff-Pass-1"), "\"token\":\"", "\"");
+            assertHas(staffPost(admin, "SET_ROLE", "staff_librarian", "\"role\":\"FINANCE\""), "200|");
+            assertHas(http("GET", "/api/auth/me", null, token), "401|");
+            String login = staffLogin("staff_librarian", "Staff-Pass-1");
+            assertHas(login, "200|", "\"role\":\"FINANCE\"");
+            token = "Bearer " + between(login, "\"token\":\"", "\"");
+            String reset = staffPost(admin, "RESET_PASSWORD", "staff_librarian", "");
+            assertHas(reset, "200|", "tempPassword");
+            assertHas(http("GET", "/api/auth/me", null, token), "401|");
+            assertHas(staffLogin("staff_librarian", "Staff-Pass-1"), "401|");
+            assertHas(staffLogin("staff_librarian", between(reset, "\"tempPassword\":\"", "\"")), "200|", "\"mustChangePassword\":true");
+            // Edge: another account's session is untouched
+            assertHas(http("GET", "/api/auth/me", null, admin), "200|");
+            assertHas(staffPost(admin, "LOCK", "nobody_here", ""), "404|");
+        });
+        check("only an admin with their own password manages accounts, and never locks out the last admin", () -> {
+            for (String role : new String[]{"LECTURER", "LIBRARIAN", "FINANCE", "DEV"}) {
+                assertHas(http("GET", "/api/admin/accounts", null, staffToken(role)), "403|");
+                assertHas(staffPost(staffToken(role), "LOCK", "admin", ""), "403|", "FORBIDDEN");
             }
-            // The route string lives in BridgeServer's constant pool when the endpoint is registered.
-            try (java.io.InputStream in = BridgeServer.class.getResourceAsStream("BridgeServer.class")) {
-                String pool = new String(in.readAllBytes(), java.nio.charset.StandardCharsets.ISO_8859_1);
-                assertTrue("bridge still serves /api/admin/accounts", !pool.contains("/api/admin/accounts"));
-                assertTrue("sanity: other routes are still visible", pool.contains("/api/admin/change-password"));
+            assertHas(http("GET", "/api/admin/accounts", null, null), "401|");
+            String admin = pukAdminToken();
+            assertHas(http("POST", "/api/admin/accounts", "{\"action\":\"LOCK\",\"username\":\"staff_finance\",\"adminPassword\":\"wrong\"}", admin), "403|");
+            assertHas(staffLogin("staff_finance", "Staff-Pass-1"), "200|");
+            assertHas(staffPost(admin, "LOCK", "PUK_adm", ""), "409|");
+            assertHas(staffPost(admin, "SET_ROLE", "puk_adm", "\"role\":\"DEV\""), "409|");
+            // Edge: two admins demoting each other at once; whoever is last stays
+            exec("UPDATE admin_accounts SET disabled = 1 WHERE role = 'ADMIN' AND username != 'puk_adm'");
+            try {
+                assertTrue("last admin locked", !DatabaseManager.updateStaffAccount("puk_adm", "LOCK", null, null).ok);
+                assertTrue("last admin demoted", !DatabaseManager.updateStaffAccount("puk_adm", "SET_ROLE", "DEV", null).ok);
+                assertEquals("ADMIN", staffRole("puk_adm"));
+            } finally {
+                exec("UPDATE admin_accounts SET disabled = 0");
             }
         });
         check("an account of a known staff role logs in and one of an unknown role cannot", () -> {
@@ -3704,6 +3760,16 @@ public class BridgeRegressionTest {
                 return rs.next() ? rs.getInt(1) : -1;
             }
         }
+    }
+
+    private static String staffLogin(String user, String password) throws Exception {
+        return http("POST", "/api/auth/admin-login", "{\"username\":\"" + user + "\",\"password\":\"" + password + "\"}", null);
+    }
+
+    /** One account action of the admin puk_adm, confirmed with their password; more is extra JSON fields or "". */
+    private static String staffPost(String token, String action, String username, String more) throws Exception {
+        return http("POST", "/api/admin/accounts", "{\"action\":\"" + action + "\",\"username\":\"" + username
+                + "\",\"adminPassword\":\"Puk-Admin-1\"" + (more.isEmpty() ? "" : "," + more) + "}", token);
     }
 
     /** Bearer token of a fresh account of this staff role, named staff_<role>, whose password is Staff-Pass-1. */
