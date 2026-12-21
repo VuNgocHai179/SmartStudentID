@@ -1647,13 +1647,15 @@ public class BridgeServer {
                 int balanceBefore = extractJsonInt(body, "balanceBefore", 0);
                 int balanceAfter = extractJsonInt(body, "balanceAfter",
                         isVirtualCardOnReader() ? virtualCard.walletBalance : 0);
-                String txRef = extractJsonString(body, "txRef");
                 String counterparty = extractJsonString(body, "counterparty");
                 String description = extractJsonString(body, "description");
                 long ts = extractJsonLong(body, "timestampSeconds", System.currentTimeMillis() / 1000L);
                 String sigHex = extractJsonString(body, "rsaSignatureHex");
 
                 String resolvedStudentId = studentId.isEmpty() ? readerStudentId() : studentId;
+                String viewer = requireViewer(exchange, resolvedStudentId);
+                if (viewer == null) return;
+                if (resolvedStudentId.isEmpty()) resolvedStudentId = viewer;
                 String cardStatus = DatabaseManager.getCardStatus(resolvedStudentId);
                 if (cardStatus == null) {
                     sendJson(exchange, 404, "{\"saved\":false,\"errorCode\":\"CARD_NOT_FOUND\",\"message\":\"Không tìm thấy thẻ sinh viên.\"}");
@@ -1675,10 +1677,13 @@ public class BridgeServer {
                     return;
                 }
 
+                // The card signs the amount, balance and time, not the names. The payment has already left the card, so
+                // it is recorded either way, but under a payee from the server's list and the server's own reference
+                String party = isCredit ? "" : isPaymentMerchantName(counterparty) ? counterparty.trim() : UNLISTED_PAYEE;
                 boolean ok = DatabaseManager.recordWalletTransaction(
                         resolvedStudentId,
-                        txType, amount, balanceAfter, description, ts, sigHex, true,
-                        txRef, balanceBefore, counterparty);
+                        txType, amount, balanceAfter, isCredit ? "" : description, ts, sigHex, true,
+                        "", balanceBefore, party);
                 if (!ok) {
                     sendJson(exchange, 400, "{\"saved\":false,\"errorCode\":\"INVALID_TX\",\"message\":\"Tham số giao dịch ví không hợp lệ.\"}");
                     return;
@@ -5890,6 +5895,15 @@ public class BridgeServer {
             if (m[0].equals(code)) return m[1];
         }
         return null;
+    }
+
+    static final String UNLISTED_PAYEE = "Đơn vị không có trong danh mục";
+
+    static boolean isPaymentMerchantName(String name) {
+        for (String[] m : PAYMENT_MERCHANTS) {
+            if (name != null && m[1].equals(name.trim())) return true;
+        }
+        return false;
     }
 
     /**

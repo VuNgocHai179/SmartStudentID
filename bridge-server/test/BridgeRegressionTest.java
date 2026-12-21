@@ -2342,6 +2342,33 @@ public class BridgeRegressionTest {
                 exec("DELETE FROM book_loans WHERE book_code = 2563");
             }
         });
+        check("a wallet receipt is recorded only for its own student, with names the server knows", () -> {
+            walletCard(500000);
+            mount(SID, INFO);
+            assertSw("9000", apdu(SELECT_WALLET));
+            String own = "Bearer " + BridgeServer.newStudentSession(SID);
+            String other = "Bearer " + BridgeServer.newStudentSession("CT070318");
+            long ts = System.currentTimeMillis() / 1000L;
+            String real = "Căng-tin Học viện Khu A";
+            assertSw("9000", apdu("8010000006313233343536"));
+            int start = Integer.parseInt(apdu("8042000000").substring(0, 8), 16);
+            String first = walletBody(ts, start, "Cơm trưa", real);
+            assertHas(http("POST", "/api/wallet", first, null), "401|", "UNAUTHORIZED");
+            assertHas(http("POST", "/api/wallet", first, other), "403|", "FORBIDDEN");
+            // Edge: without a student id in the body the card on the reader does not stand in for a login
+            assertHas(http("POST", "/api/wallet", first.replace("\"studentId\":\"" + SID + "\",", ""), null), "401|");
+            // The virtual card wrote its own bare row; the refused requests named nothing on it
+            assertEquals("", query("SELECT tx_ref || counterparty || description FROM wallet_transactions WHERE student_id = '" + SID + "'"));
+            assertHas(http("POST", "/api/wallet", first, own), "200|", "\"saved\":true");
+            assertHas(http("GET", "/api/wallet", null, own), "\"counterparty\":\"" + real + "\"", "Cơm trưa",
+                    DatabaseManager.generateBankTxRef(SID, false, ts, 10000));
+            // The money has left the card, so an invented payee is recorded, but not under the invented name
+            assertHas(http("POST", "/api/wallet", walletBody(ts + 1, start - 10000, "x", "Ngân hàng giả"), own), "200|");
+            String list = http("GET", "/api/wallet", null, own);
+            assertHas(list, "Đơn vị không có trong danh mục");
+            assertTrue("no invented name or reference", !list.contains("Ngân hàng giả") && !list.contains("FT-FAKE"));
+            assertEquals("2", count("wallet_transactions"));
+        });
         check("a student asks for several books on the phone and the counter lends them after a card tap", () -> {
             newCard("123456", false);
             mount(SID, INFO);
@@ -3364,6 +3391,17 @@ public class BridgeRegressionTest {
         String r = apdu(String.format("%02X%02X%02X0006%04X%08X", 0x80, ins, p1, bookCode, ts));
         assertSw("9000", r);
         return r.substring(0, r.length() - 4);
+    }
+
+    /** A 10.000 đ payment signed by the wallet on the reader, as the phone sends it to /api/wallet. */
+    private static String walletBody(long ts, int before, String note, String payee) throws Exception {
+        assertSw("9000", apdu("8010000006313233343536"));
+        String r = apdu(String.format("804100000800002710%08X", ts));
+        assertSw("9000", r);
+        return "{\"studentId\":\"" + SID + "\",\"txType\":\"DEBIT\",\"amount\":10000,\"balanceBefore\":" + before
+                + ",\"balanceAfter\":" + (before - 10000) + ",\"txRef\":\"FT-FAKE\",\"counterparty\":\"" + payee
+                + "\",\"description\":\"" + note + "\",\"timestampSeconds\":" + ts + ",\"rsaSignatureHex\":\""
+                + r.substring(0, r.length() - 4) + "\"}";
     }
 
     /** Puts one copy in the library that nobody has borrowed. */
