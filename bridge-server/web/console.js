@@ -66,6 +66,8 @@ async function chipAction(action){
 }
 function getAllowedTabs(role){
   if(role==='ADMIN') return ['cards','manage','issue','audit','chip','kiosk','attendance','bank','staff','database','home'];
+  if(role==='LIBRARIAN') return ['kiosk'];
+  if(role==='FINANCE') return ['bank'];
   if(role==='DEV') return ['eeprom','jcide','sqlite','monitor'];
   return [];
 }

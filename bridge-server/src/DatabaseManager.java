@@ -3695,10 +3695,11 @@ public class DatabaseManager {
     /** Password of the seeded developer account. */
     static final String DEFAULT_DEV_PASSWORD = "dev123";
 
-    /** True when this is the password of this admin account. Unlike a login it changes nothing in the DB. */
+    /** True when this is the password of this admin or finance account. Unlike a login it changes nothing in the DB. */
     public static synchronized boolean verifyAdminPassword(String username, String password) {
         if (username == null || password == null || password.isEmpty()) return false;
-        String sql = "SELECT password_hash, salt FROM admin_accounts WHERE LOWER(username) = LOWER(?) AND disabled = 0 AND role = '" + ADMIN_ROLE + "'";
+        String sql = "SELECT password_hash, salt FROM admin_accounts WHERE LOWER(username) = LOWER(?) AND disabled = 0 "
+                + "AND role IN ('" + ADMIN_ROLE + "', '" + FINANCE_ROLE + "')";
         try (Connection conn = getConnection();
              PreparedStatement ps = conn.prepareStatement(sql)) {
             ps.setString(1, username.trim());

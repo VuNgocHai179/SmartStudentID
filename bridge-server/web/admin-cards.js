@@ -208,12 +208,12 @@ async function admLoadRefunds(msg,ok){
     return `<tr><td>${escHtml(r.studentId)}<br>${escHtml(r.fullName)}</td><td>${admMoney(r.amount)}</td><td>${admTime(r.paidAt)}<br>Mã SePay: ${escHtml(r.bankTxnId)}<br>Lệnh: ${id}</td><td><span class='adm-st ${st[1]}'>${st[0]}</span></td><td>${act}</td></tr>`;
   }).join('');
   body.innerHTML=`${msg?admNote(msg,ok?'ok':'bad'):''}<div class='panel-sub'>Khoản nạp đã nhận tiền nhưng thẻ đã thu hồi hoặc hết hạn. Bấm Giữ để hoàn tiền, chuyển trả về đúng tài khoản đã gửi (tìm trong sao kê theo mã SePay), rồi nhập mã giao dịch chuyển trả. Máy chủ không tự chuyển tiền. Nếu sinh viên muốn cấp lại thẻ thì không cần hoàn, tiền sẽ nạp vào thẻ mới.</div>
-  <div class='adm-grid' style='margin-top:12px;'><label class='field'>Mật khẩu quản trị của bạn (xác nhận)<input id='admRefundPw' class='ctl' type='password' autocomplete='current-password'/></label></div><div id='admActionMsg'></div>
+  <div class='adm-grid' style='margin-top:12px;'><label class='field'>Mật khẩu của bạn (xác nhận)<input id='admRefundPw' class='ctl' type='password' autocomplete='current-password'/></label></div><div id='admActionMsg'></div>
   ${rows?`<div class='table-wrap'><table><thead><tr><th>Sinh viên</th><th>Số tiền</th><th>Đã nhận</th><th>Trạng thái</th><th>Xử lý</th></tr></thead><tbody>${rows}</tbody></table></div>`:admNote('Không có khoản nào cần hoàn tiền.','ok')}`;
 }
 async function admDoRefund(btn,action,orderId){
   const adminPassword=document.getElementById('admRefundPw').value;
-  if(!adminPassword)return admActionMsg('Hãy nhập mật khẩu quản trị của bạn.',false);
+  if(!adminPassword)return admActionMsg('Hãy nhập mật khẩu của bạn.',false);
   const bankRef=action==='COMPLETE'?admVal('admRef_'+orderId):'';
   if(action==='COMPLETE'&&!bankRef)return admActionMsg('Hãy nhập mã giao dịch chuyển trả.',false);
   if(action==='CANCEL'&&!confirm('Chỉ hủy khi bạn CHƯA chuyển trả tiền. Sau khi hủy, khoản này lại nạp được vào thẻ. Hủy hoàn tiền?'))return;
@@ -253,14 +253,14 @@ function admOpenTransfer(i){
   <div class='adm-grid' style='margin-top:12px;'><label class='field'>Cách xử lý<select id='bankWay' class='ctl' onchange="document.getElementById('bankRefField').style.display=this.value==='RETURNED'?'':'none'"><option value='RETURNED'>Đã chuyển trả người gửi</option><option value='OTHER'>Cách khác (ghi rõ)</option></select></label>
   <label class='field' id='bankRefField'>Mã giao dịch chuyển trả<input id='bankRef' class='ctl' maxlength='40' autocomplete='off'/></label>
   <label class='field full'>Ghi chú<input id='bankNote' class='ctl' maxlength='200' placeholder='Bắt buộc khi chọn Cách khác'/></label>
-  <label class='field'>Mật khẩu quản trị của bạn (xác nhận)<input id='bankPw' class='ctl' type='password' autocomplete='current-password'/></label></div>
+  <label class='field'>Mật khẩu của bạn (xác nhận)<input id='bankPw' class='ctl' type='password' autocomplete='current-password'/></label></div>
   <div class='adm-act-row'><button class='btn-primary' onclick='admDoTransfer(this,${i})'>Đánh dấu đã xử lý</button></div><div id='admActionMsg'></div>`);
 }
 async function admDoTransfer(btn,i){
   const way=admVal('bankWay'),bankRef=admVal('bankRef'),note=admVal('bankNote');const adminPassword=document.getElementById('bankPw').value;
   if(way==='RETURNED'&&!bankRef)return admActionMsg('Hãy nhập mã giao dịch chuyển trả.',false);
   if(way==='OTHER'&&note.length<5)return admActionMsg('Hãy ghi rõ cách đã xử lý.',false);
-  if(!adminPassword)return admActionMsg('Hãy nhập mật khẩu quản trị của bạn.',false);
+  if(!adminPassword)return admActionMsg('Hãy nhập mật khẩu của bạn.',false);
   await admBusy(btn,async()=>{
     const res=await admPost('/api/admin/bank-transactions',{txnId:bankTransfers[i].txnId,way,bankRef,note,adminPassword});
     if(!admSucceeded(res)){admActionMsg(admMsg(res),false);return;}

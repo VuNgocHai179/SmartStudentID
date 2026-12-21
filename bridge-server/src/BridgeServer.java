@@ -293,7 +293,7 @@ public class BridgeServer {
             }
             String body = readBody(exchange);
             String slot = normalizeSlot(extractJsonString(body, "slot"));
-            if (SLOT_COUNTER.equals(slot) && requireAdmin(exchange) == null) return;
+            if (SLOT_COUNTER.equals(slot) && requireStaff(exchange, DatabaseManager.ADMIN_ROLE, DatabaseManager.LIBRARIAN_ROLE) == null) return;
             Map.Entry<Integer, String> result = cardWait(extractJsonString(body, "slot"),
                     extractJsonString(body, "action"), extractJsonString(body, "purpose"));
             sendJson(exchange, result.getKey(), result.getValue());
@@ -672,7 +672,7 @@ public class BridgeServer {
                 sendJson(exchange, 404, "{\"error\":\"Endpoint not found\"}");
                 return;
             }
-            AdminSession staff = requireAdmin(exchange);
+            AdminSession staff = requireStaff(exchange, DatabaseManager.ADMIN_ROLE, DatabaseManager.FINANCE_ROLE);
             if (staff == null) return;
             if ("GET".equalsIgnoreCase(exchange.getRequestMethod())) {
                 sendJson(exchange, 200, "{\"refunds\":" + DatabaseManager.getRefundsJson() + "}");
@@ -693,7 +693,7 @@ public class BridgeServer {
                 sendJson(exchange, 404, "{\"error\":\"Endpoint not found\"}");
                 return;
             }
-            AdminSession staff = requireAdmin(exchange);
+            AdminSession staff = requireStaff(exchange, DatabaseManager.ADMIN_ROLE, DatabaseManager.FINANCE_ROLE);
             if (staff == null) return;
             long now = System.currentTimeMillis() / 1000L;
             if ("GET".equalsIgnoreCase(exchange.getRequestMethod())) {
@@ -1084,7 +1084,7 @@ public class BridgeServer {
                 sendJson(exchange, 404, "{\"error\":\"Endpoint not found\"}");
                 return;
             }
-            AdminSession staff = requireAdmin(exchange);
+            AdminSession staff = requireStaff(exchange, DatabaseManager.ADMIN_ROLE, DatabaseManager.FINANCE_ROLE);
             if (staff == null) return;
             if (!"GET".equalsIgnoreCase(exchange.getRequestMethod())) {
                 sendJson(exchange, 405, "{\"error\":\"Method Not Allowed\"}");
@@ -1384,7 +1384,7 @@ public class BridgeServer {
         // 7a. Library Kiosk Card Reader status & real APDU transaction endpoint (Cách 1)
         server.createContext("/api/library/status", exchange -> {
             if (handleCorsAndPreflight(exchange)) return;
-            AdminSession staff = requireAdmin(exchange);
+            AdminSession staff = requireStaff(exchange, DatabaseManager.ADMIN_ROLE, DatabaseManager.LIBRARIAN_ROLE);
             if (staff == null) return;
             if (!"GET".equalsIgnoreCase(exchange.getRequestMethod())) {
                 sendJson(exchange, 405, "{\"error\":\"Method Not Allowed\"}");
@@ -1438,7 +1438,7 @@ public class BridgeServer {
 
         server.createContext("/api/library/kiosk-transact", exchange -> {
             if (handleCorsAndPreflight(exchange)) return;
-            AdminSession staff = requireAdmin(exchange);
+            AdminSession staff = requireStaff(exchange, DatabaseManager.ADMIN_ROLE, DatabaseManager.LIBRARIAN_ROLE);
             if (staff == null) return;
             if (!"POST".equalsIgnoreCase(exchange.getRequestMethod())) {
                 sendJson(exchange, 405, "{\"error\":\"Method Not Allowed\"}");
@@ -1579,7 +1579,7 @@ public class BridgeServer {
             if (handleCorsAndPreflight(exchange)) return;
             long now = System.currentTimeMillis() / 1000L;
             if ("GET".equalsIgnoreCase(exchange.getRequestMethod())) {
-                String viewer = requireViewer(exchange, "");
+                String viewer = requireViewer(exchange, "", DatabaseManager.LIBRARIAN_ROLE);
                 if (viewer == null) return;
                 String json = DatabaseManager.getLibraryRequestsJson(viewer.isEmpty() ? null : viewer, now);
                 if (json == null) {
@@ -1639,7 +1639,7 @@ public class BridgeServer {
 
         server.createContext("/api/library/requests/reject", exchange -> {
             if (handleCorsAndPreflight(exchange)) return;
-            AdminSession staff = requireAdmin(exchange);
+            AdminSession staff = requireStaff(exchange, DatabaseManager.ADMIN_ROLE, DatabaseManager.LIBRARIAN_ROLE);
             if (staff == null) return;
             if (!"POST".equalsIgnoreCase(exchange.getRequestMethod())) {
                 sendJson(exchange, 405, "{\"error\":\"Method Not Allowed\"}");
@@ -1655,7 +1655,7 @@ public class BridgeServer {
 
         server.createContext("/api/library/requests/approve", exchange -> {
             if (handleCorsAndPreflight(exchange)) return;
-            AdminSession staff = requireAdmin(exchange);
+            AdminSession staff = requireStaff(exchange, DatabaseManager.ADMIN_ROLE, DatabaseManager.LIBRARIAN_ROLE);
             if (staff == null) return;
             if (!"POST".equalsIgnoreCase(exchange.getRequestMethod())) {
                 sendJson(exchange, 405, "{\"error\":\"Method Not Allowed\"}");
@@ -1668,7 +1668,7 @@ public class BridgeServer {
 
         server.createContext("/api/library/copies", exchange -> {
             if (handleCorsAndPreflight(exchange)) return;
-            AdminSession staff = requireAdmin(exchange);
+            AdminSession staff = requireStaff(exchange, DatabaseManager.ADMIN_ROLE, DatabaseManager.LIBRARIAN_ROLE);
             if (staff == null) return;
             if (!"POST".equalsIgnoreCase(exchange.getRequestMethod())) {
                 sendJson(exchange, 405, "{\"error\":\"Method Not Allowed\"}");
@@ -3608,12 +3608,13 @@ public class BridgeServer {
         return sb.toString();
     }
 
-    /** Error of a sensitive admin action whose password is not the admin's own, logged for the card; null when it is. */
+    /** Error of a sensitive action whose password is not the staff member's own, logged for the card; null when it is. */
     static Map.Entry<Integer, String> adminPasswordError(AdminSession staff, String password, String sid) {
         if (DatabaseManager.verifyAdminPassword(staff.username, password)) return null;
         DatabaseManager.insertAdminAuditLog(staff.username, staff.role, "ADMIN_REAUTH_FAILED", sid,
                 "Xác nhận mật khẩu thất bại" + (sid.isEmpty() ? "" : " khi thao tác trên thẻ " + sid));
-        return adminCardResult(403, "Mật khẩu quản trị không đúng.");
+        return adminCardResult(403, DatabaseManager.ADMIN_ROLE.equals(staff.role) ? "Mật khẩu quản trị không đúng."
+                : "Mật khẩu xác nhận không đúng.");
     }
 
     /**

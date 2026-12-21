@@ -942,6 +942,35 @@ public class BridgeRegressionTest {
             assertHas(staffPost(admin, "CREATE", "a b", "\"fullName\":\"Sai Tên\",\"role\":\"FINANCE\""), "400|");
             assertHas(staffPost(admin, "CREATE", "gv.an2", "\"fullName\":\" \",\"role\":\"FINANCE\""), "400|");
         });
+        check("the librarian runs the library counter and the finance officer the bank screen, not each other's", () -> {
+            newCard("123456", false);
+            mount(SID, INFO);
+            String[][] library = {{"GET", "/api/library/status"}, {"GET", "/api/library/requests"}, {"POST", "/api/library/copies"},
+                    {"POST", "/api/library/kiosk-transact"}, {"POST", "/api/library/requests/approve"}, {"POST", "/api/library/requests/reject"}};
+            String[][] finance = {{"GET", "/api/admin/refunds"}, {"GET", "/api/admin/bank-transactions"},
+                    {"POST", "/api/admin/refunds"}, {"POST", "/api/admin/bank-transactions"}, {"GET", "/api/wallet/merchant-qr"}};
+            String librarian = staffToken("LIBRARIAN"), officer = staffToken("FINANCE"), lecturer = staffToken("LECTURER");
+            for (String[] c : library) {
+                String body = "POST".equals(c[0]) ? "{}" : null;
+                String own = http(c[0], c[1], body, librarian);
+                assertTrue("librarian on " + c[1] + ": " + own, !own.startsWith("401|") && !own.contains("\"FORBIDDEN\""));
+                if (body == null) assertHas(own, "200|");
+                for (String other : new String[]{officer, lecturer, devToken()}) assertHas(http(c[0], c[1], body, other), "403|", "FORBIDDEN");
+            }
+            for (String[] c : finance) {
+                String body = "POST".equals(c[0]) ? "{}" : null;
+                String own = http(c[0], c[1], body, officer);
+                assertTrue("finance on " + c[1] + ": " + own, !own.startsWith("401|") && !own.contains("\"FORBIDDEN\""));
+                if (body == null) assertHas(own, "200|");
+                for (String other : new String[]{librarian, lecturer, devToken()}) assertHas(http(c[0], c[1], body, other), "403|", "FORBIDDEN");
+            }
+            // The officer confirms with their own password; an unknown transfer is then what stops the action
+            String close = "{\"txnId\":\"NO-SUCH-TXN\",\"way\":\"OTHER\",\"note\":\"kiem tra vai tro\",\"adminPassword\":\"";
+            assertHas(http("POST", "/api/admin/bank-transactions", close + "wrong\"}", officer), "403|");
+            assertHas(http("POST", "/api/admin/bank-transactions", close + "Staff-Pass-1\"}", officer), "404|");
+            // Edge: a librarian reads the request list but cannot borrow in a student's name
+            assertHas(http("POST", "/api/library/requests", "{}", librarian), "403|");
+        });
         check("locking an account, changing its role or resetting its password ends its sessions at once", () -> {
             String admin = pukAdminToken();
             String token = staffToken("LIBRARIAN");
