@@ -31,7 +31,7 @@ import java.util.function.Supplier;
 /**
  * Client responsible for transmitting APDU frames to the card on the PC Bridge Server's reader,
  * synchronizing relational records with the PC SQLite Database (`smartcard.db`),
- * auto-discovering the active bridge server endpoint (USB cable, emulator, or a search of the phone's Wi-Fi or hotspot),
+ * auto-discovering the active bridge server endpoint (USB cable, emulator, a search of the phone's Wi-Fi or hotspot, or the PC's VPN address),
  * and managing reusable byte buffers to prevent memory churn (OPT-05).
  */
 public class ApduClient {
@@ -41,7 +41,7 @@ public class ApduClient {
     // Bridge Server endpoints with a fixed address:
     // 1. USB cable with ADB reverse (127.0.0.1:8443)
     // 2. Android Studio Emulator loopback (10.0.2.2:8443)
-    // On a Wi-Fi or hotspot the PC's address varies, so bridgeSearch looks for it.
+    // On a Wi-Fi or hotspot the PC's address varies, so bridgeSearch looks for it, and tries its VPN address too.
     // Not final so that tests can keep away from a real bridge on this PC.
     static String[] candidateBaseUrls = new String[]{
             "https://127.0.0.1:8443",

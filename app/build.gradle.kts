@@ -1,3 +1,4 @@
+import java.util.Properties
 import javax.inject.Inject
 import org.gradle.process.ExecOperations
 
@@ -47,6 +48,17 @@ androidComponents {
     }
 }
 
+/**
+ * The PC's fixed address on a VPN such as Tailscale, for phones on another network. Set in local.properties, for example
+ * bridge.remoteHost=100.64.1.2; without it the app only finds the bridge over USB, Wi-Fi or a hotspot.
+ */
+val bridgeRemoteHost = Properties().apply {
+    load(providers.fileContents(rootProject.layout.projectDirectory.file("local.properties")).asText.getOrElse("").reader())
+}.getProperty("bridge.remoteHost", "").trim()
+require(Regex("[A-Za-z0-9.-]*").matches(bridgeRemoteHost)) {
+    "bridge.remoteHost in local.properties must be only an address or a name, without https:// or a port: $bridgeRemoteHost"
+}
+
 android {
     namespace = "com.example.smartstudentid"
     compileSdk {
@@ -63,10 +75,12 @@ android {
         versionName = "1.0"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+        buildConfigField("String", "BRIDGE_REMOTE_HOST", "\"$bridgeRemoteHost\"")
     }
 
     buildFeatures {
         viewBinding = true
+        buildConfig = true
     }
 
     buildTypes {

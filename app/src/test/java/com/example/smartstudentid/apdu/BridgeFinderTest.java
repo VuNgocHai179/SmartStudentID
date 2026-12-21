@@ -61,6 +61,27 @@ public class BridgeFinderTest {
     }
 
     @Test
+    public void theFixedAddressIsUsedOnANetworkWithoutTheBridge() throws Exception {
+        String other = serve("{\"status\":\"ONLINE\"}");
+        String vpn = serve("{\"applets\":[\"SmartCampusApplet\"]}");
+
+        assertEquals("mobile data: nothing to scan", vpn, new BridgeFinder(vpn, Collections::emptySet).find());
+        assertEquals("another Wi-Fi", vpn, new BridgeFinder(vpn, () -> Collections.singleton(other)).find());
+        // Edge: the fixed address is out of reach (VPN off) or was not set; the bridge on this Wi-Fi is still found
+        String stopped = serve("{}");
+        servers.get(servers.size() - 1).close();
+        assertEquals(vpn, new BridgeFinder(stopped, () -> Collections.singleton(vpn)).find());
+        assertEquals(vpn, new BridgeFinder(null, () -> Collections.singleton(vpn)).find());
+        assertNull(new BridgeFinder(null, Collections::emptySet).find());
+    }
+
+    @Test
+    public void theFixedAddressIsReachedOverHttpsOnly() {
+        assertEquals("https://100.64.1.2:8443", BridgeFinder.remoteBaseUrl("100.64.1.2"));
+        assertNull(BridgeFinder.remoteBaseUrl(""));
+    }
+
+    @Test
     public void anotherDeviceOnThePortIsNotTakenForTheBridge() throws Exception {
         String other = serve("{\"status\":\"ONLINE\"}");
         String bridge = serve("{\"applets\":[\"SmartCampusApplet\",\"BankWalletApplet\"]}");

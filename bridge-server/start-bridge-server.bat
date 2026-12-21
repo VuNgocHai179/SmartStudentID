@@ -11,11 +11,11 @@ if exist "E:\AndroidSDK\platform-tools\adb.exe" (
     adb reverse tcp:8443 tcp:8443 >nul 2>&1
 )
 
-rem The phone needs this port when it connects over Wi-Fi; over USB it does not
+rem The phone needs this port when it connects over Wi-Fi or Tailscale (100.64.0.0/10); over USB it does not
 netsh advfirewall firewall show rule name="SmartStudent Bridge 8443" >nul 2>&1
 if errorlevel 1 (
-    echo [WARN] No firewall rule for port 8443, so phones on the Wi-Fi may not reach this PC. Run once as administrator:
-    echo   netsh advfirewall firewall add rule name="SmartStudent Bridge 8443" dir=in action=allow protocol=TCP localport=8443 remoteip=localsubnet
+    echo [WARN] No firewall rule for port 8443, so phones on the Wi-Fi or Tailscale may not reach this PC. Run once as administrator:
+    echo   netsh advfirewall firewall add rule name="SmartStudent Bridge 8443" dir=in action=allow protocol=TCP localport=8443 remoteip=localsubnet,100.64.0.0/10
 )
 
 echo Compiling and starting Smart Student ID PC Bridge & SQLite Database Server...

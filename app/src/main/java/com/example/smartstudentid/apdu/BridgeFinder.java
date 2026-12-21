@@ -1,5 +1,7 @@
 package com.example.smartstudentid.apdu;
 
+import com.example.smartstudentid.BuildConfig;
+
 import java.io.InputStream;
 import java.net.HttpURLConnection;
 import java.net.Inet4Address;
@@ -16,28 +18,54 @@ import java.util.concurrent.CompletionService;
 import java.util.concurrent.ExecutorCompletionService;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.function.Supplier;
 
 /**
  * Finds the PC Bridge Server on the networks this phone is on, whether it joined a Wi-Fi or is the hotspot itself.
  * The PC's address is given out by whoever runs the network, so it cannot be known in advance.
+ * From any other network, mobile data included, it tries the PC's fixed address on a VPN such as Tailscale: the
+ * "bridge.remoteHost" line of local.properties when the app was built.
  */
 final class BridgeFinder {
 
     private static final int PORT = 8443;
     private static final int CONNECT_TIMEOUT_MS = 800;
+    /** Over the internet, and maybe through a relay, a connection takes longer than on the same Wi-Fi. */
+    private static final int REMOTE_CONNECT_TIMEOUT_MS = 3000;
     private static final int READ_TIMEOUT_MS = 2000;
     private static final int THREADS = 128;
     /** Screens poll the server, so without a pause a stopped server would mean scanning all the time. */
     private static final long PAUSE_NS = 5_000_000_000L;
 
+    private static final String REMOTE_BASE_URL = remoteBaseUrl(BuildConfig.BRIDGE_REMOTE_HOST);
+
+    private final String remote;
+    private final Supplier<Set<String>> local;
     private boolean searched;
     private long searchedAtNs;
     private String lastFound;
 
+    BridgeFinder() {
+        this(REMOTE_BASE_URL, BridgeFinder::localBaseUrls);
+    }
+
+    BridgeFinder(String remote, Supplier<Set<String>> local) {
+        this.remote = remote;
+        this.local = local;
+    }
+
+    /** Null when the app was built without a fixed address. */
+    static String remoteBaseUrl(String host) {
+        return host.isEmpty() ? null : "https://" + host + ":" + PORT;
+    }
+
     /** Returns the base URL of a bridge, or null. Callers that arrive during a search share its result. */
     synchronized String find() {
         if (!searched || System.nanoTime() - searchedAtNs > PAUSE_NS) {
-            lastFound = firstBridge(localBaseUrls());
+            Set<String> urls = new LinkedHashSet<>();
+            if (remote != null) urls.add(remote);
+            urls.addAll(local.get());
+            lastFound = firstBridge(urls);
             searchedAtNs = System.nanoTime();
             searched = true;
         }
@@ -109,7 +137,7 @@ final class BridgeFinder {
         HttpURLConnection conn = null;
         try {
             conn = BridgeTrust.open(baseUrl + "/api/status", Proxy.NO_PROXY);
-            conn.setConnectTimeout(CONNECT_TIMEOUT_MS);
+            conn.setConnectTimeout(baseUrl.equals(REMOTE_BASE_URL) ? REMOTE_CONNECT_TIMEOUT_MS : CONNECT_TIMEOUT_MS);
             conn.setReadTimeout(READ_TIMEOUT_MS);
             conn.setInstanceFollowRedirects(false);
             if (conn.getResponseCode() != 200) return false;
