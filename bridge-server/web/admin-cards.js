@@ -1,7 +1,7 @@
 const ADM_DEPTS=['An toàn thông tin','Công nghệ thông tin','Điện tử viễn thông','Kỹ thuật phần mềm','Khoa học máy tính'];
 const ADM_REASONS=['Mất thẻ','Hỏng chip vật lý','Thôi học / Tốt nghiệp','Nghi ngờ giả mạo / Khác'];
 const ADM_STATUS={ACTIVE:['Hoạt động','adm-st-ok'],PIN_LOCKED:['Khóa PIN','adm-st-warn'],REVOKED:['Thu hồi','adm-st-bad'],EXPIRED:['Hết hạn','adm-st-wait']};
-const ADM_ACTIONS={ADMIN_LOGIN:'Đăng nhập quản trị',ADMIN_LOGOUT:'Đăng xuất quản trị',CHANGE_ADMIN_PASSWORD:'Đổi mật khẩu quản trị',CREATE_ADMIN_ACCOUNT:'Tạo tài khoản cán bộ',ISSUE_CARD:'Phát hành thẻ',UPDATE_CARD:'Cập nhật thông tin thẻ',UPSERT_CARD:'Cập nhật thông tin thẻ',RSA_AUTH_FAILED:'Đăng nhập thẻ thất bại',REISSUE_CARD:'Cấp lại thẻ',REISSUE:'Cấp lại thẻ',REVOKE_CARD:'Thu hồi thẻ',LOCK_BY_PUK:'Khóa thẻ bằng PUK',ADMIN_REAUTH_FAILED:'Xác nhận mật khẩu quản trị thất bại',UNBLOCK_BY_PUK:'Mở khóa bằng PUK',STUDENT_PIN_CHANGED:'Sinh viên đổi PIN',VERIFY_IDENTITY_QR:'Xác thực QR định danh',ADMIN_TOPUP:'Nạp tiền tại quầy',WALLET_CREDIT:'Nạp tiền vào ví',WALLET_DEBIT:'Thanh toán bằng ví',BORROW_BOOK:'Mượn sách',RETURN_BOOK:'Trả sách',OPEN_ATT_SESSION:'Mở phiên điểm danh',CLOSE_ATT_SESSION:'Đóng phiên điểm danh',PIN_RESET_OTP_SENT:'Gửi mã OTP đặt lại PIN',PIN_RESET_BY_OTP:'Sinh viên đặt lại PIN Thẻ SV (OTP)',WALLET_PIN_RESET_BY_OTP:'Sinh viên đặt lại PIN Ví (OTP)',EMAIL_CHANGE_OTP_SENT:'Gửi mã xác minh email mới',EMAIL_CHANGED:'Sinh viên đổi email nhận mã',ONLINE_TOPUP_PAID:'Đã nhận tiền nạp online',ONLINE_TOPUP_APPLIED:'Nạp online vào thẻ',ONLINE_TOPUP_RECONCILED:'Đối soát nạp online',BANK_PAYMENT_PAID:'Đã nhận chuyển khoản thanh toán',BANK_TRANSFER_REVIEW:'Chuyển khoản cần xử lý thủ công'};
+const ADM_ACTIONS={ADMIN_LOGIN:'Đăng nhập quản trị',ADMIN_LOGOUT:'Đăng xuất quản trị',CHANGE_ADMIN_PASSWORD:'Đổi mật khẩu quản trị',CREATE_ADMIN_ACCOUNT:'Tạo tài khoản cán bộ',ISSUE_CARD:'Phát hành thẻ',UPDATE_CARD:'Cập nhật thông tin thẻ',UPSERT_CARD:'Cập nhật thông tin thẻ',RSA_AUTH_FAILED:'Đăng nhập thẻ thất bại',REISSUE_CARD:'Cấp lại thẻ',REISSUE:'Cấp lại thẻ',REVOKE_CARD:'Thu hồi thẻ',LOCK_BY_PUK:'Khóa thẻ bằng PUK',ADMIN_REAUTH_FAILED:'Xác nhận mật khẩu quản trị thất bại',UNBLOCK_BY_PUK:'Mở khóa bằng PUK',STUDENT_PIN_CHANGED:'Sinh viên đổi PIN',VERIFY_IDENTITY_QR:'Xác thực QR định danh',ADMIN_TOPUP:'Nạp tiền tại quầy',WALLET_CREDIT:'Nạp tiền vào ví',WALLET_DEBIT:'Thanh toán bằng ví',BORROW_BOOK:'Mượn sách',RETURN_BOOK:'Trả sách',OPEN_ATT_SESSION:'Mở phiên điểm danh',CLOSE_ATT_SESSION:'Đóng phiên điểm danh',PIN_RESET_OTP_SENT:'Gửi mã OTP đặt lại PIN',PIN_RESET_BY_OTP:'Sinh viên đặt lại PIN Thẻ SV (OTP)',WALLET_PIN_RESET_BY_OTP:'Sinh viên đặt lại PIN Ví (OTP)',EMAIL_CHANGE_OTP_SENT:'Gửi mã xác minh email mới',EMAIL_CHANGED:'Sinh viên đổi email nhận mã',ONLINE_TOPUP_PAID:'Đã nhận tiền nạp online',ONLINE_TOPUP_APPLIED:'Nạp online vào thẻ',ONLINE_TOPUP_RECONCILED:'Đối soát nạp online',TOPUP_REFUND_STARTED:'Bắt đầu hoàn tiền nạp',TOPUP_REFUNDED:'Đã hoàn tiền nạp',TOPUP_REFUND_CANCELLED:'Hủy hoàn tiền nạp',BANK_PAYMENT_PAID:'Đã nhận chuyển khoản thanh toán',BANK_TRANSFER_REVIEW:'Chuyển khoản cần xử lý thủ công'};
 let admCards=[]; let admDetail=null; let admIssueAvatarB64=''; let admIssueHasPhoto=false; let admEditAvatarB64='';
 function admMoney(n){return Number(n||0).toLocaleString('vi-VN')+' đ';}
 function admTime(s){if(!s||s<=0)return '--';const d=new Date(s*1000);const p=n=>String(n).padStart(2,'0');return p(d.getDate())+'/'+p(d.getMonth()+1)+'/'+d.getFullYear()+' '+p(d.getHours())+':'+p(d.getMinutes());}
@@ -186,6 +186,42 @@ async function admDoMerchantQr(btn){
 }
 
 /* ---------- Phát hành thẻ ---------- */
+const ADM_REFUND_ST={PAID:['Cần hoàn tiền','adm-st-warn'],REFUNDING:['Đang hoàn tiền','adm-st-wait'],REFUNDED:['Đã hoàn tiền','adm-st-ok']};
+/* Paid top-ups whose card was revoked, expired or deleted. Staff send the money back at the bank, then record it here. */
+async function admOpenRefunds(){
+  admOpenModal('Hoàn tiền nạp',admNote('Đang tải...','ok'));
+  await admLoadRefunds();
+}
+async function admLoadRefunds(msg,ok){
+  const res=await admJson('/api/admin/refunds');
+  const body=document.getElementById('admModalBody');
+  if(!body)return;
+  if(!res.ok){body.innerHTML=admNote(admMsg(res),'bad');return;}
+  const rows=admList(res.data,'refunds').map(r=>{
+    const st=ADM_REFUND_ST[r.status]||[r.status,'adm-st-wait'];
+    const id=escHtml(r.orderId);
+    let act=`${escHtml(r.refundRef)}<br>${admTime(r.refundedAt)}<br>${escHtml(r.refundedBy)}`;
+    if(r.status==='PAID')act=`<button class='btn-primary btn-sm' onclick="admDoRefund(this,'START','${id}')">Giữ để hoàn tiền</button>`;
+    if(r.status==='REFUNDING')act=`<input class='ctl' id='admRef_${id}' maxlength='40' autocomplete='off' placeholder='Mã giao dịch chuyển trả'>
+      <div class='adm-act-row'><button class='btn-primary btn-sm' onclick="admDoRefund(this,'COMPLETE','${id}')">Đã chuyển trả</button>
+      <button class='btn-soft btn-sm' onclick="admDoRefund(this,'CANCEL','${id}')">Hủy hoàn tiền</button></div>`;
+    return `<tr><td>${escHtml(r.studentId)}<br>${escHtml(r.fullName)}</td><td>${admMoney(r.amount)}</td><td>${admTime(r.paidAt)}<br>Mã SePay: ${escHtml(r.bankTxnId)}<br>Lệnh: ${id}</td><td><span class='adm-st ${st[1]}'>${st[0]}</span></td><td>${act}</td></tr>`;
+  }).join('');
+  body.innerHTML=`${msg?admNote(msg,ok?'ok':'bad'):''}<div class='panel-sub'>Khoản nạp đã nhận tiền nhưng thẻ đã thu hồi hoặc hết hạn. Bấm Giữ để hoàn tiền, chuyển trả về đúng tài khoản đã gửi (tìm trong sao kê theo mã SePay), rồi nhập mã giao dịch chuyển trả. Máy chủ không tự chuyển tiền. Nếu sinh viên muốn cấp lại thẻ thì không cần hoàn, tiền sẽ nạp vào thẻ mới.</div>
+  <div class='adm-grid' style='margin-top:12px;'><label class='field'>Mật khẩu quản trị của bạn (xác nhận)<input id='admRefundPw' class='ctl' type='password' autocomplete='current-password'/></label></div><div id='admActionMsg'></div>
+  ${rows?`<div class='table-wrap'><table><thead><tr><th>Sinh viên</th><th>Số tiền</th><th>Đã nhận</th><th>Trạng thái</th><th>Xử lý</th></tr></thead><tbody>${rows}</tbody></table></div>`:admNote('Không có khoản nào cần hoàn tiền.','ok')}`;
+}
+async function admDoRefund(btn,action,orderId){
+  const adminPassword=document.getElementById('admRefundPw').value;
+  if(!adminPassword)return admActionMsg('Hãy nhập mật khẩu quản trị của bạn.',false);
+  const bankRef=action==='COMPLETE'?admVal('admRef_'+orderId):'';
+  if(action==='COMPLETE'&&!bankRef)return admActionMsg('Hãy nhập mã giao dịch chuyển trả.',false);
+  if(action==='CANCEL'&&!confirm('Chỉ hủy khi bạn CHƯA chuyển trả tiền. Sau khi hủy, khoản này lại nạp được vào thẻ. Hủy hoàn tiền?'))return;
+  await admBusy(btn,async()=>{
+    const res=await admPost('/api/admin/refunds',{action,orderId,bankRef,adminPassword});
+    if(admSucceeded(res))await admLoadRefunds(admMsg(res),true);else admActionMsg(admMsg(res),false);
+  });
+}
 function admInitials(name){const w=String(name||'').trim().split(' ').filter(Boolean);if(!w.length)return '?';return ((w.length>1?w[0][0]:'')+w[w.length-1][0]).toUpperCase();}
 function admPlaceholderCanvas(name){
   const cv=document.createElement('canvas');cv.width=160;cv.height=160;const g=cv.getContext('2d');

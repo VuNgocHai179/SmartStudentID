@@ -25,6 +25,8 @@ public final class OnlineTopUp {
     public static final String APPLIED = "APPLIED";
     public static final String UNKNOWN = "UNKNOWN";
     public static final String EXPIRED = "EXPIRED";
+    public static final String REFUNDING = "REFUNDING";
+    public static final String REFUNDED = "REFUNDED";
 
     /** Same alphabet as the bridge: no 0/O/1/I so the id can be typed into a bank transfer. */
     private static final Pattern ORDER_ID = Pattern.compile("[A-HJ-NP-Z2-9]{12}");
@@ -64,6 +66,8 @@ public final class OnlineTopUp {
         if (APPLIED.equals(status)) return "Đã nạp vào thẻ";
         if (UNKNOWN.equals(status)) return "Đang đối soát với thẻ";
         if (EXPIRED.equals(status)) return "Hết hạn, chưa thanh toán";
+        if (REFUNDING.equals(status)) return "Đang hoàn tiền";
+        if (REFUNDED.equals(status)) return "Đã hoàn tiền về ngân hàng";
         return "Không rõ trạng thái";
     }
 

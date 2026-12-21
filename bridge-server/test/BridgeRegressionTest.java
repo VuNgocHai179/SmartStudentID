@@ -2427,6 +2427,57 @@ public class BridgeRegressionTest {
             }
             assertTrue("console form", BridgeServer.readerInputError("CHANGE_PIN", "654321", "123456", "", null) != null);
         });
+        check("a paid top-up whose card is revoked is refunded once by an admin, and never also put on a card", () -> withBank(() -> {
+            walletCard(100000);
+            mount(SID, INFO);
+            loginChallenges().clear();
+            String own = "Bearer " + BridgeServer.newStudentSession(SID);
+            String admin = pukAdminToken();
+            long now = System.currentTimeMillis() / 1000L;
+            exec("DELETE FROM topup_orders");
+            String id = paidTopUp(20000, "rf-1", now);
+            String second = paidTopUp(30000, "rf-2", now);
+            assertHas(http("GET", "/api/admin/refunds", null, own), "401|");
+            assertHas(refund("START", id, "", "Puk-Admin-1", own), "401|");
+            // Edge: a card that still works takes its money by the normal way
+            assertTrue("active card not listed", !http("GET", "/api/admin/refunds", null, admin).contains(id));
+            assertHas(refund("START", id, "", "Puk-Admin-1", admin), "409|", "CARD_STILL_USABLE");
+            exec("UPDATE cards SET card_status = 'REVOKED' WHERE student_id = '" + SID + "'");
+            assertHas(http("GET", "/api/admin/refunds", null, admin), "200|", id, "\"bankTxnId\":\"rf-1\"", "\"status\":\"PAID\"");
+            assertHas(refund("START", id, "", "wrong", admin), "403|");
+            assertHas(refund("COMPLETE", id, "FT26123456", "Puk-Admin-1", admin), "409|");
+            assertEquals("PAID", orderStatus(id));
+            assertHas(refund("START", id, "", "Puk-Admin-1", admin), "200|", "\"ok\":true");
+            assertHas(refund("START", id, "", "Puk-Admin-1", admin), "409|");
+            // The card is issued again while the refund runs: only the other order may reach it
+            exec("UPDATE cards SET card_status = 'ACTIVE' WHERE student_id = '" + SID + "'");
+            assertHas(http("GET", "/api/wallet/topup-orders", null, own), "\"pendingAmount\":30000", "\"status\":\"REFUNDING\"");
+            java.util.Map.Entry<Integer, String> claimed = BridgeServer.claimTopUpOrders(SID, "123456");
+            assertHas(claimed.getValue(), second);
+            assertTrue("a refunding order is not claimed", !claimed.getValue().contains(id));
+            assertHas(refund("COMPLETE", id, "", "Puk-Admin-1", admin), "400|", "INVALID_BANK_REF");
+            assertHas(refund("COMPLETE", id, "ft26123456", "Puk-Admin-1", admin), "200|");
+            assertEquals("REFUNDED|FT26123456|puk_adm",
+                    query("SELECT status || '|' || refund_ref || '|' || refunded_by FROM topup_orders WHERE order_id = '" + id + "'"));
+            assertHas(refund("CANCEL", id, "", "Puk-Admin-1", admin), "409|");
+            // The bank statement repeats the transfer: nothing changes
+            BankGateway.poll(BANK, statement(transfer("rf-1", "0123456789", 20000, "NAP " + id)), now);
+            assertEquals("REFUNDED", orderStatus(id));
+            assertHas(http("GET", "/api/audit-logs?studentId=" + SID, null, admin), "TOPUP_REFUND_STARTED", "TOPUP_REFUNDED");
+            // Edge: one bank transfer cannot settle two refunds, and a cancelled refund gives the money back to the order
+            String third = paidTopUp(40000, "rf-3", now);
+            exec("UPDATE cards SET card_status = 'REVOKED' WHERE student_id = '" + SID + "'");
+            assertHas(refund("START", third, "", "Puk-Admin-1", admin), "200|");
+            assertHas(refund("COMPLETE", third, "FT26123456", "Puk-Admin-1", admin), "409|", "BANK_REF_USED");
+            assertHas(refund("CANCEL", third, "", "Puk-Admin-1", admin), "200|");
+            assertEquals("PAID", orderStatus(third));
+            // Edge: a credit whose answer was lost may be on the chip, and play money is not refunded
+            exec("UPDATE topup_orders SET status = 'UNKNOWN' WHERE order_id = '" + third + "'");
+            assertHas(refund("START", third, "", "Puk-Admin-1", admin), "409|", "NOT_REFUNDABLE");
+            exec("UPDATE topup_orders SET status = 'PAID', gateway_txn_id = 'SBX1' WHERE order_id = '" + third + "'");
+            assertHas(refund("START", third, "", "Puk-Admin-1", admin), "409|", "NOT_REFUNDABLE");
+            exec("DELETE FROM topup_orders");
+        }));
         check("a student asks for several books on the phone and the counter lends them after a card tap", () -> {
             newCard("123456", false);
             mount(SID, INFO);
@@ -3394,6 +3445,19 @@ public class BridgeRegressionTest {
         String signed = apdu("8014000010" + between(challenge, "\"challengeHex\":\"", "\""));
         assertSw("9000", signed);
         return answerChallenge(challenge, sid, signed.substring(0, signed.length() - 4));
+    }
+
+    private static String refund(String action, String orderId, String ref, String password, String token) throws Exception {
+        return http("POST", "/api/admin/refunds", "{\"action\":\"" + action + "\",\"orderId\":\"" + orderId
+                + "\",\"bankRef\":\"" + ref + "\",\"adminPassword\":\"" + password + "\"}", token);
+    }
+
+    /** A top-up of SID paid by a real bank transfer with this statement id. */
+    private static String paidTopUp(int amount, String txnId, long now) throws Exception {
+        DatabaseManager.TopUpOrderResult r = DatabaseManager.createTopUpOrder(SID, amount, now);
+        BankGateway.poll(BANK, statement(transfer(txnId, "0123456789", amount, "NAP " + r.order.orderId)), now);
+        assertEquals("PAID", orderStatus(r.order.orderId));
+        return r.order.orderId;
     }
 
     private static String orderStatus(String orderId) {

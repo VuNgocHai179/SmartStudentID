@@ -663,6 +663,28 @@ public class BridgeServer {
             sendJson(exchange, result.getKey(), result.getValue());
         });
 
+        // 5e-2. Refunds of paid top-ups whose card is gone. The bank link is read-only, so staff send the money back at
+        // the bank and this only holds the order meanwhile and records the reference of that transfer
+        server.createContext("/api/admin/refunds", exchange -> {
+            if (handleCorsAndPreflight(exchange)) return;
+            if (!"/api/admin/refunds".equals(exchange.getRequestURI().getPath())) {
+                sendJson(exchange, 404, "{\"error\":\"Endpoint not found\"}");
+                return;
+            }
+            AdminSession staff = requireAdmin(exchange);
+            if (staff == null) return;
+            if ("GET".equalsIgnoreCase(exchange.getRequestMethod())) {
+                sendJson(exchange, 200, "{\"refunds\":" + DatabaseManager.getRefundsJson() + "}");
+                return;
+            }
+            if (!"POST".equalsIgnoreCase(exchange.getRequestMethod())) {
+                sendJson(exchange, 405, "{\"error\":\"Method Not Allowed\"}");
+                return;
+            }
+            Map.Entry<Integer, String> result = refundAction(staff, readBody(exchange), System.currentTimeMillis() / 1000L);
+            sendJson(exchange, result.getKey(), result.getValue());
+        });
+
         // 5f. Endpoint: Full card detail (card profile + wallet txns + loans + attendance + audit)
         server.createContext("/api/cards/detail", exchange -> {
             if (handleCorsAndPreflight(exchange)) return;
@@ -2822,7 +2844,7 @@ public class BridgeServer {
         if (cardStatus == null) return claimResult(404, "CARD_NOT_FOUND", "Không tìm thấy thẻ sinh viên.", applied, -1, sid);
         if ("REVOKED".equals(cardStatus) || "EXPIRED".equals(cardStatus)) {
             return claimResult(403, "CARD_NOT_ACTIVE", "Thẻ đã bị thu hồi hoặc hết hạn. Khoản đã thanh toán vẫn được giữ "
-                    + "trên máy chủ, hãy liên hệ Quầy Tài vụ.", applied, -1, sid);
+                    + "trên máy chủ, hãy liên hệ Quầy Tài vụ để cấp lại thẻ hoặc nhận hoàn tiền.", applied, -1, sid);
         }
         List<DatabaseManager.TopUpOrder> unknown = DatabaseManager.listTopUpOrders(sid, "UNKNOWN", 50, now);
         List<DatabaseManager.TopUpOrder> paid = DatabaseManager.listTopUpOrders(sid, "PAID", 50, now);
@@ -3435,11 +3457,48 @@ public class BridgeServer {
         sendJson(exchange, 410, "{\"success\":false,\"message\":\"Chức năng này đã được thay thế. " + escapeJson(hint) + "\"}");
     }
 
-    /** Error of an admin PUK action whose password is not the admin's own, logged for the card; null when it is. */
+    /** START holds a paid order for a refund, COMPLETE records the transfer staff made, CANCEL gives the order back. */
+    private static Map.Entry<Integer, String> refundAction(AdminSession staff, String body, long nowSeconds) {
+        String orderId = extractJsonString(body, "orderId").trim();
+        String action = extractJsonString(body, "action").trim();
+        DatabaseManager.TopUpOrder order = DatabaseManager.getTopUpOrder(orderId);
+        String sid = order != null ? order.studentId : "";
+        Map.Entry<Integer, String> denied = adminPasswordError(staff, extractJsonString(body, "adminPassword"), sid);
+        if (denied != null) return denied;
+        DatabaseManager.TopUpOrderResult r;
+        String audit;
+        switch (action) {
+            case "START":
+                r = DatabaseManager.startRefund(orderId, nowSeconds);
+                audit = "TOPUP_REFUND_STARTED";
+                break;
+            case "COMPLETE":
+                r = DatabaseManager.completeRefund(orderId, extractJsonString(body, "bankRef"), staff.username, nowSeconds);
+                audit = "TOPUP_REFUNDED";
+                break;
+            case "CANCEL":
+                r = DatabaseManager.cancelRefund(orderId, nowSeconds);
+                audit = "TOPUP_REFUND_CANCELLED";
+                break;
+            default:
+                return adminCardResult(400, "Thao tác không hợp lệ.");
+        }
+        if (!r.ok) {
+            return Map.entry(r.httpStatus, "{\"ok\":false,\"errorCode\":\"" + escapeJson(r.errorCode)
+                    + "\",\"message\":\"" + escapeJson(r.message) + "\"}");
+        }
+        String ref = "COMPLETE".equals(action)
+                ? ", mã chuyển trả " + extractJsonString(body, "bankRef").trim().toUpperCase(Locale.ROOT) : "";
+        DatabaseManager.insertAdminAuditLog(staff.username, staff.role, audit, sid,
+                r.message + " Lệnh " + orderId + ", " + DatabaseManager.formatVnd(r.order.amount) + ref);
+        return adminCardResult(200, r.message);
+    }
+
+    /** Error of a sensitive admin action whose password is not the admin's own, logged for the card; null when it is. */
     static Map.Entry<Integer, String> adminPasswordError(AdminSession staff, String password, String sid) {
         if (DatabaseManager.verifyAdminPassword(staff.username, password)) return null;
         DatabaseManager.insertAdminAuditLog(staff.username, staff.role, "ADMIN_REAUTH_FAILED", sid,
-                "Xác nhận mật khẩu quản trị thất bại khi thao tác PUK trên thẻ " + sid);
+                "Xác nhận mật khẩu quản trị thất bại khi thao tác trên thẻ " + sid);
         return adminCardResult(403, "Mật khẩu quản trị không đúng.");
     }
 

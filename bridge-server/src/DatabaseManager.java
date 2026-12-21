@@ -1719,7 +1719,10 @@ public class DatabaseManager {
     private static final String TOPUP_ORDER_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
     private static final java.security.SecureRandom TOPUP_RANDOM = new java.security.SecureRandom();
 
-    /** One row of topup_orders. Status: AWAITING_PAYMENT, PAID, APPLYING, APPLIED, UNKNOWN or EXPIRED. */
+    /**
+     * One row of topup_orders. Status: AWAITING_PAYMENT, PAID, APPLYING, APPLIED, UNKNOWN or EXPIRED; a paid order
+     * whose card is gone goes from PAID to REFUNDING and REFUNDED instead of to the card.
+     */
     public static final class TopUpOrder {
         public final String orderId;
         public final String studentId;
@@ -1791,16 +1794,31 @@ public class DatabaseManager {
                     + "chip_ts INTEGER NOT NULL DEFAULT 0, "
                     + "tx_ref TEXT NOT NULL DEFAULT '', "
                     + "payee TEXT NOT NULL DEFAULT '', "
-                    + "note TEXT NOT NULL DEFAULT '')");
+                    + "note TEXT NOT NULL DEFAULT '', "
+                    + "refund_ref TEXT NOT NULL DEFAULT '', "
+                    + "refunded_at INTEGER NOT NULL DEFAULT 0, "
+                    + "refunded_by TEXT NOT NULL DEFAULT '')");
             boolean hasPayee = false;
+            boolean hasRefund = false;
             try (ResultSet rs = stmt.executeQuery("PRAGMA table_info(topup_orders)")) {
-                while (rs.next()) hasPayee |= "payee".equalsIgnoreCase(rs.getString("name"));
+                while (rs.next()) {
+                    hasPayee |= "payee".equalsIgnoreCase(rs.getString("name"));
+                    hasRefund |= "refund_ref".equalsIgnoreCase(rs.getString("name"));
+                }
+            }
+            if (!hasRefund) {
+                stmt.execute("ALTER TABLE topup_orders ADD COLUMN refund_ref TEXT NOT NULL DEFAULT ''");
+                stmt.execute("ALTER TABLE topup_orders ADD COLUMN refunded_at INTEGER NOT NULL DEFAULT 0");
+                stmt.execute("ALTER TABLE topup_orders ADD COLUMN refunded_by TEXT NOT NULL DEFAULT ''");
             }
             if (!hasPayee) {
                 stmt.execute("ALTER TABLE topup_orders ADD COLUMN payee TEXT NOT NULL DEFAULT ''");
                 stmt.execute("ALTER TABLE topup_orders ADD COLUMN note TEXT NOT NULL DEFAULT ''");
             }
             stmt.execute("CREATE INDEX IF NOT EXISTS idx_topup_orders_student ON topup_orders(student_id, status)");
+            // One outgoing bank transfer settles one refund
+            stmt.execute("CREATE UNIQUE INDEX IF NOT EXISTS idx_topup_orders_refund_ref ON topup_orders(refund_ref) "
+                    + "WHERE refund_ref != ''");
             // Bank transfers that named an order: MATCHED, or why staff must handle the money by hand
             stmt.execute("CREATE TABLE IF NOT EXISTS bank_transfers ("
                     + "txn_id TEXT PRIMARY KEY, "
@@ -2101,6 +2119,108 @@ public class DatabaseManager {
         } catch (Exception e) {
             System.err.println("[SQLite DB] Error updating top-up order: " + e.getMessage());
             return false;
+        }
+    }
+
+    /** True for a top-up paid by a real transfer that is not on a card: the only orders that can be refunded. */
+    private static boolean isRefundCandidate(TopUpOrder o) {
+        return o.payee.isEmpty() && o.gatewayTxnId.startsWith("BANK-");
+    }
+
+    /** A card that is gone for good: revoked, expired or deleted. A PIN-locked card can still take its money. */
+    static boolean isCardGone(String studentId) {
+        String status = getCardStatus(studentId);
+        return status == null || "REVOKED".equals(status) || "EXPIRED".equals(status);
+    }
+
+    /** Orders to refund (paid, card gone), refunds in progress and finished ones, as a JSON array, newest first. */
+    static synchronized String getRefundsJson() {
+        java.util.List<String> rows = new java.util.ArrayList<>();
+        String sql = "SELECT o.*, COALESCE(c.full_name, '') AS full_name FROM topup_orders o "
+                + "LEFT JOIN cards c ON c.student_id = o.student_id "
+                + "WHERE o.payee = '' AND o.gateway_txn_id LIKE 'BANK-%' AND o.status IN ('PAID', 'REFUNDING', 'REFUNDED') "
+                + "ORDER BY o.paid_at DESC, o.order_id";
+        try (Connection conn = getConnection();
+             Statement st = conn.createStatement();
+             ResultSet rs = st.executeQuery(sql)) {
+            while (rs.next()) {
+                TopUpOrder o = readTopUpOrder(rs);
+                if ("PAID".equals(o.status) && !isCardGone(o.studentId)) continue;
+                rows.add("{\"orderId\":\"" + esc(o.orderId) + "\",\"studentId\":\"" + esc(o.studentId)
+                        + "\",\"fullName\":\"" + esc(rs.getString("full_name")) + "\",\"amount\":" + o.amount
+                        + ",\"status\":\"" + esc(o.status) + "\",\"paidAt\":" + o.paidAt
+                        + ",\"bankTxnId\":\"" + esc(o.gatewayTxnId.substring("BANK-".length()))
+                        + "\",\"refundRef\":\"" + esc(rs.getString("refund_ref"))
+                        + "\",\"refundedAt\":" + rs.getLong("refunded_at")
+                        + ",\"refundedBy\":\"" + esc(rs.getString("refunded_by")) + "\"}");
+            }
+        } catch (Exception e) {
+            System.err.println("[SQLite DB] Error listing refunds: " + e.getMessage());
+        }
+        return "[" + String.join(",", rows) + "]";
+    }
+
+    /** Holds a paid order for a refund, so it can no longer be put on a card, not even on a reissued one. */
+    static synchronized TopUpOrderResult startRefund(String orderId, long nowSeconds) {
+        TopUpOrder order = getTopUpOrder(orderId);
+        if (order == null) return TopUpOrderResult.error(404, "ORDER_NOT_FOUND", "Không có lệnh nạp này.");
+        if (!"PAID".equals(order.status) || !isRefundCandidate(order)) {
+            return TopUpOrderResult.error(409, "NOT_REFUNDABLE",
+                    "Chỉ hoàn được khoản nạp đã nhận tiền qua ngân hàng và chưa vào thẻ.");
+        }
+        if (!isCardGone(order.studentId)) {
+            return TopUpOrderResult.error(409, "CARD_STILL_USABLE", "Thẻ của sinh viên vẫn dùng được, khoản này sẽ nạp "
+                    + "vào thẻ. Nếu thẻ bị mất, hãy thu hồi thẻ trước.");
+        }
+        return refundStep(order, "PAID", "REFUNDING", nowSeconds, "Đã giữ khoản này để hoàn tiền.");
+    }
+
+    /** Gives a held order back: the money waits for the card again. */
+    static synchronized TopUpOrderResult cancelRefund(String orderId, long nowSeconds) {
+        TopUpOrder order = getTopUpOrder(orderId);
+        if (order == null) return TopUpOrderResult.error(404, "ORDER_NOT_FOUND", "Không có lệnh nạp này.");
+        return refundStep(order, "REFUNDING", "PAID", nowSeconds, "Đã hủy hoàn tiền, khoản này lại chờ nạp vào thẻ.");
+    }
+
+    private static TopUpOrderResult refundStep(TopUpOrder order, String from, String to, long nowSeconds, String message) {
+        if (!transitionTopUpOrder(order.orderId, from, to, 0, "", nowSeconds)) {
+            return TopUpOrderResult.error(409, "WRONG_REFUND_STATE", "Khoản này đang ở bước khác, hãy tải lại danh sách.");
+        }
+        return new TopUpOrderResult(true, 200, "", message, order, false);
+    }
+
+    /** Closes a held order with the reference of the transfer staff made at the bank. */
+    static synchronized TopUpOrderResult completeRefund(String orderId, String bankRef, String admin, long nowSeconds) {
+        TopUpOrder order = getTopUpOrder(orderId);
+        if (order == null) return TopUpOrderResult.error(404, "ORDER_NOT_FOUND", "Không có lệnh nạp này.");
+        String ref = bankRef == null ? "" : bankRef.trim().toUpperCase(java.util.Locale.ROOT);
+        if (!ref.matches("[A-Z0-9._-]{6,40}")) {
+            return TopUpOrderResult.error(400, "INVALID_BANK_REF",
+                    "Nhập mã giao dịch chuyển trả: 6 đến 40 chữ cái, chữ số hoặc dấu . _ -");
+        }
+        try (Connection conn = getConnection()) {
+            try (PreparedStatement ps = conn.prepareStatement("SELECT 1 FROM topup_orders WHERE refund_ref = ?")) {
+                ps.setString(1, ref);
+                try (ResultSet rs = ps.executeQuery()) {
+                    if (rs.next()) {
+                        return TopUpOrderResult.error(409, "BANK_REF_USED", "Mã giao dịch này đã dùng cho lần hoàn tiền khác.");
+                    }
+                }
+            }
+            try (PreparedStatement ps = conn.prepareStatement("UPDATE topup_orders SET status = 'REFUNDED', refund_ref = ?, "
+                    + "refunded_at = ?, refunded_by = ? WHERE order_id = ? AND status = 'REFUNDING'")) {
+                ps.setString(1, ref);
+                ps.setLong(2, nowSeconds);
+                ps.setString(3, admin);
+                ps.setString(4, order.orderId);
+                if (ps.executeUpdate() != 1) {
+                    return TopUpOrderResult.error(409, "WRONG_REFUND_STATE", "Khoản này đang ở bước khác, hãy tải lại danh sách.");
+                }
+            }
+            return new TopUpOrderResult(true, 200, "", "Đã ghi nhận hoàn tiền.", order, false);
+        } catch (Exception e) {
+            System.err.println("[SQLite DB] Error completing refund: " + e.getMessage());
+            return TopUpOrderResult.error(500, "DB_ERROR", "Máy chủ chưa ghi được việc hoàn tiền.");
         }
     }
 

@@ -436,7 +436,7 @@ public class SecurityOptLabFragment extends Fragment {
     private static int topUpStatusColor(String status) {
         if (OnlineTopUp.APPLIED.equals(status)) return R.color.emerald_700;
         if (OnlineTopUp.PAID.equals(status) || OnlineTopUp.APPLYING.equals(status)) return R.color.brand_700;
-        if (OnlineTopUp.UNKNOWN.equals(status)) return R.color.amber_600;
+        if (OnlineTopUp.UNKNOWN.equals(status) || OnlineTopUp.REFUNDING.equals(status)) return R.color.amber_600;
         if (OnlineTopUp.EXPIRED.equals(status)) return R.color.slate_400;
         return R.color.slate_700;
     }

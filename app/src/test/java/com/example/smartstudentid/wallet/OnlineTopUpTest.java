@@ -93,4 +93,12 @@ public class OnlineTopUpTest {
         assertTrue(wrong.isWrongPin());
         assertEquals(0, wrong.appliedTotal());
     }
+
+    @Test
+    public void aRefundIsNamedAndIsNoLongerMoneyToClaim() {
+        assertEquals("Đang hoàn tiền", OnlineTopUp.statusLabel("REFUNDING"));
+        assertEquals("Đã hoàn tiền về ngân hàng", OnlineTopUp.statusLabel("REFUNDED"));
+        assertFalse(OnlineTopUp.parseListing("{\"orders\":[{\"orderId\":\"ABCDEFGH2345\",\"amount\":20000,"
+                + "\"status\":\"REFUNDING\"}],\"pendingAmount\":0,\"unknownCount\":0}").needsClaim());
+    }
 }
