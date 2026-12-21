@@ -950,7 +950,10 @@ public class BridgeServer {
                 return;
             }
             if ("GET".equalsIgnoreCase(exchange.getRequestMethod())) {
-                sendJson(exchange, 200, DatabaseManager.getAllCoursesJson());
+                boolean lecturer = hasStaffSession(exchange, DatabaseManager.LECTURER_ROLE);
+                AdminSession session = lecturer ? activeAdminSessions.get(extractBearerToken(exchange)) : null;
+                sendJson(exchange, 200, session != null ? DatabaseManager.getCoursesJson(session.username, false)
+                        : DatabaseManager.getCoursesJson(null, hasValidAdminSession(exchange)));
             } else {
                 sendJson(exchange, 405, "{\"error\":\"Method Not Allowed\"}");
             }
@@ -963,11 +966,12 @@ public class BridgeServer {
                 sendJson(exchange, 404, "{\"error\":\"Endpoint not found\"}");
                 return;
             }
-            AdminSession staff = requireAdmin(exchange);
+            AdminSession staff = requireStaff(exchange, DatabaseManager.ADMIN_ROLE, DatabaseManager.LECTURER_ROLE);
             if (staff == null) return;
             long nowSec = System.currentTimeMillis() / 1000L;
             if ("GET".equalsIgnoreCase(exchange.getRequestMethod())) {
-                List<DatabaseManager.AttendanceSession> sessions = DatabaseManager.getAllAttendanceSessions();
+                List<DatabaseManager.AttendanceSession> sessions = DatabaseManager.getAllAttendanceSessions(
+                        DatabaseManager.LECTURER_ROLE.equals(staff.role) ? staff.username : null);
                 StringBuilder sb = new StringBuilder();
                 sb.append("{\"serverNowSec\":").append(nowSec).append(",\"sessions\":[");
                 for (int i = 0; i < sessions.size(); i++) {
@@ -985,6 +989,7 @@ public class BridgeServer {
                     sendJson(exchange, 400, "{\"opened\":false,\"message\":\"Vui lòng chọn mã học phần.\"}");
                     return;
                 }
+                if (refuseOtherCourse(exchange, staff, courseCode)) return;
                 DatabaseManager.AttendanceSession created = DatabaseManager.openAttendanceSession(
                         courseCode, durationMinutes, rotationSeconds);
                 if (created == null) {
@@ -1008,7 +1013,7 @@ public class BridgeServer {
                 sendJson(exchange, 404, "{\"error\":\"Endpoint not found\"}");
                 return;
             }
-            AdminSession staff = requireAdmin(exchange);
+            AdminSession staff = requireStaff(exchange, DatabaseManager.ADMIN_ROLE, DatabaseManager.LECTURER_ROLE);
             if (staff == null) return;
             if (!"POST".equalsIgnoreCase(exchange.getRequestMethod())) {
                 sendJson(exchange, 405, "{\"error\":\"Method Not Allowed\"}");
@@ -1016,6 +1021,7 @@ public class BridgeServer {
             }
             String body = readBody(exchange);
             int sessionId = extractJsonInt(body, "sessionId", 0);
+            if (refuseOtherCourse(exchange, staff, courseOfSession(sessionId))) return;
             boolean closed = DatabaseManager.closeAttendanceSession(sessionId);
             if (closed) {
                 DatabaseManager.insertAdminAuditLog(staff.username, staff.role, "CLOSE_ATT_SESSION", "",
@@ -1031,7 +1037,7 @@ public class BridgeServer {
                 sendJson(exchange, 404, "{\"error\":\"Endpoint not found\"}");
                 return;
             }
-            AdminSession staff = requireAdmin(exchange);
+            AdminSession staff = requireStaff(exchange, DatabaseManager.ADMIN_ROLE, DatabaseManager.LECTURER_ROLE);
             if (staff == null) return;
             if (!"GET".equalsIgnoreCase(exchange.getRequestMethod())) {
                 sendJson(exchange, 405, "{\"error\":\"Method Not Allowed\"}");
@@ -1039,6 +1045,7 @@ public class BridgeServer {
             }
             String sidParam = getQueryParam(exchange.getRequestURI().getQuery(), "sessionId");
             int sessionId = parseIntSafe(sidParam, 0);
+            if (refuseOtherCourse(exchange, staff, courseOfSession(sessionId))) return;
             sendJson(exchange, 200, DatabaseManager.getSessionRosterJson(sessionId));
         });
 
@@ -1049,7 +1056,7 @@ public class BridgeServer {
                 sendJson(exchange, 404, "{\"error\":\"Endpoint not found\"}");
                 return;
             }
-            AdminSession staff = requireAdmin(exchange);
+            AdminSession staff = requireStaff(exchange, DatabaseManager.ADMIN_ROLE, DatabaseManager.LECTURER_ROLE);
             if (staff == null) return;
             if (!"GET".equalsIgnoreCase(exchange.getRequestMethod())) {
                 sendJson(exchange, 405, "{\"error\":\"Method Not Allowed\"}");
@@ -1057,6 +1064,7 @@ public class BridgeServer {
             }
             String sidParam = getQueryParam(exchange.getRequestURI().getQuery(), "sessionId");
             int sessionId = parseIntSafe(sidParam, 0);
+            if (refuseOtherCourse(exchange, staff, courseOfSession(sessionId))) return;
             DatabaseManager.AttendanceSession session = DatabaseManager.getAttendanceSessionById(sessionId);
             long nowSec = System.currentTimeMillis() / 1000L;
             if (session == null || !"OPEN".equalsIgnoreCase(session.status) || nowSec >= session.expiresAt) {
@@ -2113,6 +2121,23 @@ public class BridgeServer {
                 return;
             }
             Map.Entry<Integer, String> result = staffAccountAction(staff, readBody(exchange));
+            sendJson(exchange, result.getKey(), result.getValue());
+        });
+
+        // 11a-2. Which lecturer account runs the attendance of a course; an empty username takes it back
+        server.createContext("/api/admin/courses/lecturer", exchange -> {
+            if (handleCorsAndPreflight(exchange)) return;
+            AdminSession staff = requireAdmin(exchange);
+            if (staff == null) return;
+            if (!"POST".equalsIgnoreCase(exchange.getRequestMethod())) {
+                sendJson(exchange, 405, "{\"error\":\"Method Not Allowed\"}");
+                return;
+            }
+            String body = readBody(exchange);
+            DatabaseManager.StaffResult r = DatabaseManager.assignCourseLecturer(
+                    extractJsonString(body, "courseCode").trim(), extractJsonString(body, "username"));
+            if (r.ok) DatabaseManager.insertAdminAuditLog(staff.username, staff.role, "ASSIGN_COURSE", "", r.message);
+            Map.Entry<Integer, String> result = adminCardResult(r.status, r.message);
             sendJson(exchange, result.getKey(), result.getValue());
         });
 
@@ -4834,6 +4859,18 @@ public class BridgeServer {
     /** Card office endpoints are for the ADMIN account; the developer account only opens the technical tools. */
     private static AdminSession requireAdmin(HttpExchange exchange) throws IOException {
         return requireStaff(exchange, DatabaseManager.ADMIN_ROLE);
+    }
+
+    /** Sends 403 and returns true when a lecturer reaches for a course not assigned to them. Read from the DB each time. */
+    private static boolean refuseOtherCourse(HttpExchange exchange, AdminSession staff, String courseCode) throws IOException {
+        if (!DatabaseManager.LECTURER_ROLE.equals(staff.role) || DatabaseManager.isCourseLecturer(courseCode, staff.username)) return false;
+        sendJson(exchange, 403, "{\"status\":\"error\",\"errorCode\":\"NOT_YOUR_COURSE\",\"message\":\"Bạn không được phân công học phần này.\"}");
+        return true;
+    }
+
+    private static String courseOfSession(int sessionId) {
+        DatabaseManager.AttendanceSession session = DatabaseManager.getAttendanceSessionById(sessionId);
+        return session == null ? null : session.courseCode;
     }
 
     /** A logged-in staff session whose role is one of the given roles; students never log in here. */

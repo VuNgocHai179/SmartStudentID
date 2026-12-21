@@ -1,7 +1,7 @@
 const ADM_DEPTS=['An toàn thông tin','Công nghệ thông tin','Điện tử viễn thông','Kỹ thuật phần mềm','Khoa học máy tính'];
 const ADM_REASONS=['Mất thẻ','Hỏng chip vật lý','Thôi học / Tốt nghiệp','Nghi ngờ giả mạo / Khác'];
 const ADM_STATUS={ACTIVE:['Hoạt động','adm-st-ok'],PIN_LOCKED:['Khóa PIN','adm-st-warn'],REVOKED:['Thu hồi','adm-st-bad'],EXPIRED:['Hết hạn','adm-st-wait']};
-const ADM_ACTIONS={ADMIN_LOGIN:'Đăng nhập quản trị',ADMIN_LOGOUT:'Đăng xuất quản trị',CHANGE_ADMIN_PASSWORD:'Đổi mật khẩu quản trị',CREATE_ADMIN_ACCOUNT:'Tạo tài khoản cán bộ',STAFF_LOCK:'Khóa tài khoản cán bộ',STAFF_UNLOCK:'Mở khóa tài khoản cán bộ',STAFF_SET_ROLE:'Đổi vai trò cán bộ',STAFF_RESET_PASSWORD:'Đặt lại mật khẩu cán bộ',ISSUE_CARD:'Phát hành thẻ',UPDATE_CARD:'Cập nhật thông tin thẻ',UPSERT_CARD:'Cập nhật thông tin thẻ',RSA_AUTH_FAILED:'Đăng nhập thẻ thất bại',REISSUE_CARD:'Cấp lại thẻ',REISSUE:'Cấp lại thẻ',REVOKE_CARD:'Thu hồi thẻ',LOCK_BY_PUK:'Khóa thẻ bằng PUK',ADMIN_REAUTH_FAILED:'Xác nhận mật khẩu quản trị thất bại',UNBLOCK_BY_PUK:'Mở khóa bằng PUK',STUDENT_PIN_CHANGED:'Sinh viên đổi PIN',VERIFY_IDENTITY_QR:'Xác thực QR định danh',ADMIN_TOPUP:'Nạp tiền tại quầy',WALLET_CREDIT:'Nạp tiền vào ví',WALLET_DEBIT:'Thanh toán bằng ví',BORROW_BOOK:'Mượn sách',RETURN_BOOK:'Trả sách',OPEN_ATT_SESSION:'Mở phiên điểm danh',CLOSE_ATT_SESSION:'Đóng phiên điểm danh',PIN_RESET_OTP_SENT:'Gửi mã OTP đặt lại PIN',PIN_RESET_BY_OTP:'Sinh viên đặt lại PIN Thẻ SV (OTP)',WALLET_PIN_RESET_BY_OTP:'Sinh viên đặt lại PIN Ví (OTP)',EMAIL_CHANGE_OTP_SENT:'Gửi mã xác minh email mới',EMAIL_CHANGED:'Sinh viên đổi email nhận mã',ONLINE_TOPUP_PAID:'Đã nhận tiền nạp online',ONLINE_TOPUP_APPLIED:'Nạp online vào thẻ',ONLINE_TOPUP_RECONCILED:'Đối soát nạp online',TOPUP_REFUND_STARTED:'Bắt đầu hoàn tiền nạp',TOPUP_REFUNDED:'Đã hoàn tiền nạp',TOPUP_REFUND_CANCELLED:'Hủy hoàn tiền nạp',BANK_PAYMENT_PAID:'Đã nhận chuyển khoản thanh toán',BANK_TRANSFER_REVIEW:'Chuyển khoản cần xử lý thủ công',BANK_TRANSFER_HANDLED:'Đã xử lý khoản chuyển lệch'};
+const ADM_ACTIONS={ADMIN_LOGIN:'Đăng nhập quản trị',ADMIN_LOGOUT:'Đăng xuất quản trị',CHANGE_ADMIN_PASSWORD:'Đổi mật khẩu quản trị',CREATE_ADMIN_ACCOUNT:'Tạo tài khoản cán bộ',ASSIGN_COURSE:'Phân công học phần',STAFF_LOCK:'Khóa tài khoản cán bộ',STAFF_UNLOCK:'Mở khóa tài khoản cán bộ',STAFF_SET_ROLE:'Đổi vai trò cán bộ',STAFF_RESET_PASSWORD:'Đặt lại mật khẩu cán bộ',ISSUE_CARD:'Phát hành thẻ',UPDATE_CARD:'Cập nhật thông tin thẻ',UPSERT_CARD:'Cập nhật thông tin thẻ',RSA_AUTH_FAILED:'Đăng nhập thẻ thất bại',REISSUE_CARD:'Cấp lại thẻ',REISSUE:'Cấp lại thẻ',REVOKE_CARD:'Thu hồi thẻ',LOCK_BY_PUK:'Khóa thẻ bằng PUK',ADMIN_REAUTH_FAILED:'Xác nhận mật khẩu quản trị thất bại',UNBLOCK_BY_PUK:'Mở khóa bằng PUK',STUDENT_PIN_CHANGED:'Sinh viên đổi PIN',VERIFY_IDENTITY_QR:'Xác thực QR định danh',ADMIN_TOPUP:'Nạp tiền tại quầy',WALLET_CREDIT:'Nạp tiền vào ví',WALLET_DEBIT:'Thanh toán bằng ví',BORROW_BOOK:'Mượn sách',RETURN_BOOK:'Trả sách',OPEN_ATT_SESSION:'Mở phiên điểm danh',CLOSE_ATT_SESSION:'Đóng phiên điểm danh',PIN_RESET_OTP_SENT:'Gửi mã OTP đặt lại PIN',PIN_RESET_BY_OTP:'Sinh viên đặt lại PIN Thẻ SV (OTP)',WALLET_PIN_RESET_BY_OTP:'Sinh viên đặt lại PIN Ví (OTP)',EMAIL_CHANGE_OTP_SENT:'Gửi mã xác minh email mới',EMAIL_CHANGED:'Sinh viên đổi email nhận mã',ONLINE_TOPUP_PAID:'Đã nhận tiền nạp online',ONLINE_TOPUP_APPLIED:'Nạp online vào thẻ',ONLINE_TOPUP_RECONCILED:'Đối soát nạp online',TOPUP_REFUND_STARTED:'Bắt đầu hoàn tiền nạp',TOPUP_REFUNDED:'Đã hoàn tiền nạp',TOPUP_REFUND_CANCELLED:'Hủy hoàn tiền nạp',BANK_PAYMENT_PAID:'Đã nhận chuyển khoản thanh toán',BANK_TRANSFER_REVIEW:'Chuyển khoản cần xử lý thủ công',BANK_TRANSFER_HANDLED:'Đã xử lý khoản chuyển lệch'};
 let admCards=[]; let admDetail=null; let admIssueAvatarB64=''; let admIssueHasPhoto=false; let admEditAvatarB64='';
 function admMoney(n){return Number(n||0).toLocaleString('vi-VN')+' đ';}
 function admTime(s){if(!s||s<=0)return '--';const d=new Date(s*1000);const p=n=>String(n).padStart(2,'0');return p(d.getDate())+'/'+p(d.getMonth()+1)+'/'+d.getFullYear()+' '+p(d.getHours())+':'+p(d.getMinutes());}
@@ -23,7 +23,7 @@ async function admBusy(btn,fn){const old=btn?btn.textContent:'';if(btn){btn.disa
 function admVal(id){const el=document.getElementById(id);return el?String(el.value||'').trim():'';}
 function admOpenModal(title,html){document.getElementById('admModalTitle').textContent=title;document.getElementById('admModalBody').innerHTML=html;document.getElementById('admModal').style.display='flex';}
 function admCloseModal(){const m=document.getElementById('admModal');if(m)m.style.display='none';admDetail=null;}
-function admClearState(){admCards=[];admCloseModal();['admCardsBody','admAuditBody','staffBody','admIssueResult','bankTransfersBody','bankOrdersBody','bankOrdersMeta'].forEach(id=>{const el=document.getElementById(id);if(el)el.innerHTML='';});}
+function admClearState(){admCards=[];admCloseModal();['admCardsBody','admAuditBody','staffBody','staffCoursesBody','admIssueResult','bankTransfersBody','bankOrdersBody','bankOrdersMeta'].forEach(id=>{const el=document.getElementById(id);if(el)el.innerHTML='';});}
 function admDeptOptions(selected){const list=ADM_DEPTS.slice();if(selected&&!list.includes(selected))list.push(selected);return list.map(d=>`<option ${d===selected?'selected':''}>${escHtml(d)}</option>`).join('');}
 function admIsoDate(d){return d.getFullYear()+'-'+String(d.getMonth()+1).padStart(2,'0')+'-'+String(d.getDate()).padStart(2,'0');}
 function admAge(y,mo,d,t){let a=t.getFullYear()-y;if(t.getMonth()+1<mo||(t.getMonth()+1===mo&&t.getDate()<d))a--;return a;}
@@ -345,6 +345,23 @@ async function admLoadStaff(){
     const mine=staffProfile&&a.username===staffProfile.username;
     return `<tr><td>${escHtml(a.fullName)}<div class='cell-sub'>${escHtml(a.username)}</div></td><td>${escHtml(roleLabel(a.role))}</td><td><span class='adm-st ${st[1]}'>${st[0]}</span></td><td class='nw'>${staffDbTime(a.lastLogin)}</td><td class='nw'>${mine?"<span class='cell-sub'>Tài khoản của bạn</span>":`<button class='btn-soft btn-sm' onclick='admOpenStaff(${i})'>Quản lý</button>`}</td></tr>`;
   }).join('');
+  await admLoadStaffCourses();
+}
+async function admLoadStaffCourses(){
+  const res=await admJson('/api/courses');
+  if(!staffToken)return;
+  if(!res.ok){admToast(admMsg(res,'Không tải được danh sách học phần.'),false);return;}
+  const lecturers=staffAccounts.filter(a=>a.role==='LECTURER');
+  document.getElementById('staffCoursesBody').innerHTML=admList(res.data,'courses').map(c=>{
+    const opts=lecturers.map(a=>`<option value='${escHtml(a.username)}' ${a.username===c.lecturerUsername?'selected':''}>${escHtml(a.fullName)} (${escHtml(a.username)})${a.disabled?' - đã khóa':''}</option>`).join('');
+    return `<tr><td>${escHtml(c.courseName)}<div class='cell-sub'>${escHtml(c.courseCode)} · ${escHtml(c.room)}</div></td><td>${escHtml(c.lecturerName)}</td><td><select class='ctl' aria-label='Giảng viên học phần ${escHtml(c.courseCode)}' data-code='${escHtml(c.courseCode)}' onchange='admAssignCourse(this)'><option value=''>Chưa phân công</option>${opts}</select></td></tr>`;
+  }).join('')||"<tr><td colspan='3' class='adm-empty'>Chưa có học phần nào.</td></tr>";
+}
+async function admAssignCourse(sel){
+  sel.disabled=true;
+  const res=await admPost('/api/admin/courses/lecturer',{courseCode:sel.dataset.code,username:sel.value});
+  admToast(admMsg(res),admSucceeded(res));
+  await admLoadStaffCourses();
 }
 const STAFF_PW_FIELD="<label class='field'>Mật khẩu của bạn (xác nhận)<input id='staffPw' class='ctl' type='password' autocomplete='current-password'/></label>";
 function admOpenNewStaff(){

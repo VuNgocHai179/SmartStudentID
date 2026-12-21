@@ -255,6 +255,7 @@ public class DatabaseManager {
             seedDefaultDataIfEmpty(conn);
             ensureCardLifecycleColumnsExists(conn);
             ensurePinResetColumnsExist(conn);
+            ensureCourseLecturerColumnExists(conn);
             ensureStaffAccountColumnsExist(conn);
             ensureStaffAccountsSeeded(conn);
             ensureExtraLibraryBooksSeeded(conn);
@@ -719,6 +720,16 @@ public class DatabaseManager {
         ps.setString(2, title);
         ps.setString(3, author);
         ps.executeUpdate();
+    }
+
+    private static void ensureCourseLecturerColumnExists(Connection conn) throws SQLException {
+        try (Statement st = conn.createStatement()) {
+            try (ResultSet rs = st.executeQuery("PRAGMA table_info(courses)")) {
+                while (rs.next()) if ("lecturer_username".equalsIgnoreCase(rs.getString("name"))) return;
+            }
+            // Staff account that runs the attendance of this course; '' when only the admin does
+            st.execute("ALTER TABLE courses ADD COLUMN lecturer_username TEXT NOT NULL DEFAULT ''");
+        }
     }
 
     private static void ensureStaffAccountColumnsExist(Connection conn) throws SQLException {
@@ -3891,10 +3902,58 @@ public class DatabaseManager {
                 ps.setString(values.length + 1, user);
                 ps.executeUpdate();
             }
+            if ("SET_ROLE".equals(action) && !LECTURER_ROLE.equals(role)) {
+                try (PreparedStatement ps = conn.prepareStatement(
+                        "UPDATE courses SET lecturer_username = '' WHERE LOWER(lecturer_username) = LOWER(?)")) {
+                    ps.setString(1, user);
+                    ps.executeUpdate();
+                }
+            }
             return new StaffResult(200, message);
         } catch (SQLException e) {
             System.err.println("[SQLite DB] Error updating staff account: " + e.getMessage());
             return new StaffResult(500, "Máy chủ chưa lưu được thay đổi. Vui lòng thử lại.");
+        }
+    }
+
+    /** Gives the course to this lecturer account, whose name students then see; "" takes it from any lecturer. */
+    static synchronized StaffResult assignCourseLecturer(String courseCode, String username) {
+        String user = username.trim();
+        try (Connection conn = getConnection()) {
+            if (!user.isEmpty() && !LECTURER_ROLE.equals(staffRoleOf(conn, user))) {
+                return new StaffResult(400, "Tài khoản " + user + " không phải giảng viên.");
+            }
+            String sql = user.isEmpty() ? "UPDATE courses SET lecturer_username = '' WHERE UPPER(course_code) = UPPER(?)"
+                    : "UPDATE courses SET (lecturer_username, lecturer_name) = "
+                            + "(SELECT username, full_name FROM admin_accounts WHERE LOWER(username) = LOWER(?)) WHERE UPPER(course_code) = UPPER(?)";
+            try (PreparedStatement ps = conn.prepareStatement(sql)) {
+                int i = 1;
+                if (!user.isEmpty()) ps.setString(i++, user);
+                ps.setString(i, courseCode.trim());
+                if (ps.executeUpdate() == 0) return new StaffResult(404, "Không tìm thấy học phần " + courseCode + ".");
+            }
+            return new StaffResult(200, user.isEmpty() ? "Đã bỏ phân công học phần " + courseCode + "."
+                    : "Đã phân công học phần " + courseCode + " cho " + user + ".");
+        } catch (SQLException e) {
+            System.err.println("[SQLite DB] Error assigning course: " + e.getMessage());
+            return new StaffResult(500, "Máy chủ chưa lưu được phân công. Vui lòng thử lại.");
+        }
+    }
+
+    /** False also when the course is unknown or the DB cannot be read. */
+    static synchronized boolean isCourseLecturer(String courseCode, String username) {
+        if (courseCode == null || username == null || username.isEmpty()) return false;
+        try (Connection conn = getConnection();
+             PreparedStatement ps = conn.prepareStatement(
+                     "SELECT 1 FROM courses WHERE UPPER(course_code) = UPPER(?) AND LOWER(lecturer_username) = LOWER(?)")) {
+            ps.setString(1, courseCode.trim());
+            ps.setString(2, username);
+            try (ResultSet rs = ps.executeQuery()) {
+                return rs.next();
+            }
+        } catch (SQLException e) {
+            System.err.println("[SQLite DB] Error reading course lecturer: " + e.getMessage());
+            return false;
         }
     }
 
@@ -4459,15 +4518,22 @@ public class DatabaseManager {
         }
     }
 
-    public static synchronized String getAllCoursesJson() {
+    public static String getAllCoursesJson() {
+        return getCoursesJson(null, false);
+    }
+
+    /** Courses of one lecturer account, or all when it is null. withAccount adds the account name, for the admin only. */
+    static synchronized String getCoursesJson(String lecturer, boolean withAccount) {
         StringBuilder sb = new StringBuilder("[");
-        String sql = "SELECT c.course_code, c.course_name, c.lecturer_name, c.room, c.semester, c.schedule_text, "
+        String sql = "SELECT c.course_code, c.course_name, c.lecturer_name, c.room, c.semester, c.schedule_text, c.lecturer_username, "
                 + "COALESCE(c.total_sessions, 15) AS total_sessions, "
                 + "(SELECT COUNT(*) FROM enrollments e WHERE e.course_code = c.course_code) AS enrolled_count "
-                + "FROM courses c ORDER BY c.course_code ASC";
+                + "FROM courses c WHERE ? IS NULL OR LOWER(c.lecturer_username) = LOWER(?) ORDER BY c.course_code ASC";
         try (Connection conn = getConnection();
-             PreparedStatement ps = conn.prepareStatement(sql);
-             ResultSet rs = ps.executeQuery()) {
+             PreparedStatement ps = conn.prepareStatement(sql)) {
+            ps.setString(1, lecturer);
+            ps.setString(2, lecturer);
+            ResultSet rs = ps.executeQuery();
             boolean first = true;
             while (rs.next()) {
                 if (!first) sb.append(",");
@@ -4480,8 +4546,9 @@ public class DatabaseManager {
                         .append("\"semester\":\"").append(esc(rs.getString("semester"))).append("\",")
                         .append("\"scheduleText\":\"").append(esc(rs.getString("schedule_text"))).append("\",")
                         .append("\"totalSessions\":").append(rs.getInt("total_sessions")).append(",")
-                        .append("\"enrolledCount\":").append(rs.getInt("enrolled_count"))
-                        .append("}");
+                        .append("\"enrolledCount\":").append(rs.getInt("enrolled_count"));
+                if (withAccount) sb.append(",\"lecturerUsername\":\"").append(esc(rs.getString("lecturer_username"))).append("\"");
+                sb.append("}");
             }
         } catch (Exception e) {
             System.err.println("[SQLite DB] Error querying courses: " + e.getMessage());
@@ -4698,15 +4765,19 @@ public class DatabaseManager {
         return null;
     }
 
-    public static synchronized List<AttendanceSession> getAllAttendanceSessions() {
+    /** The 20 latest sessions, of one lecturer account's courses or of every course when it is null. */
+    public static synchronized List<AttendanceSession> getAllAttendanceSessions(String lecturer) {
         long nowSec = System.currentTimeMillis() / 1000L;
         closeExpiredSessions(nowSec);
         List<AttendanceSession> list = new ArrayList<>();
         String sql = "SELECT id, course_code, course_name, room, lecturer_name, opened_at, expires_at, "
-                + "rotation_seconds, session_secret, status FROM attendance_sessions ORDER BY id DESC LIMIT 20";
+                + "rotation_seconds, session_secret, status FROM attendance_sessions WHERE ? IS NULL OR course_code IN "
+                + "(SELECT course_code FROM courses WHERE LOWER(lecturer_username) = LOWER(?)) ORDER BY id DESC LIMIT 20";
         try (Connection conn = getConnection();
-             PreparedStatement ps = conn.prepareStatement(sql);
-             ResultSet rs = ps.executeQuery()) {
+             PreparedStatement ps = conn.prepareStatement(sql)) {
+            ps.setString(1, lecturer);
+            ps.setString(2, lecturer);
+            ResultSet rs = ps.executeQuery();
             while (rs.next()) {
                 list.add(mapSessionRow(rs));
             }

@@ -971,6 +971,54 @@ public class BridgeRegressionTest {
             // Edge: a librarian reads the request list but cannot borrow in a student's name
             assertHas(http("POST", "/api/library/requests", "{}", librarian), "403|");
         });
+        check("a lecturer runs attendance for the courses assigned to them and no other", () -> {
+            long now = System.currentTimeMillis() / 1000L;
+            exec("INSERT OR IGNORE INTO courses (course_code, course_name, lecturer_name, room, semester) VALUES "
+                    + "('ROLE01', 'Mon cua toi', 'Cu', 'P1', 'HK1'), ('ROLE02', 'Mon nguoi khac', 'Cu', 'P2', 'HK1')");
+            String admin = pukAdminToken();
+            String lecturer = staffToken("LECTURER");
+            String assign = "{\"courseCode\":\"ROLE01\",\"username\":\"staff_lecturer\"}";
+            assertEquals("200|[]", http("GET", "/api/courses", null, lecturer));
+            assertHas(http("POST", "/api/admin/courses/lecturer", assign, lecturer), "403|");
+            assertHas(http("POST", "/api/admin/courses/lecturer", assign, null), "401|");
+            assertHas(http("POST", "/api/admin/courses/lecturer", assign, admin), "200|");
+            String own = http("GET", "/api/courses", null, lecturer);
+            assertTrue("own course only: " + own, own.contains("ROLE01") && !own.contains("ROLE02"));
+            assertHas(http("GET", "/api/courses", null, admin), "\"lecturerUsername\":\"staff_lecturer\"", "ROLE02");
+            String open = http("GET", "/api/courses", null, null);
+            assertTrue("the app sees every course but no account name", open.contains("ROLE02") && !open.contains("lecturerUsername"));
+
+            int mine = DatabaseManager.openAttendanceSession("ROLE01", 10, 20).id;
+            int other = openTestSession("ROLE02", now).id;
+            String list = http("GET", "/api/attendance/sessions", null, lecturer);
+            assertTrue("own sessions only: " + list, list.contains("ROLE01") && !list.contains("ROLE02"));
+            for (String path : new String[]{"/api/attendance/sessions/roster", "/api/attendance/session-qr"}) {
+                assertHas(http("GET", path + "?sessionId=" + mine, null, lecturer), "200|");
+                assertHas(http("GET", path + "?sessionId=" + other, null, lecturer), "403|", "NOT_YOUR_COURSE");
+                assertHas(http("GET", path + "?sessionId=" + other, null, admin), "200|");
+                for (String role : new String[]{"LIBRARIAN", "FINANCE"}) {
+                    assertHas(http("GET", path + "?sessionId=" + mine, null, staffToken(role)), "403|", "FORBIDDEN");
+                }
+            }
+            assertHas(http("POST", "/api/attendance/sessions/close", "{\"sessionId\":" + other + "}", lecturer), "403|", "NOT_YOUR_COURSE");
+            assertEquals("OPEN", DatabaseManager.getAttendanceSessionById(other).status);
+            assertHas(http("POST", "/api/attendance/sessions/close", "{\"sessionId\":" + mine + "}", lecturer), "200|", "\"closed\":true");
+            assertHas(http("POST", "/api/attendance/sessions", "{\"courseCode\":\"ROLE02\"}", lecturer), "403|", "NOT_YOUR_COURSE");
+            assertHas(http("POST", "/api/attendance/sessions", "{\"courseCode\":\"ROLE01\"}", lecturer), "200|", "\"opened\":true");
+
+            // Edge: taking the course away works on the session that is still logged in
+            assertHas(http("POST", "/api/admin/courses/lecturer", "{\"courseCode\":\"ROLE01\",\"username\":\"\"}", admin), "200|");
+            assertHas(http("POST", "/api/attendance/sessions", "{\"courseCode\":\"ROLE01\"}", lecturer), "403|");
+            staffToken("FINANCE");
+            assertHas(http("POST", "/api/admin/courses/lecturer", "{\"courseCode\":\"ROLE01\",\"username\":\"staff_finance\"}", admin), "400|");
+            assertHas(http("POST", "/api/admin/courses/lecturer", "{\"courseCode\":\"NOPE\",\"username\":\"staff_lecturer\"}", admin), "404|");
+            // Edge: an account that stops being a lecturer keeps no course for later
+            assertHas(http("POST", "/api/admin/courses/lecturer", assign, admin), "200|");
+            assertHas(staffPost(admin, "SET_ROLE", "staff_lecturer", "\"role\":\"FINANCE\""), "200|");
+            assertTrue("course still linked", !DatabaseManager.isCourseLecturer("ROLE01", "staff_lecturer"));
+            exec("DELETE FROM attendance_sessions WHERE course_code IN ('ROLE01', 'ROLE02')");
+            exec("DELETE FROM courses WHERE course_code IN ('ROLE01', 'ROLE02')");
+        });
         check("locking an account, changing its role or resetting its password ends its sessions at once", () -> {
             String admin = pukAdminToken();
             String token = staffToken("LIBRARIAN");

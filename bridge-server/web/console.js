@@ -66,6 +66,7 @@ async function chipAction(action){
 }
 function getAllowedTabs(role){
   if(role==='ADMIN') return ['cards','manage','issue','audit','chip','kiosk','attendance','bank','staff','database','home'];
+  if(role==='LECTURER') return ['attendance'];
   if(role==='LIBRARIAN') return ['kiosk'];
   if(role==='FINANCE') return ['bank'];
   if(role==='DEV') return ['eeprom','jcide','sqlite','monitor'];
@@ -166,9 +167,10 @@ function switchTab(name){
   if(target==='staff'&&staffToken) admLoadStaff();
 }
 async function loadCourses(){
+  if(!staffProfile||!getAllowedTabs(staffProfile.role).includes('attendance'))return;
   try{
-    const r=await fetch('/api/courses'); const list=await r.json();
-    const sel=document.getElementById('attCourseSelect'); sel.innerHTML='';
+    const r=await authFetch('/api/courses'); const list=await r.json();
+    const sel=document.getElementById('attCourseSelect'); sel.innerHTML=(list||[]).length?'':"<option value=''>Bạn chưa được phân công học phần nào</option>";
     (list||[]).forEach(c=>{
       const o=document.createElement('option'); o.value=c.courseCode;
       o.textContent=`${c.courseCode} - ${c.courseName} (${c.room} • ${c.enrolledCount} SV)`;
