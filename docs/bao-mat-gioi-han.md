@@ -26,7 +26,7 @@
 8. `POST /api/auth/challenge` trả lời giống nhau cho mọi mã sinh viên, trạng thái thẻ chỉ lộ sau khi thẻ ký đúng. Mỗi IP tối đa 30 lần/phút (`429 TOO_MANY_REQUESTS`), tối đa 2.000 thử thách chờ (`503 SERVER_BUSY`).
 9. Không đặt lại được PIN `123456` cho cả thẻ và ví: ứng dụng báo lỗi ngay trên biểu mẫu, máy chủ từ chối lệnh `INS 0x11` (`400 WEAK_PIN`) trước khi chạm chip.
 10. Đăng nhập dừng lại khi không đọc được `/api/cards/pin-status` (`PinStatusCheck`), nên ngắt mạng không còn bỏ qua được bước ép đổi PIN. PIN vừa nhập là `123456` thì luôn phải đổi.
-11. Khoản nạp đã nhận tiền mà thẻ bị thu hồi, hết hạn hoặc xóa được hoàn qua Web Console (`/api/admin/refunds`, cần nhập lại mật khẩu quản trị): giữ khoản, chuyển trả, ghi mã giao dịch. Khoản đang hoàn không nạp được vào thẻ mới, một mã chuyển trả chỉ dùng cho một lệnh, mỗi bước ghi `TOPUP_REFUND_STARTED`, `TOPUP_REFUNDED` hoặc `TOPUP_REFUND_CANCELLED`.
+11. Khoản nạp đã nhận tiền mà thẻ bị thu hồi, hết hạn hoặc xóa được hoàn qua Web Console (`/api/admin/refunds`, vai trò Quản trị hoặc Tài vụ, cần nhập lại mật khẩu của chính mình): giữ khoản, chuyển trả, ghi mã giao dịch. Khoản đang hoàn không nạp được vào thẻ mới, một mã chuyển trả chỉ dùng cho một lệnh, mỗi bước ghi `TOPUP_REFUND_STARTED`, `TOPUP_REFUNDED` hoặc `TOPUP_REFUND_CANCELLED`.
 
 ### Trên máy chủ cầu nối (BridgeServer & DatabaseManager)
 
@@ -40,6 +40,24 @@
 8. Biên lai mượn và trả sách trên `POST /api/books` kiểm tra lệch giờ tối đa 300 giây so với máy chủ (`409 STALE_RECEIPT`) và đối chiếu mốc thời gian gần nhất của cuốn sách (`409 REPLAYED_RECEIPT`). `GET /api/books` ẩn thông tin sinh viên mượn khác khi người gọi là sinh viên; `GET /api/status` ẩn ngày sinh và lớp với phiên chưa đăng nhập quản trị.
 9. APDU Monitor và trường `command` trong phản hồi JSON của `/api/apdu` che toàn bộ byte dữ liệu của các lệnh `0x10`, `0x11`, `0x12` và `0x16 P1=00` thành `**`.
 10. `/api/load-scr` kiểm tra đường dẫn chuẩn hóa để chỉ đọc tệp trong thư mục `javacard-applet/scripts` (`400 BAD_SCRIPT_PATH`). SQL Explorer ở `/api/db/query` áp đặt `PRAGMA query_only = ON`, chỉ nhận một câu lệnh bắt đầu bằng `SELECT`, `WITH`, `PRAGMA` hoặc `EXPLAIN`, giới hạn 5 giây và 200 dòng. Cột `cards.puk` chỉ chứa PUK đã niêm phong AES-256-GCM (tiền tố `enc1:`, dữ liệu kèm là MSSV) bằng khóa trong `bridge-server/data/card-secret.properties` (không đưa vào git), nên SQL Explorer, `/api/db/download` hay bản sao `smartcard.db` không lộ PUK; PUK dạng rõ của bản cũ được niêm phong khi máy chủ khởi động. `BridgeServer` không gửi header CORS.
+
+### Phân quyền cán bộ trên Web Console
+
+Mỗi cán bộ một tài khoản, mỗi tài khoản một vai trò. Máy chủ kiểm tra vai trò ở từng API (`403 FORBIDDEN`); menu chỉ ẩn bớt mục cho gọn, không phải lớp bảo vệ. Ứng dụng Android không có chức năng cán bộ nào.
+
+| Chức năng | Quản trị (`ADMIN`) | Giảng viên (`LECTURER`) | Thủ thư (`LIBRARIAN`) | Tài vụ (`FINANCE`) | Kỹ thuật (`DEV`) |
+|---|---|---|---|---|---|
+| Phát hành, khóa, thu hồi thẻ, đặt lại PIN | Có | – | – | – | – |
+| Tài khoản cán bộ, phân công học phần, nhật ký | Có | – | – | – | – |
+| Phiên điểm danh, mã QR, danh sách lớp | Có | Học phần được giao | – | – | – |
+| Mượn trả, yêu cầu mượn, bản sách | Có | – | Có | – | – |
+| Giao dịch ngân hàng, hoàn tiền, QR thu tiền | Có | – | – | Có | – |
+| APDU, đọc EEPROM | – | – | – | – | Có |
+| Truy vấn CSDL | – | – | – | – | Có |
+
+1. Quản trị viên tạo, khóa, mở khóa, đổi vai trò và đặt lại mật khẩu tài khoản ở Hệ thống, Tài khoản cán bộ (`/api/admin/accounts`), mỗi thao tác phải nhập lại mật khẩu của mình. Máy chủ sinh mật khẩu tạm, chỉ hiện một lần và bắt đổi ở lần đăng nhập đầu.
+2. Khóa, đổi vai trò hoặc đặt lại mật khẩu thì các phiên đang mở của tài khoản đó kết thúc ngay. Không ai thao tác được trên tài khoản của chính mình; quản trị viên cuối cùng còn hoạt động không bị khóa hay hạ vai trò. Tài khoản không bị xóa để nhật ký giữ đúng người làm.
+3. Giảng viên chỉ mở, đóng, xem phiên và danh sách lớp của học phần được giao (`403 NOT_YOUR_COURSE`). Máy chủ đọc phân công từ CSDL ở mỗi yêu cầu nên bỏ phân công có hiệu lực ngay. Điểm danh bằng đầu đọc thẻ (`CARD_READER`) vẫn chỉ dành cho quản trị viên.
 
 ### Trên ứng dụng Android
 
@@ -97,6 +115,8 @@ Cách bật: đăng ký SePay (https://my.sepay.vn), liên kết tài khoản ng
 ### Mật khẩu quản trị mặc định
 
 1. Tài khoản `admin` / `admin123` dùng được ngay mà không bị ép đổi. Khi triển khai phải đổi mật khẩu này trước khi đưa máy chủ vào mạng, vì ai biết mật khẩu mặc định cũng vào được Web Console với toàn quyền.
+2. Tài khoản `dev` / `dev123` cũng dùng được ngay và đọc được toàn bộ CSDL, kể cả `default_pin`. Phải đổi mật khẩu hoặc khóa tài khoản này khi triển khai.
+3. Vai trò Quản trị vẫn làm được mọi việc của cán bộ khác. Nhật ký kiểm toán nằm chung SQLite, chưa chống sửa.
 
 ### Nạp tiền online
 

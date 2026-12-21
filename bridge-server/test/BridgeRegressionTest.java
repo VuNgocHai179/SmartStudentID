@@ -1019,6 +1019,42 @@ public class BridgeRegressionTest {
             exec("DELETE FROM attendance_sessions WHERE course_code IN ('ROLE01', 'ROLE02')");
             exec("DELETE FROM courses WHERE course_code IN ('ROLE01', 'ROLE02')");
         });
+        check("every staff endpoint refuses each role that does not do that job", () -> {
+            String[] roles = {"ADMIN", "LECTURER", "LIBRARIAN", "FINANCE", "DEV"};
+            java.util.Map<String, String> tokens = new java.util.LinkedHashMap<>();
+            for (String role : roles) tokens.put(role, "DEV".equals(role) ? devToken() : "ADMIN".equals(role) ? pukAdminToken() : staffToken(role));
+            // method, path, roles that may use it
+            String[][] matrix = {
+                    {"GET", "/api/admin/accounts", "ADMIN"}, {"POST", "/api/admin/accounts", "ADMIN"},
+                    {"POST", "/api/admin/courses/lecturer", "ADMIN"}, {"GET", "/api/audit-logs", "ADMIN"}, {"GET", "/api/db-summary", "ADMIN"},
+                    {"POST", "/api/cards/revoke", "ADMIN"}, {"POST", "/api/cards/write-blank", "ADMIN"},
+                    {"GET", "/api/cards/detail?studentId=" + SID, "ADMIN"},
+                    {"GET", "/api/attendance/sessions", "ADMIN LECTURER"}, {"POST", "/api/attendance/sessions", "ADMIN LECTURER"},
+                    {"POST", "/api/attendance/sessions/close", "ADMIN LECTURER"},
+                    {"GET", "/api/attendance/sessions/roster?sessionId=0", "ADMIN LECTURER"},
+                    {"GET", "/api/attendance/session-qr?sessionId=0", "ADMIN LECTURER"},
+                    {"GET", "/api/library/status", "ADMIN LIBRARIAN"}, {"GET", "/api/library/requests", "ADMIN LIBRARIAN"},
+                    {"POST", "/api/library/copies", "ADMIN LIBRARIAN"}, {"POST", "/api/library/kiosk-transact", "ADMIN LIBRARIAN"},
+                    {"POST", "/api/library/requests/approve", "ADMIN LIBRARIAN"}, {"POST", "/api/library/requests/reject", "ADMIN LIBRARIAN"},
+                    {"GET", "/api/admin/refunds", "ADMIN FINANCE"}, {"POST", "/api/admin/refunds", "ADMIN FINANCE"},
+                    {"GET", "/api/admin/bank-transactions", "ADMIN FINANCE"}, {"POST", "/api/admin/bank-transactions", "ADMIN FINANCE"},
+                    {"GET", "/api/wallet/merchant-qr", "ADMIN FINANCE"},
+                    {"GET", "/api/db/tables", "DEV"}, {"POST", "/api/db/query", "DEV"}, {"GET", "/api/chip/dump", "DEV"},
+            };
+            StringBuilder wrong = new StringBuilder();
+            for (String[] row : matrix) {
+                String body = "POST".equals(row[0]) ? "{}" : null;
+                String anonymous = http(row[0], row[1], body, null);
+                if (!anonymous.startsWith("401|")) wrong.append("\nno login ").append(row[1]).append(": ").append(anonymous);
+                for (String role : roles) {
+                    String r = http(row[0], row[1], body, tokens.get(role));
+                    boolean refused = r.startsWith("403|") && r.contains("\"FORBIDDEN\"");
+                    boolean allowed = Arrays.asList(row[2].split(" ")).contains(role);
+                    if (refused == allowed || r.startsWith("401|")) wrong.append("\n").append(role).append(" ").append(row[0]).append(" ").append(row[1]).append(": ").append(r, 0, Math.min(160, r.length()));
+                }
+            }
+            assertTrue("wrong access:" + wrong, wrong.length() == 0);
+        });
         check("locking an account, changing its role or resetting its password ends its sessions at once", () -> {
             String admin = pukAdminToken();
             String token = staffToken("LIBRARIAN");
