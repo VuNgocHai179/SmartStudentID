@@ -21,6 +21,12 @@
 3. `BaseSecureActivity` áp đặt `FLAG_SECURE` cho mọi `Dialog` nhạy cảm (`showPinEntryPopup`, `showForceChangePinDialog`, `showChangePinDialog`, `showOtpInputDialog`, `showBankConfirmationDialog`, `showWalletPinKeypadPopup`, `showChangeWalletPinDialog`), vô hiệu hóa công tắc tắt `FLAG_SECURE` trên bản release.
 4. `LoginPinActivity` và `SecurityOptLabFragment` thay `StringBuilder` bằng mảng `char[]` xóa bằng `\0`, `ApduClient` lắp chuỗi JSON lệnh APDU trực tiếp trên `byte[]` kèm xóa mảng sau khi gửi và che `**` trong `CardResponse.rawCommandHex` cho các lệnh mang PIN/PUK.
 5. `data_extraction_rules.xml` và `backup_rules.xml` chặn tường minh ba miền `sharedpref`, `database` và `file` cho cả `<cloud-backup>` lẫn `<device-transfer>` trên Android 12+.
+6. `POST /api/books` chỉ nhận sách có trong danh mục: từ chối sách người khác đang mượn hoặc đang giữ cho yêu cầu khác, và chỉ người đang đứng tên mới trả được (`BOOK_NOT_FOUND`, `BOOK_ON_LOAN`, `BOOK_HELD`, `NOT_BORROWER`).
+7. `POST /api/wallet` yêu cầu `studentToken` của đúng sinh viên. Tên đơn vị phải nằm trong danh mục của máy chủ, tên lạ bị thay bằng nhãn chung; mã giao dịch do máy chủ tạo.
+8. `POST /api/auth/challenge` trả lời giống nhau cho mọi mã sinh viên, trạng thái thẻ chỉ lộ sau khi thẻ ký đúng. Mỗi IP tối đa 30 lần/phút (`429 TOO_MANY_REQUESTS`), tối đa 2.000 thử thách chờ (`503 SERVER_BUSY`).
+9. Không đặt lại được PIN `123456` cho cả thẻ và ví: ứng dụng báo lỗi ngay trên biểu mẫu, máy chủ từ chối lệnh `INS 0x11` (`400 WEAK_PIN`) trước khi chạm chip.
+10. Đăng nhập dừng lại khi không đọc được `/api/cards/pin-status` (`PinStatusCheck`), nên ngắt mạng không còn bỏ qua được bước ép đổi PIN. PIN vừa nhập là `123456` thì luôn phải đổi.
+11. Khoản nạp đã nhận tiền mà thẻ bị thu hồi, hết hạn hoặc xóa được hoàn qua Web Console (`/api/admin/refunds`, cần nhập lại mật khẩu quản trị): giữ khoản, chuyển trả, ghi mã giao dịch. Khoản đang hoàn không nạp được vào thẻ mới, một mã chuyển trả chỉ dùng cho một lệnh, mỗi bước ghi `TOPUP_REFUND_STARTED`, `TOPUP_REFUNDED` hoặc `TOPUP_REFUND_CANCELLED`.
 
 ### Trên máy chủ cầu nối (BridgeServer & DatabaseManager)
 
@@ -73,9 +79,9 @@ Cách bật: đăng ký SePay (https://my.sepay.vn), liên kết tài khoản ng
 
 ### Lỗ hổng xác thực và phân quyền API trên BridgeServer
 
-1. `POST /api/wallet` chưa kiểm tra `studentToken` và chưa kiểm tra cửa sổ thời gian của giao dịch, chỉ chặn chuỗi `"quầy"` hoặc `"tài vụ"` trong tên đối tác thay vì khóa hẳn `txType="CREDIT"` từ ngoài quầy.
-2. `POST /api/books` chưa kiểm tra `bookCode` có tồn tại trong danh mục hoặc đang được sinh viên khác mượn hay chưa, cho phép ghi đè trạng thái mượn bằng `INSERT ... ON CONFLICT`.
-3. `POST /api/auth/challenge` không yêu cầu xác thực nên cho phép thăm dò mã sinh viên tồn tại hoặc trạng thái khóa thẻ, đồng thời `pendingAuthChallenges` chưa giới hạn kích thước tối đa.
+1. `POST /api/wallet` chưa kiểm tra cửa sổ thời gian của giao dịch. Chip chỉ ký số tiền, số dư và thời điểm, không ký tên đơn vị, nên sinh viên vẫn có thể khai một đơn vị khác nằm trong danh mục cho khoản chi của chính mình.
+2. Giới hạn số yêu cầu của `POST /api/auth/challenge` tính theo địa chỉ IP và chỉ nằm trên RAM: nhiều điện thoại sau cùng một NAT dùng chung hạn mức 30 lần/phút, và khởi động lại máy chủ thì đếm lại từ đầu.
+3. Quy tắc cấm đặt lại PIN `123456` nằm ở ứng dụng và máy chủ, applet không tự kiểm. Ai cắm thẻ vào đầu đọc riêng và biết PIN vẫn đặt lại được `123456`; muốn chặn trên chip phải nạp CAP mới.
 4. `POST /api/library/kiosk-transact` không chọn lại `SmartCampusApplet` ở khối `finally`, để lại phiên PIN đang mở trên đầu đọc sau khi kết thúc thao tác.
 5. Chế độ chặn đăng nhập quản trị theo khóa `username|IP` có thể bị lợi dụng để khóa tạm tài khoản quản trị thật nếu dùng chung địa chỉ NAT.
 6. Các truy vấn `student_id = ?` trong `DatabaseManager` phân biệt hoa thường không đồng nhất với `LOWER(student_id)` ở một số hàm điểm danh.
@@ -85,10 +91,8 @@ Cách bật: đăng ký SePay (https://my.sepay.vn), liên kết tài khoản ng
 1. Các lời gọi `getTransientVerifiedPin()`, `EditText`, và chuỗi `String pin` chuyển giữa UI và lớp mạng vẫn có thể tạo bản sao `String` trong heap cho tới khi GC thu hồi (cần chạy lại bộ đo `.hprof` để xác nhận mức độ giảm sau khi bỏ `StringBuilder` và `rawCommandHex` bản rõ).
 2. `CryptoManager` dùng 10.000 vòng `PBKDF2WithHmacSHA256` cho mã PIN 6 chữ số (không gian 1 triệu giá trị) và trả về chuỗi rỗng nếu phát sinh ngoại lệ thay vì từ chối thất bại.
 3. Các tab Điểm danh, Thư viện và Hồ sơ tự động gửi `INS 0x10` bằng `transientVerifiedPin` mà không hỏi lại PIN hoặc khóa phiên sau thời gian nhàn rỗi hoặc khi đưa ứng dụng ra nền.
-4. Kiểm tra trạng thái `/api/cards/pin-status` lúc đăng nhập xử lý fail-open khi mất mạng (giữ `mustChangePin = false` nếu thẻ phản hồi được nhưng máy chủ không trả lời).
-5. Xác minh biên lai ví trong `SecurityOptLabFragment` đọc khóa công khai `INS 0x13` trực tiếp từ thẻ thay vì từ máy chủ và không chặn giao dịch khi `rsaVerified` trả về `false`.
-6. `BaseSecureActivity` chỉ kiểm tra root và debugger một lần duy nhất cho cả vòng đời tiến trình (`environmentChecked`), dễ bỏ qua debugger hoặc Frida gắn vào sau khi ứng dụng đã mở. Thư mục chia sẻ của `FileProvider` trong `file_paths.xml` còn mở toàn bộ `cache-path` cho chức năng chụp ảnh đã ẩn.
-7. Màn đổi PIN ví không chặn đặt lại PIN mặc định `123456`.
+4. Xác minh biên lai ví trong `SecurityOptLabFragment` đọc khóa công khai `INS 0x13` trực tiếp từ thẻ thay vì từ máy chủ và không chặn giao dịch khi `rsaVerified` trả về `false`.
+5. `BaseSecureActivity` chỉ kiểm tra root và debugger một lần duy nhất cho cả vòng đời tiến trình (`environmentChecked`), dễ bỏ qua debugger hoặc Frida gắn vào sau khi ứng dụng đã mở. Thư mục chia sẻ của `FileProvider` trong `file_paths.xml` còn mở toàn bộ `cache-path` cho chức năng chụp ảnh đã ẩn.
 
 ### Mật khẩu quản trị mặc định
 
@@ -99,7 +103,7 @@ Cách bật: đăng ký SePay (https://my.sepay.vn), liên kết tài khoản ng
 1. Cổng thử nghiệm mặc định tắt. Nếu bật tay `sandbox.enabled=true` khi chưa cấu hình ngân hàng, ai biết mã lệnh cũng "thanh toán" được bằng tiền giả và tiền đó vào ví. Khoản tiền giả chưa nạp vào thẻ không nạp được nữa sau khi tắt cổng; số dư đã có trên thẻ từ trước không có tiền thật đảm bảo.
 2. Khóa HMAC lưu dạng rõ trong `payment-gateway.properties`, chưa có KeyStore/HSM và chưa có quy trình xoay vòng; người đọc được tệp này giả được thông báo "đã thanh toán".
 3. Người chuyển vẫn nên đối chiếu tên chủ tài khoản hiện trong ứng dụng ngân hàng trước khi xác nhận. API token SePay lưu dạng rõ trong `bank.properties`. Mọi đơn vị thu dùng chung một tài khoản nhận.
-4. Tiền đã thanh toán nhưng chưa nạp vào thẻ nằm ở máy chủ. Thẻ bị mất, thu hồi hoặc hết hạn thì sinh viên phải ra quầy để xử lý số tiền này; chưa có luồng hoàn tiền tự động.
+4. Hoàn tiền làm thủ công: máy chủ chỉ đọc được sao kê nên cán bộ tự chuyển trả rồi nhập mã giao dịch, máy chủ không kiểm được tiền đã chuyển thật hay chưa. Lệnh "Đang đối soát" không hoàn được vì tiền có thể đã nằm trên chip. Sinh viên có thẻ đã thu hồi không đăng nhập được nên chỉ xem được trạng thái hoàn tiền sau khi cấp lại thẻ.
 5. Đối soát dựa trên nhật ký chip 10 mục và thời điểm tăng dần. Nếu lệnh "Đang đối soát" đã trôi khỏi nhật ký, lệnh giữ nguyên trạng thái chờ quầy xử lý. Bản ghi đối soát trên đầu đọc PC/SC không có số dư và biên lai (`verified_by_server = 0`).
 
 ### Lưu trữ khóa trên máy chủ và khác biệt của thẻ ảo

@@ -116,7 +116,7 @@ Thời lượng: 1 phút. Bố cục 16:9: bảng 6 dòng trải ngang toàn tra
 | :--- | :--- | :--- |
 | `MASVS-STORAGE` | `EncryptedSharedPreferences` (`AES-256-SIV/GCM`) + `AndroidKeyStore`, fallback `InMemorySharedPreferences`, không gọi `android.util.Log`, `allowBackup="false"`, `data_extraction_rules.xml` chặn `cloud-backup` và `device-transfer` | Còn bản sao PIN dạng `String` ngắn hạn tạo từ `EditText` (`ATK-02`) |
 | `MASVS-CRYPTO` | `PBKDF2WithHmacSHA256` + `MessageDigest.isEqual` trên Android; Envelope `DEK`: hồ sơ `AES-128-CBC` + IV 16B ngẫu nhiên, ảnh `AES-128-CTR` + nonce 8B | PBKDF2 cục bộ 10.000 vòng; RSA-1024 + `SHA1withRSA` dưới mức khuyến nghị (≥ 2048 bit, SHA-256) |
-| `MASVS-AUTH` | RSA Challenge-Response 16B dùng `K_pub` trong DB; ép đổi `123456`; `Auto-Wipe` 3 lần sai; PUK khóa sau 5 lần; mật khẩu Admin `PBKDF2WithHmacSHA256` 120.000 vòng, khóa 5 phút sau 5 lần sai | `POST /api/wallet` chưa kiểm `studentToken`; trả sách không đối chiếu người mượn; chỉ một vai trò `ADMIN` toàn quyền |
+| `MASVS-AUTH` | RSA Challenge-Response 16B dùng `K_pub` trong DB; ép đổi `123456`; `Auto-Wipe` 3 lần sai; PUK khóa sau 5 lần; mật khẩu Admin `PBKDF2WithHmacSHA256` 120.000 vòng, khóa 5 phút sau 5 lần sai | Chỉ một vai trò `ADMIN` toàn quyền |
 | `MASVS-NETWORK` | Không gửi header CORS; `BridgeFinder` dùng `Proxy.NO_PROXY`, tắt redirect và bỏ qua mạng di động/VPN | Đã chặn HTTP cleartext và ghim chứng chỉ máy chủ; đổi chứng chỉ phải build lại ứng dụng |
 | `MASVS-PLATFORM` | `FLAG_SECURE` cho mọi Activity và `Dialog` PIN/QR (bắt buộc ở release qua `resolveFlagSecure`); Activity nội bộ và `FileProvider` đặt `exported="false"` | `FileProvider` chia sẻ toàn bộ thư mục cache (`file_paths.xml`) |
 | `MASVS-RESILIENCE` | Bản release bật R8 làm rối mã, rút gọn tài nguyên, lược `Log.d/v/i` và chặn máy root hoặc debugger | Kiểm tra root/debugger chỉ chạy một lần lúc khởi tạo tiến trình (`environmentChecked`) |
@@ -485,7 +485,7 @@ Thời lượng: 1 phút. Bố cục 16:9: bên trái đặt Biểu đồ 10 (Ph
 | `R03` | Cao (Đã vá) | `/api/apdu` không chặn `INS 0x20`, `0x22`, `0x13 P1=00` | Đã đưa các lệnh này vào `isIssuerOnlyApdu` (`403 ISSUER_ONLY`) và bỏ tự tải ảnh từ Android |
 | `R04` | Cao (Đã vá) | `Dialog` nhập PIN/QR thiếu `FLAG_SECURE` và công tắc tắt không khôi phục (`ATK-03`) | Đã gắn `FLAG_SECURE` cho mọi `Dialog`, khóa công tắc ở bản release và tự bật lại khi đóng hộp thoại |
 | `R05` | Trung bình (Đã vá phần lớn) | `StringBuilder` và chuỗi hex APDU để lại `String` PIN trong RAM (`ATK-02`) | Đã đổi sang `char[]` xóa `\0`, tạo JSON APDU trên `byte[]` và che `**` trong `rawCommandHex` |
-| `R06` | Trung bình (Vá một phần) | `POST /api/wallet` chưa gọi `requireViewer`; trả sách không đối chiếu người đang mượn (`ON CONFLICT(book_code)` ghi đè `student_id`) | Đã có: `/api/books` kiểm `requireViewer`, trạng thái thẻ, chữ ký RSA `31 02`/`32 01` và `STALE/REPLAYED_RECEIPT`; ví xác minh chữ ký biên lai phía máy chủ và chặn điện thoại gửi lệnh nạp `0x40`/`0x43`; nạp online chỉ ghi chip sau thông báo thanh toán ký HMAC. Cần thêm `requireViewer` cho ví và so `book_loans.student_id` khi trả |
+| `R06` | Trung bình (Đã vá) | Trước khi vá: `POST /api/wallet` không gọi `requireViewer`; mượn, trả sách không đối chiếu người đang mượn | `/api/wallet` và `/api/books` kiểm `requireViewer`, trạng thái thẻ và chữ ký RSA; sách phải có trong danh mục, chưa ai mượn, chỉ người đứng tên mới trả được; tên đơn vị thu theo danh mục máy chủ; điện thoại không gửi được lệnh nạp `0x40`/`0x43` |
 
 #### Biểu đồ trên slide (Biểu đồ 10: Kiến trúc Phòng thủ 4 lớp)
 
@@ -533,7 +533,7 @@ flowchart TB
 
 #### Lời thoại gợi ý
 
-Tổng hợp từ báo cáo pentest và kiểm toán mã nguồn, nhóm đưa ra sáu nhóm rủi ro và giải pháp mục tiêu tương ứng. Ở mức Cao, bốn lỗ hổng logic API, quyền gửi lệnh ghi thẻ, `FLAG_SECURE` trên hộp thoại và mảng ký tự PIN đã có cơ chế xử lý trực tiếp trên mã nguồn. Kênh truyền mạng đã chạy HTTPS kèm ghim chứng chỉ. Phần còn lại là bổ sung xác thực token cho `POST /api/wallet` và kiểm tra sở hữu sách tại `POST /api/books` khi triển khai trên hạ tầng máy chủ chính thức.
+Tổng hợp từ báo cáo pentest và kiểm toán mã nguồn, nhóm đưa ra sáu nhóm rủi ro và giải pháp mục tiêu tương ứng. Ở mức Cao, bốn lỗ hổng logic API, quyền gửi lệnh ghi thẻ, `FLAG_SECURE` trên hộp thoại và mảng ký tự PIN đã có cơ chế xử lý trực tiếp trên mã nguồn. Kênh truyền mạng đã chạy HTTPS kèm ghim chứng chỉ. Xác thực token cho `POST /api/wallet` và kiểm tra người mượn tại `POST /api/books` cũng đã hoàn thành.
 
 ---
 
@@ -584,7 +584,7 @@ Dùng khi giảng viên hỏi chi tiết về lưu trữ máy chủ và trình m
 | Mã | Mức độ | Mô tả chi tiết trong mã nguồn | Hướng xử lý |
 | :---: | :---: | :--- | :--- |
 | `R07` | Trung bình | Cột `cards.default_pin`, `attendance_sessions.session_secret` và khóa phát hành `issuer-rsa.properties` lưu dạng rõ; cột `cards.puk` đã niêm phong AES-256-GCM nhưng khóa `card-secret.properties` nằm cạnh CSDL | Nạp khóa phát hành và khóa niêm phong PUK qua Windows KeyStore/HSM |
-| `R08` | Trung bình (Vá một phần) | `CryptoManager` dùng 10.000 vòng PBKDF2 cho PIN 6 số; `/api/cards/pin-status` fail-open khi mất mạng (`LoginPinActivity.java:384-400`); ứng dụng xác minh biên lai ví bằng `K_pub` do thẻ tự khai. Máy chủ đã xác minh lại biên lai bằng khóa ví trong DB (`verifyWalletReceiptOnServer`, `BridgeServer.java:1665,5622`) | Tăng lên 120.000 vòng PBKDF2; xử lý fail-closed khi không kiểm tra được `pin-status`; ứng dụng lấy khóa ví từ máy chủ thay vì từ thẻ |
+| `R08` | Trung bình (Vá một phần) | `CryptoManager` dùng 10.000 vòng PBKDF2 cho PIN 6 số; ứng dụng xác minh biên lai ví bằng `K_pub` do thẻ tự khai. Máy chủ đã xác minh lại biên lai bằng khóa ví trong DB (`verifyWalletReceiptOnServer`, `BridgeServer.java:1665,5622`) | Tăng lên 120.000 vòng PBKDF2; ứng dụng lấy khóa ví từ máy chủ thay vì từ thẻ |
 | `R09` | Trung bình | Trình giả lập thẻ ảo lưu khóa phục vụ kiểm thử trên tệp cấu hình; nạp tiền trên thẻ ảo bỏ qua chữ ký nhà phát hành | Khi triển khai chính thức bắt buộc dùng thẻ Java Card vật lý có chip bảo mật phần cứng |
 | `R10` | Thấp (Vá một phần) | `file_paths.xml` mở toàn bộ cache; `BaseSecureActivity` chỉ kiểm tra root/debugger 1 lần; `/api/chip/dump` lộ băm SHA-256 PIN/PUK trên thẻ ảo (`data_extraction_rules.xml` đã chặn `<cloud-backup>` và `<device-transfer>`) | Thu hẹp `file_paths.xml`; kiểm tra debugger ở `onResume()`; che các khóa băm khi dump chip ảo |
 | `R11` | Trung bình | RSA-1024 + `SHA1withRSA` (`ALG_RSA_SHA_PKCS1`) cho chữ ký thẻ, ví và khóa phát hành; khóa bọc `DEK` dẫn xuất từ PIN/PUK bằng `ALG_SHA` (SHA-1) | Chuyển RSA-2048 + SHA-256 (hoặc ECDSA P-256) nếu chip hỗ trợ; dẫn xuất khóa bằng KDF có salt và nhiều vòng |
