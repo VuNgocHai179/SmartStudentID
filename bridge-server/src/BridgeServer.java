@@ -685,6 +685,36 @@ public class BridgeServer {
             sendJson(exchange, result.getKey(), result.getValue());
         });
 
+        // 5e-3. Bank screen: every order, and transfers that paid no order. Staff settle those at the bank and close them here
+        server.createContext("/api/admin/bank-transactions", exchange -> {
+            if (handleCorsAndPreflight(exchange)) return;
+            if (!"/api/admin/bank-transactions".equals(exchange.getRequestURI().getPath())) {
+                sendJson(exchange, 404, "{\"error\":\"Endpoint not found\"}");
+                return;
+            }
+            AdminSession staff = requireAdmin(exchange);
+            if (staff == null) return;
+            long now = System.currentTimeMillis() / 1000L;
+            if ("GET".equalsIgnoreCase(exchange.getRequestMethod())) {
+                String query = exchange.getRequestURI().getRawQuery();
+                String status = getQueryParam(query, "status");
+                if (!status.isEmpty() && !DatabaseManager.ORDER_STATUSES.contains(status)) {
+                    sendJson(exchange, 400, "{\"errorCode\":\"INVALID_STATUS\",\"message\":\"Trạng thái lệnh không hợp lệ.\"}");
+                    return;
+                }
+                String json = DatabaseManager.getBankTransactionsJson(status, getQueryParam(query, "q"), now);
+                sendJson(exchange, json == null ? 500 : 200, json != null ? json
+                        : "{\"errorCode\":\"DB_ERROR\",\"message\":\"Máy chủ chưa đọc được danh sách giao dịch.\"}");
+                return;
+            }
+            if (!"POST".equalsIgnoreCase(exchange.getRequestMethod())) {
+                sendJson(exchange, 405, "{\"error\":\"Method Not Allowed\"}");
+                return;
+            }
+            Map.Entry<Integer, String> result = handleBankTransferAction(staff, readBody(exchange), now);
+            sendJson(exchange, result.getKey(), result.getValue());
+        });
+
         // 5f. Endpoint: Full card detail (card profile + wallet txns + loans + attendance + audit)
         server.createContext("/api/cards/detail", exchange -> {
             if (handleCorsAndPreflight(exchange)) return;
@@ -3483,14 +3513,35 @@ public class BridgeServer {
             default:
                 return adminCardResult(400, "Thao tác không hợp lệ.");
         }
-        if (!r.ok) {
-            return Map.entry(r.httpStatus, "{\"ok\":false,\"errorCode\":\"" + escapeJson(r.errorCode)
-                    + "\",\"message\":\"" + escapeJson(r.message) + "\"}");
-        }
+        if (!r.ok) return orderError(r);
         String ref = "COMPLETE".equals(action)
                 ? ", mã chuyển trả " + extractJsonString(body, "bankRef").trim().toUpperCase(Locale.ROOT) : "";
         DatabaseManager.insertAdminAuditLog(staff.username, staff.role, audit, sid,
                 r.message + " Lệnh " + orderId + ", " + DatabaseManager.formatVnd(r.order.amount) + ref);
+        return adminCardResult(200, r.message);
+    }
+
+    private static Map.Entry<Integer, String> orderError(DatabaseManager.TopUpOrderResult r) {
+        return Map.entry(r.httpStatus, "{\"ok\":false,\"errorCode\":\"" + escapeJson(r.errorCode)
+                + "\",\"message\":\"" + escapeJson(r.message) + "\"}");
+    }
+
+    /** Closes a transfer that paid no order: RETURNED with the reference of the transfer back, OTHER with a note. */
+    private static Map.Entry<Integer, String> handleBankTransferAction(AdminSession staff, String body, long nowSeconds) {
+        String txnId = extractJsonString(body, "txnId").trim();
+        String way = extractJsonString(body, "way").trim();
+        String ref = extractJsonString(body, "bankRef").trim();
+        String note = extractJsonString(body, "note").trim();
+        if (!"RETURNED".equals(way) && !"OTHER".equals(way)) return adminCardResult(400, "Thao tác không hợp lệ.");
+        Map.Entry<Integer, String> denied = adminPasswordError(staff, extractJsonString(body, "adminPassword"), "");
+        if (denied != null) return denied;
+        DatabaseManager.TopUpOrderResult r = DatabaseManager.handleBankTransfer(txnId, "RETURNED".equals(way), ref, note,
+                staff.username, nowSeconds);
+        if (!r.ok) return orderError(r);
+        DatabaseManager.insertAdminAuditLog(staff.username, staff.role, "BANK_TRANSFER_HANDLED",
+                r.order != null ? r.order.studentId : "", r.message + " Mã SePay " + txnId
+                        + ("RETURNED".equals(way) ? ", mã chuyển trả " + ref.toUpperCase(Locale.ROOT) : "")
+                        + (note.isEmpty() ? "" : ": " + note));
         return adminCardResult(200, r.message);
     }
 

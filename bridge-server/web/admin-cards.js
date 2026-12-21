@@ -1,7 +1,7 @@
 const ADM_DEPTS=['An toàn thông tin','Công nghệ thông tin','Điện tử viễn thông','Kỹ thuật phần mềm','Khoa học máy tính'];
 const ADM_REASONS=['Mất thẻ','Hỏng chip vật lý','Thôi học / Tốt nghiệp','Nghi ngờ giả mạo / Khác'];
 const ADM_STATUS={ACTIVE:['Hoạt động','adm-st-ok'],PIN_LOCKED:['Khóa PIN','adm-st-warn'],REVOKED:['Thu hồi','adm-st-bad'],EXPIRED:['Hết hạn','adm-st-wait']};
-const ADM_ACTIONS={ADMIN_LOGIN:'Đăng nhập quản trị',ADMIN_LOGOUT:'Đăng xuất quản trị',CHANGE_ADMIN_PASSWORD:'Đổi mật khẩu quản trị',CREATE_ADMIN_ACCOUNT:'Tạo tài khoản cán bộ',ISSUE_CARD:'Phát hành thẻ',UPDATE_CARD:'Cập nhật thông tin thẻ',UPSERT_CARD:'Cập nhật thông tin thẻ',RSA_AUTH_FAILED:'Đăng nhập thẻ thất bại',REISSUE_CARD:'Cấp lại thẻ',REISSUE:'Cấp lại thẻ',REVOKE_CARD:'Thu hồi thẻ',LOCK_BY_PUK:'Khóa thẻ bằng PUK',ADMIN_REAUTH_FAILED:'Xác nhận mật khẩu quản trị thất bại',UNBLOCK_BY_PUK:'Mở khóa bằng PUK',STUDENT_PIN_CHANGED:'Sinh viên đổi PIN',VERIFY_IDENTITY_QR:'Xác thực QR định danh',ADMIN_TOPUP:'Nạp tiền tại quầy',WALLET_CREDIT:'Nạp tiền vào ví',WALLET_DEBIT:'Thanh toán bằng ví',BORROW_BOOK:'Mượn sách',RETURN_BOOK:'Trả sách',OPEN_ATT_SESSION:'Mở phiên điểm danh',CLOSE_ATT_SESSION:'Đóng phiên điểm danh',PIN_RESET_OTP_SENT:'Gửi mã OTP đặt lại PIN',PIN_RESET_BY_OTP:'Sinh viên đặt lại PIN Thẻ SV (OTP)',WALLET_PIN_RESET_BY_OTP:'Sinh viên đặt lại PIN Ví (OTP)',EMAIL_CHANGE_OTP_SENT:'Gửi mã xác minh email mới',EMAIL_CHANGED:'Sinh viên đổi email nhận mã',ONLINE_TOPUP_PAID:'Đã nhận tiền nạp online',ONLINE_TOPUP_APPLIED:'Nạp online vào thẻ',ONLINE_TOPUP_RECONCILED:'Đối soát nạp online',TOPUP_REFUND_STARTED:'Bắt đầu hoàn tiền nạp',TOPUP_REFUNDED:'Đã hoàn tiền nạp',TOPUP_REFUND_CANCELLED:'Hủy hoàn tiền nạp',BANK_PAYMENT_PAID:'Đã nhận chuyển khoản thanh toán',BANK_TRANSFER_REVIEW:'Chuyển khoản cần xử lý thủ công'};
+const ADM_ACTIONS={ADMIN_LOGIN:'Đăng nhập quản trị',ADMIN_LOGOUT:'Đăng xuất quản trị',CHANGE_ADMIN_PASSWORD:'Đổi mật khẩu quản trị',CREATE_ADMIN_ACCOUNT:'Tạo tài khoản cán bộ',ISSUE_CARD:'Phát hành thẻ',UPDATE_CARD:'Cập nhật thông tin thẻ',UPSERT_CARD:'Cập nhật thông tin thẻ',RSA_AUTH_FAILED:'Đăng nhập thẻ thất bại',REISSUE_CARD:'Cấp lại thẻ',REISSUE:'Cấp lại thẻ',REVOKE_CARD:'Thu hồi thẻ',LOCK_BY_PUK:'Khóa thẻ bằng PUK',ADMIN_REAUTH_FAILED:'Xác nhận mật khẩu quản trị thất bại',UNBLOCK_BY_PUK:'Mở khóa bằng PUK',STUDENT_PIN_CHANGED:'Sinh viên đổi PIN',VERIFY_IDENTITY_QR:'Xác thực QR định danh',ADMIN_TOPUP:'Nạp tiền tại quầy',WALLET_CREDIT:'Nạp tiền vào ví',WALLET_DEBIT:'Thanh toán bằng ví',BORROW_BOOK:'Mượn sách',RETURN_BOOK:'Trả sách',OPEN_ATT_SESSION:'Mở phiên điểm danh',CLOSE_ATT_SESSION:'Đóng phiên điểm danh',PIN_RESET_OTP_SENT:'Gửi mã OTP đặt lại PIN',PIN_RESET_BY_OTP:'Sinh viên đặt lại PIN Thẻ SV (OTP)',WALLET_PIN_RESET_BY_OTP:'Sinh viên đặt lại PIN Ví (OTP)',EMAIL_CHANGE_OTP_SENT:'Gửi mã xác minh email mới',EMAIL_CHANGED:'Sinh viên đổi email nhận mã',ONLINE_TOPUP_PAID:'Đã nhận tiền nạp online',ONLINE_TOPUP_APPLIED:'Nạp online vào thẻ',ONLINE_TOPUP_RECONCILED:'Đối soát nạp online',TOPUP_REFUND_STARTED:'Bắt đầu hoàn tiền nạp',TOPUP_REFUNDED:'Đã hoàn tiền nạp',TOPUP_REFUND_CANCELLED:'Hủy hoàn tiền nạp',BANK_PAYMENT_PAID:'Đã nhận chuyển khoản thanh toán',BANK_TRANSFER_REVIEW:'Chuyển khoản cần xử lý thủ công',BANK_TRANSFER_HANDLED:'Đã xử lý khoản chuyển lệch'};
 let admCards=[]; let admDetail=null; let admIssueAvatarB64=''; let admIssueHasPhoto=false; let admEditAvatarB64='';
 function admMoney(n){return Number(n||0).toLocaleString('vi-VN')+' đ';}
 function admTime(s){if(!s||s<=0)return '--';const d=new Date(s*1000);const p=n=>String(n).padStart(2,'0');return p(d.getDate())+'/'+p(d.getMonth()+1)+'/'+d.getFullYear()+' '+p(d.getHours())+':'+p(d.getMinutes());}
@@ -23,7 +23,7 @@ async function admBusy(btn,fn){const old=btn?btn.textContent:'';if(btn){btn.disa
 function admVal(id){const el=document.getElementById(id);return el?String(el.value||'').trim():'';}
 function admOpenModal(title,html){document.getElementById('admModalTitle').textContent=title;document.getElementById('admModalBody').innerHTML=html;document.getElementById('admModal').style.display='flex';}
 function admCloseModal(){const m=document.getElementById('admModal');if(m)m.style.display='none';admDetail=null;}
-function admClearState(){admCards=[];admCloseModal();['admCardsBody','admAuditBody','admIssueResult'].forEach(id=>{const el=document.getElementById(id);if(el)el.innerHTML='';});}
+function admClearState(){admCards=[];admCloseModal();['admCardsBody','admAuditBody','admIssueResult','bankTransfersBody','bankOrdersBody','bankOrdersMeta'].forEach(id=>{const el=document.getElementById(id);if(el)el.innerHTML='';});}
 function admDeptOptions(selected){const list=ADM_DEPTS.slice();if(selected&&!list.includes(selected))list.push(selected);return list.map(d=>`<option ${d===selected?'selected':''}>${escHtml(d)}</option>`).join('');}
 function admIsoDate(d){return d.getFullYear()+'-'+String(d.getMonth()+1).padStart(2,'0')+'-'+String(d.getDate()).padStart(2,'0');}
 function admAge(y,mo,d,t){let a=t.getFullYear()-y;if(t.getMonth()+1<mo||(t.getMonth()+1===mo&&t.getDate()<d))a--;return a;}
@@ -220,6 +220,51 @@ async function admDoRefund(btn,action,orderId){
   await admBusy(btn,async()=>{
     const res=await admPost('/api/admin/refunds',{action,orderId,bankRef,adminPassword});
     if(admSucceeded(res))await admLoadRefunds(admMsg(res),true);else admActionMsg(admMsg(res),false);
+  });
+}
+/* ---------- Giao dịch ngân hàng ---------- */
+const BANK_ST={AWAITING_PAYMENT:['Chờ chuyển khoản','adm-st-wait'],PAID:['Chờ nạp vào thẻ','adm-st-warn'],APPLYING:['Đang nạp vào thẻ','adm-st-warn'],APPLIED:['Đã nạp vào thẻ','adm-st-ok'],UNKNOWN:['Đang đối soát','adm-st-bad'],EXPIRED:['Hết hạn','adm-st-wait'],REFUNDING:['Đang hoàn tiền','adm-st-warn'],REFUNDED:['Đã hoàn tiền','adm-st-ok']};
+const BANK_WHY={AMOUNT_MISMATCH:'Sai số tiền',ALREADY_PAID:'Chuyển lần hai',TXN_ALREADY_USED:'Giao dịch đã dùng cho lệnh khác'};
+let bankTransfers=[];
+let bankLoadSeq=0;
+async function admLoadBank(){
+  const seq=++bankLoadSeq;
+  const res=await admJson('/api/admin/bank-transactions?status='+encodeURIComponent(admVal('bankFilter'))+'&q='+encodeURIComponent(admVal('bankSearch')));
+  if(seq!==bankLoadSeq||!staffToken)return;
+  if(!res.ok){admToast(admMsg(res,'Không tải được giao dịch ngân hàng.'),false);return;}
+  const d=res.data;const orders=admList(d,'orders');bankTransfers=admList(d,'transfers');
+  document.getElementById('bankOpen').textContent=d.openTransfers;
+  document.getElementById('bankWaiting').textContent=admMoney(d.waitingAmount);
+  document.getElementById('bankUnknown').textContent=d.unknownCount;
+  document.getElementById('bankTransfersBody').innerHTML=bankTransfers.length?bankTransfers.map((t,i)=>{
+    const act=t.handledAt?`<span class='adm-st adm-st-ok'>${t.handledRef?'Đã chuyển trả':'Đã xử lý'}</span><div class='cell-sub'>${escHtml([t.handledRef,t.handledNote].filter(Boolean).join(' · '))}</div><div class='cell-sub'>${escHtml(t.handledBy)} · ${admTime(t.handledAt)}</div>`
+      :`<button class='btn-primary btn-sm' onclick='admOpenTransfer(${i})'>Xử lý</button>`;
+    return `<tr><td class='nw'>${admTime(t.recordedAt)}<div class='cell-sub'>Mã SePay: ${escHtml(t.txnId)}</div></td><td>${escHtml(t.studentId||'--')} ${escHtml(t.fullName)}<div class='cell-sub'>Lệnh: ${escHtml(t.orderId)}</div></td><td class='num nw'>${admMoney(t.amount)}<div class='cell-sub'>Lệnh: ${admMoney(t.orderAmount)}</div></td><td>${escHtml(BANK_WHY[t.outcome]||t.outcome)}</td><td>${act}</td></tr>`;
+  }).join(''):"<tr><td colspan='5' class='adm-empty'>Không có khoản chuyển nào cần xử lý.</td></tr>";
+  document.getElementById('bankOrdersBody').innerHTML=orders.length?orders.map(o=>{
+    const st=o.payee&&o.status==='PAID'?['Đã thanh toán','adm-st-ok']:(BANK_ST[o.status]||[o.status,'adm-st-wait']);
+    return `<tr><td class='nw'>${admTime(o.createdAt)}<div class='cell-sub'>${escHtml(o.orderId)}</div></td><td>${escHtml(o.studentId)}<div class='cell-sub'>${escHtml(o.fullName)}</div></td><td>${o.payee?'Thanh toán: '+escHtml(o.payee):'Nạp vào thẻ'}${o.sandbox?"<div class='cell-sub'>Tiền thử nghiệm</div>":''}</td><td class='num nw'>${admMoney(o.amount)}</td><td><span class='adm-st ${st[1]}'>${escHtml(st[0])}</span></td><td class='nw'>${admTime(o.paidAt)}${o.bankTxnId&&!o.sandbox?`<div class='cell-sub'>Mã SePay: ${escHtml(o.bankTxnId)}</div>`:''}</td></tr>`;
+  }).join(''):"<tr><td colspan='6' class='adm-empty'>Không có lệnh nào khớp bộ lọc.</td></tr>";
+  document.getElementById('bankOrdersMeta').textContent=d.matchingOrders>orders.length?'Đang hiện '+orders.length+' lệnh mới nhất trong '+d.matchingOrders+' lệnh. Hãy tìm hoặc lọc để thấy lệnh cũ hơn.':d.matchingOrders+' lệnh';
+}
+function admOpenTransfer(i){
+  const t=bankTransfers[i];
+  admOpenModal('Xử lý khoản chuyển lệch',`<div class='panel-sub'>${escHtml(BANK_WHY[t.outcome]||t.outcome)}: nhận <b>${admMoney(t.amount)}</b> cho lệnh ${escHtml(t.orderId)} (${admMoney(t.orderAmount)}) của ${escHtml(t.studentId||'--')} ${escHtml(t.fullName)}. Tìm tài khoản đã gửi trong sao kê theo mã SePay ${escHtml(t.txnId)}.</div>
+  <div class='adm-grid' style='margin-top:12px;'><label class='field'>Cách xử lý<select id='bankWay' class='ctl' onchange="document.getElementById('bankRefField').style.display=this.value==='RETURNED'?'':'none'"><option value='RETURNED'>Đã chuyển trả người gửi</option><option value='OTHER'>Cách khác (ghi rõ)</option></select></label>
+  <label class='field' id='bankRefField'>Mã giao dịch chuyển trả<input id='bankRef' class='ctl' maxlength='40' autocomplete='off'/></label>
+  <label class='field full'>Ghi chú<input id='bankNote' class='ctl' maxlength='200' placeholder='Bắt buộc khi chọn Cách khác'/></label>
+  <label class='field'>Mật khẩu quản trị của bạn (xác nhận)<input id='bankPw' class='ctl' type='password' autocomplete='current-password'/></label></div>
+  <div class='adm-act-row'><button class='btn-primary' onclick='admDoTransfer(this,${i})'>Đánh dấu đã xử lý</button></div><div id='admActionMsg'></div>`);
+}
+async function admDoTransfer(btn,i){
+  const way=admVal('bankWay'),bankRef=admVal('bankRef'),note=admVal('bankNote');const adminPassword=document.getElementById('bankPw').value;
+  if(way==='RETURNED'&&!bankRef)return admActionMsg('Hãy nhập mã giao dịch chuyển trả.',false);
+  if(way==='OTHER'&&note.length<5)return admActionMsg('Hãy ghi rõ cách đã xử lý.',false);
+  if(!adminPassword)return admActionMsg('Hãy nhập mật khẩu quản trị của bạn.',false);
+  await admBusy(btn,async()=>{
+    const res=await admPost('/api/admin/bank-transactions',{txnId:bankTransfers[i].txnId,way,bankRef,note,adminPassword});
+    if(!admSucceeded(res)){admActionMsg(admMsg(res),false);return;}
+    admCloseModal();admToast(admMsg(res),true);await admLoadBank();
   });
 }
 function admInitials(name){const w=String(name||'').trim().split(' ').filter(Boolean);if(!w.length)return '?';return ((w.length>1?w[0][0]:'')+w[w.length-1][0]).toUpperCase();}

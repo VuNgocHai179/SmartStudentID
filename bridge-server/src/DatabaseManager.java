@@ -1826,6 +1826,19 @@ public class DatabaseManager {
                     + "amount INTEGER NOT NULL, "
                     + "outcome TEXT NOT NULL, "
                     + "recorded_at INTEGER NOT NULL)");
+            boolean hasHandled = false;
+            try (ResultSet rs = stmt.executeQuery("PRAGMA table_info(bank_transfers)")) {
+                while (rs.next()) hasHandled |= "handled_at".equalsIgnoreCase(rs.getString("name"));
+            }
+            if (!hasHandled) {
+                // How staff closed a transfer that paid no order: handled_ref is set when the money was sent back
+                stmt.execute("ALTER TABLE bank_transfers ADD COLUMN handled_ref TEXT NOT NULL DEFAULT ''");
+                stmt.execute("ALTER TABLE bank_transfers ADD COLUMN handled_note TEXT NOT NULL DEFAULT ''");
+                stmt.execute("ALTER TABLE bank_transfers ADD COLUMN handled_by TEXT NOT NULL DEFAULT ''");
+                stmt.execute("ALTER TABLE bank_transfers ADD COLUMN handled_at INTEGER NOT NULL DEFAULT 0");
+            }
+            stmt.execute("CREATE UNIQUE INDEX IF NOT EXISTS idx_bank_transfers_handled_ref ON bank_transfers(handled_ref) "
+                    + "WHERE handled_ref != ''");
         }
     }
 
@@ -2194,19 +2207,9 @@ public class DatabaseManager {
         TopUpOrder order = getTopUpOrder(orderId);
         if (order == null) return TopUpOrderResult.error(404, "ORDER_NOT_FOUND", "Không có lệnh nạp này.");
         String ref = bankRef == null ? "" : bankRef.trim().toUpperCase(java.util.Locale.ROOT);
-        if (!ref.matches("[A-Z0-9._-]{6,40}")) {
-            return TopUpOrderResult.error(400, "INVALID_BANK_REF",
-                    "Nhập mã giao dịch chuyển trả: 6 đến 40 chữ cái, chữ số hoặc dấu . _ -");
-        }
+        if (!ref.matches(RETURN_REF_PATTERN)) return invalidReturnRef();
         try (Connection conn = getConnection()) {
-            try (PreparedStatement ps = conn.prepareStatement("SELECT 1 FROM topup_orders WHERE refund_ref = ?")) {
-                ps.setString(1, ref);
-                try (ResultSet rs = ps.executeQuery()) {
-                    if (rs.next()) {
-                        return TopUpOrderResult.error(409, "BANK_REF_USED", "Mã giao dịch này đã dùng cho lần hoàn tiền khác.");
-                    }
-                }
-            }
+            if (isReturnRefUsed(conn, ref)) return returnRefUsed();
             try (PreparedStatement ps = conn.prepareStatement("UPDATE topup_orders SET status = 'REFUNDED', refund_ref = ?, "
                     + "refunded_at = ?, refunded_by = ? WHERE order_id = ? AND status = 'REFUNDING'")) {
                 ps.setString(1, ref);
@@ -2221,6 +2224,142 @@ public class DatabaseManager {
         } catch (Exception e) {
             System.err.println("[SQLite DB] Error completing refund: " + e.getMessage());
             return TopUpOrderResult.error(500, "DB_ERROR", "Máy chủ chưa ghi được việc hoàn tiền.");
+        }
+    }
+
+    private static final String RETURN_REF_PATTERN = "[A-Z0-9._-]{6,40}";
+
+    private static TopUpOrderResult invalidReturnRef() {
+        return TopUpOrderResult.error(400, "INVALID_BANK_REF",
+                "Nhập mã giao dịch chuyển trả: 6 đến 40 chữ cái, chữ số hoặc dấu . _ -");
+    }
+
+    private static TopUpOrderResult returnRefUsed() {
+        return TopUpOrderResult.error(409, "BANK_REF_USED", "Mã giao dịch này đã dùng cho lần hoàn tiền khác.");
+    }
+
+    /** One outgoing bank transfer settles one return: a refunded top-up or a transfer that paid no order. */
+    private static boolean isReturnRefUsed(Connection conn, String ref) throws SQLException {
+        try (PreparedStatement ps = conn.prepareStatement("SELECT 1 FROM topup_orders WHERE refund_ref = ? "
+                + "UNION ALL SELECT 1 FROM bank_transfers WHERE handled_ref = ?")) {
+            ps.setString(1, ref);
+            ps.setString(2, ref);
+            try (ResultSet rs = ps.executeQuery()) {
+                return rs.next();
+            }
+        }
+    }
+
+    static final java.util.Set<String> ORDER_STATUSES = java.util.Set.of("AWAITING_PAYMENT", "PAID", "APPLYING", "APPLIED",
+            "UNKNOWN", "EXPIRED", "REFUNDING", "REFUNDED");
+    private static final int BANK_SCREEN_ORDERS = 200;
+    private static final int BANK_SCREEN_HANDLED = 100;
+
+    /**
+     * What the bank screen shows: the newest orders that match status and text (both may be empty), the transfers that
+     * paid no order (all open ones, the latest closed ones) and totals over everything. Null when the DB failed.
+     */
+    static synchronized String getBankTransactionsJson(String status, String text, long nowSeconds) {
+        String wanted = text == null ? "" : text.trim().toLowerCase(java.util.Locale.ROOT);
+        java.util.List<String> orders = new java.util.ArrayList<>();
+        java.util.List<String> transfers = new java.util.ArrayList<>();
+        int matching = 0;
+        int unknown = 0;
+        int open = 0;
+        long waiting = 0;
+        try (Connection conn = getConnection(); Statement st = conn.createStatement()) {
+            expireStaleTopUpOrders(conn, nowSeconds);
+            try (ResultSet rs = st.executeQuery("SELECT o.*, COALESCE(c.full_name, '') AS full_name FROM topup_orders o "
+                    + "LEFT JOIN cards c ON c.student_id = o.student_id ORDER BY o.created_at DESC, o.order_id")) {
+                while (rs.next()) {
+                    TopUpOrder o = readTopUpOrder(rs);
+                    boolean real = o.gatewayTxnId.startsWith("BANK-");
+                    if ("UNKNOWN".equals(o.status)) unknown++;
+                    if (real && o.payee.isEmpty() && "PAID".equals(o.status)) waiting += o.amount;
+                    if (!status.isEmpty() && !status.equals(o.status)) continue;
+                    String bankTxn = real ? o.gatewayTxnId.substring("BANK-".length()) : o.gatewayTxnId;
+                    String name = rs.getString("full_name");
+                    if (!(o.orderId + "\n" + o.studentId + "\n" + name + "\n" + bankTxn + "\n" + o.payee)
+                            .toLowerCase(java.util.Locale.ROOT).contains(wanted)) {
+                        continue;
+                    }
+                    if (++matching > BANK_SCREEN_ORDERS) continue;
+                    orders.add("{\"orderId\":\"" + esc(o.orderId) + "\",\"studentId\":\"" + esc(o.studentId)
+                            + "\",\"fullName\":\"" + esc(name) + "\",\"amount\":" + o.amount
+                            + ",\"status\":\"" + esc(o.status) + "\",\"payee\":\"" + esc(o.payee)
+                            + "\",\"createdAt\":" + o.createdAt + ",\"paidAt\":" + o.paidAt
+                            + ",\"bankTxnId\":\"" + esc(bankTxn)
+                            + "\",\"sandbox\":" + (!real && !o.gatewayTxnId.isEmpty()) + "}");
+                }
+            }
+            int handled = 0;
+            try (ResultSet rs = st.executeQuery("SELECT t.*, COALESCE(o.student_id, '') AS student_id, "
+                    + "COALESCE(o.amount, 0) AS order_amount, COALESCE(c.full_name, '') AS full_name FROM bank_transfers t "
+                    + "LEFT JOIN topup_orders o ON o.order_id = t.order_id LEFT JOIN cards c ON c.student_id = o.student_id "
+                    + "WHERE t.outcome != 'MATCHED' ORDER BY t.handled_at > 0, t.handled_at DESC, t.recorded_at, t.txn_id")) {
+                while (rs.next()) {
+                    if (rs.getLong("handled_at") == 0) open++;
+                    else if (++handled > BANK_SCREEN_HANDLED) break;
+                    transfers.add("{\"txnId\":\"" + esc(rs.getString("txn_id")) + "\",\"orderId\":\"" + esc(rs.getString("order_id"))
+                            + "\",\"studentId\":\"" + esc(rs.getString("student_id")) + "\",\"fullName\":\"" + esc(rs.getString("full_name"))
+                            + "\",\"amount\":" + rs.getLong("amount") + ",\"orderAmount\":" + rs.getLong("order_amount")
+                            + ",\"outcome\":\"" + esc(rs.getString("outcome")) + "\",\"recordedAt\":" + rs.getLong("recorded_at")
+                            + ",\"handledAt\":" + rs.getLong("handled_at") + ",\"handledBy\":\"" + esc(rs.getString("handled_by"))
+                            + "\",\"handledRef\":\"" + esc(rs.getString("handled_ref"))
+                            + "\",\"handledNote\":\"" + esc(rs.getString("handled_note")) + "\"}");
+                }
+            }
+        } catch (Exception e) {
+            System.err.println("[SQLite DB] Error listing bank transactions: " + e.getMessage());
+            return null;
+        }
+        return "{\"orders\":[" + String.join(",", orders) + "],\"matchingOrders\":" + matching
+                + ",\"transfers\":[" + String.join(",", transfers) + "],\"openTransfers\":" + open
+                + ",\"unknownCount\":" + unknown + ",\"waitingAmount\":" + waiting + "}";
+    }
+
+    /**
+     * Closes a transfer that paid no order, once: the money was sent back (returned, with the reference of that
+     * transfer) or settled another way (a note says how). The order of the result is the one the transfer named.
+     */
+    static synchronized TopUpOrderResult handleBankTransfer(String txnId, boolean returned, String bankRef, String note,
+                                                            String admin, long nowSeconds) {
+        String ref = returned && bankRef != null ? bankRef.trim().toUpperCase(java.util.Locale.ROOT) : "";
+        String why = note == null ? "" : note.replaceAll("[\\s\\p{Cntrl}]+", " ").trim();
+        if (returned && !ref.matches(RETURN_REF_PATTERN)) return invalidReturnRef();
+        if (why.length() > 200 || (!returned && why.length() < 5)) {
+            return TopUpOrderResult.error(400, "NOTE_REQUIRED", "Ghi rõ cách đã xử lý, từ 5 đến 200 ký tự.");
+        }
+        try (Connection conn = getConnection()) {
+            String orderId;
+            try (PreparedStatement ps = conn.prepareStatement("SELECT * FROM bank_transfers WHERE txn_id = ?")) {
+                ps.setString(1, txnId);
+                try (ResultSet rs = ps.executeQuery()) {
+                    if (!rs.next()) return TopUpOrderResult.error(404, "TRANSFER_NOT_FOUND", "Không có khoản chuyển này.");
+                    if ("MATCHED".equals(rs.getString("outcome"))) {
+                        return TopUpOrderResult.error(409, "TRANSFER_MATCHED", "Khoản này đã khớp lệnh, không cần xử lý.");
+                    }
+                    if (rs.getLong("handled_at") > 0) {
+                        return TopUpOrderResult.error(409, "ALREADY_HANDLED", "Khoản này đã được đánh dấu xử lý trước đó.");
+                    }
+                    orderId = rs.getString("order_id");
+                }
+            }
+            if (returned && isReturnRefUsed(conn, ref)) return returnRefUsed();
+            try (PreparedStatement ps = conn.prepareStatement("UPDATE bank_transfers SET handled_ref = ?, handled_note = ?, "
+                    + "handled_by = ?, handled_at = ? WHERE txn_id = ?")) {
+                ps.setString(1, ref);
+                ps.setString(2, why);
+                ps.setString(3, admin);
+                ps.setLong(4, nowSeconds);
+                ps.setString(5, txnId);
+                ps.executeUpdate();
+            }
+            return new TopUpOrderResult(true, 200, "", returned ? "Đã ghi nhận chuyển trả." : "Đã đánh dấu xử lý.",
+                    getTopUpOrder(orderId), false);
+        } catch (Exception e) {
+            System.err.println("[SQLite DB] Error handling bank transfer: " + e.getMessage());
+            return TopUpOrderResult.error(500, "DB_ERROR", "Máy chủ chưa ghi được việc xử lý.");
         }
     }
 

@@ -61,6 +61,7 @@
     <button type='button' class='nav-top' data-group='Quản lý thẻ' onclick="switchTab('manage')"><svg class='ico' aria-hidden='true'><use href='#i-list'/></svg><span>Quản lý thẻ</span></button>
     <button type='button' class='nav-top' data-group='Đầu đọc &amp; chip' onclick="switchTab('cards')"><svg class='ico' aria-hidden='true'><use href='#i-card'/></svg><span>Đầu đọc &amp; chip</span></button>
     <button type='button' class='nav-top' data-group='Dịch vụ' onclick="switchTab('kiosk')"><svg class='ico' aria-hidden='true'><use href='#i-book'/></svg><span>Dịch vụ</span></button>
+    <button type='button' class='nav-top' data-group='Tài vụ' onclick="switchTab('bank')"><svg class='ico' aria-hidden='true'><use href='#i-bank'/></svg><span>Tài vụ</span></button>
     <button type='button' class='nav-top' data-group='Hệ thống' onclick="switchTab('database')"><svg class='ico' aria-hidden='true'><use href='#i-db'/></svg><span>Hệ thống</span></button>
     <button type='button' class='nav-top' data-group='Công cụ kỹ thuật' onclick="switchTab('eeprom')"><svg class='ico' aria-hidden='true'><use href='#i-eeprom'/></svg><span>Công cụ kỹ thuật</span></button>
   </nav>
@@ -87,6 +88,9 @@
       <button id='tab-btn-kiosk' class='tab-btn' onclick="switchTab('kiosk')"><svg class='ico' aria-hidden='true'><use href='#i-book'/></svg><span>Quầy thư viện</span><span id='tabBadgeKiosk' class='tab-badge'>0/5</span></button>
       <button id='tab-btn-attendance' class='tab-btn' onclick="switchTab('attendance')"><svg class='ico' aria-hidden='true'><use href='#i-qr'/></svg><span>Điểm danh QR</span><span id='tabBadgeAtt' class='tab-badge' style='display:none;'>Đang mở</span></button>
     </div></div>
+    <div class='nav-group' data-label='Tài vụ'><div class='nav-label'>Tài vụ</div><div class='nav-menu'>
+      <button id='tab-btn-bank' class='tab-btn' onclick="switchTab('bank')"><svg class='ico' aria-hidden='true'><use href='#i-bank'/></svg><span>Giao dịch ngân hàng</span></button>
+    </div></div>
     <div class='nav-group' data-label='Hệ thống'><div class='nav-label'>Hệ thống</div><div class='nav-menu'>
       <button id='tab-btn-database' class='tab-btn' onclick="switchTab('database')"><svg class='ico' aria-hidden='true'><use href='#i-db'/></svg><span>Cơ sở dữ liệu</span><span id='tabBadgeDb' class='tab-badge'>0</span></button>
     </div></div>
@@ -105,6 +109,7 @@
 <main class='main-wrap'>
 <svg class='sprite' aria-hidden='true'>
 <symbol id='i-plus' viewBox='0 0 24 24' fill='none' stroke='currentColor' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'><rect x='3' y='3' width='18' height='18' rx='4'/><path d='M12 8v8M8 12h8'/></symbol>
+<symbol id='i-bank' viewBox='0 0 24 24' fill='none' stroke='currentColor' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'><path d='M3 10 12 4l9 6z'/><path d='M5 10v8M10 10v8M14 10v8M19 10v8M3 20h18'/></symbol>
 <symbol id='i-home' viewBox='0 0 24 24' fill='none' stroke='currentColor' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'><path d='M3 10.5 12 3l9 7.5'/><path d='M5 9.5V20h5v-6h4v6h5V9.5'/></symbol>
 <symbol id='i-chev' viewBox='0 0 24 24' fill='none' stroke='currentColor' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'><path d='m6 9 6 6 6-6'/></symbol>
 <symbol id='i-list' viewBox='0 0 24 24' fill='none' stroke='currentColor' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'><path d='M9 6h11M9 12h11M9 18h11'/><circle cx='4.5' cy='6' r='1'/><circle cx='4.5' cy='12' r='1'/><circle cx='4.5' cy='18' r='1'/></symbol>
@@ -130,6 +135,32 @@
     </div>
     <div class='table-wrap'><table><thead><tr><th>MSSV</th><th>Họ tên</th><th>Lớp / Khoa</th><th class='num'>Số dư ví</th><th>Trạng thái</th><th></th></tr></thead>
     <tbody id='admCardsBody'></tbody></table></div>
+  </div>
+</section>
+<section id='tab-bank' class='tab-panel'>
+  <div class='panel-card'>
+    <div class='panel-head'>
+      <div><h2 class='panel-title'>Khoản chuyển cần xử lý</h2><div class='panel-sub'>Tiền đã vào tài khoản, có mã lệnh nhưng không khớp lệnh: sai số tiền hoặc chuyển lần hai. Máy chủ không tự chuyển tiền: chuyển trả tại ngân hàng rồi ghi lại ở đây.</div></div>
+      <div class='row'><button class='btn-soft btn-sm' onclick='admOpenRefunds()'>Hoàn tiền nạp</button></div>
+    </div>
+    <div class='stats adm-stats-3'>
+      <div class='stat-card'><div class='stat-lbl'>Khoản lệch chưa xử lý</div><div class='stat-val' id='bankOpen'>-</div></div>
+      <div class='stat-card'><div class='stat-lbl'>Đã nhận, chờ nạp vào thẻ</div><div class='stat-val' id='bankWaiting'>-</div></div>
+      <div class='stat-card'><div class='stat-lbl'>Lệnh đang đối soát</div><div class='stat-val' id='bankUnknown'>-</div></div>
+    </div>
+    <div class='table-wrap'><table><thead><tr><th>Nhận lúc</th><th>Sinh viên / Lệnh</th><th class='num'>Số tiền nhận</th><th>Lý do</th><th>Xử lý</th></tr></thead>
+    <tbody id='bankTransfersBody'></tbody></table></div>
+  </div>
+  <div class='panel-card'>
+    <div class='panel-head'><div><h2 class='panel-title'>Lệnh nạp và thanh toán</h2><div class='panel-sub'>Lệnh đang đối soát được kiểm tra với nhật ký trên thẻ ở lần sinh viên đặt thẻ lên đầu đọc và nhận tiền tiếp theo.</div></div></div>
+    <div class='toolbar'>
+      <label class='field' style='flex:1 1 260px;'>Tìm kiếm<input id='bankSearch' class='ctl' maxlength='60' placeholder='MSSV, họ tên, mã lệnh, mã SePay' onkeydown="if(event.key==='Enter')admLoadBank()"/></label>
+      <label class='field' style='width:200px;'>Trạng thái<select id='bankFilter' class='ctl' onchange='admLoadBank()'><option value=''>Tất cả</option><option value='AWAITING_PAYMENT'>Chờ chuyển khoản</option><option value='PAID'>Đã nhận tiền</option><option value='UNKNOWN'>Đang đối soát</option><option value='APPLIED'>Đã nạp vào thẻ</option><option value='REFUNDING'>Đang hoàn tiền</option><option value='REFUNDED'>Đã hoàn tiền</option><option value='EXPIRED'>Hết hạn</option></select></label>
+      <button class='btn-primary' onclick='admLoadBank()'>Tìm</button>
+    </div>
+    <div class='table-wrap'><table><thead><tr><th>Tạo lúc</th><th>Sinh viên</th><th>Nội dung</th><th class='num'>Số tiền</th><th>Trạng thái</th><th>Đã nhận</th></tr></thead>
+    <tbody id='bankOrdersBody'></tbody></table></div>
+    <div id='bankOrdersMeta' class='panel-sub' style='margin-top:10px;'></div>
   </div>
 </section>
 <section id='tab-issue' class='tab-panel'>
@@ -202,6 +233,7 @@
     <button type='button' class='home-tile' onclick="switchTab('chip')"><span class='tile-ico'><svg class='ico' aria-hidden='true'><use href='#i-lock'/></svg></span><span><b>Thẻ trên đầu đọc</b><span>Kiểm tra PIN, đọc hồ sơ và xác thực RSA</span></span></button>
     <button type='button' class='home-tile' onclick="switchTab('kiosk')"><span class='tile-ico'><svg class='ico' aria-hidden='true'><use href='#i-book'/></svg></span><span><b>Quầy thư viện</b><span>Mượn và trả sách bằng thẻ sinh viên</span></span></button>
     <button type='button' class='home-tile' onclick="switchTab('attendance')"><span class='tile-ico'><svg class='ico' aria-hidden='true'><use href='#i-qr'/></svg></span><span><b>Điểm danh QR</b><span>Mở phiên điểm danh và trình chiếu mã QR</span></span></button>
+    <button type='button' class='home-tile' onclick="switchTab('bank')"><span class='tile-ico'><svg class='ico' aria-hidden='true'><use href='#i-bank'/></svg></span><span><b>Giao dịch ngân hàng</b><span>Lệnh nạp, thanh toán và khoản chuyển cần xử lý</span></span></button>
     <button type='button' class='home-tile' onclick="switchTab('audit')"><span class='tile-ico'><svg class='ico' aria-hidden='true'><use href='#i-book'/></svg></span><span><b>Nhật ký quản trị</b><span>Lịch sử thao tác của quản trị viên</span></span></button>
     <button type='button' class='home-tile' onclick="switchTab('database')"><span class='tile-ico'><svg class='ico' aria-hidden='true'><use href='#i-db'/></svg></span><span><b>Cơ sở dữ liệu</b><span>Thẻ, ví, mượn sách và nhật ký bảo mật</span></span></button>
   </div>

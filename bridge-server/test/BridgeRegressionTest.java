@@ -2478,6 +2478,63 @@ public class BridgeRegressionTest {
             assertHas(refund("START", third, "", "Puk-Admin-1", admin), "409|", "NOT_REFUNDABLE");
             exec("DELETE FROM topup_orders");
         }));
+        check("bank orders and wrong transfers are listed for the admin, who closes each wrong transfer once", () -> withBank(() -> {
+            walletCard(100000);
+            loginChallenges().clear();
+            String own = "Bearer " + BridgeServer.newStudentSession(SID);
+            String admin = pukAdminToken();
+            long now = System.currentTimeMillis() / 1000L;
+            exec("DELETE FROM topup_orders");
+            exec("DELETE FROM bank_transfers");
+            String id = paidTopUp(20000, "bt-ok", now);
+            String lost = paidTopUp(30000, "bt-lost", now);
+            exec("UPDATE topup_orders SET status = 'UNKNOWN' WHERE order_id = '" + lost + "'");
+            BankGateway.poll(BANK, statement(transfer("bt-twice", "0123456789", 20000, "NAP " + id),
+                    transfer("bt-extra", "0123456789", 7000, "NAP " + id)), now);
+            assertHas(bankTransactions("", own), "401|");
+            assertHas(bankTransactions("", devToken()), "403|");
+            assertHas(handleTransfer("bt-twice", "OTHER", "", "Da goi sinh vien", "Puk-Admin-1", own), "401|");
+            String all = bankTransactions("", admin);
+            assertHas(all, "200|", id, lost, "\"bankTxnId\":\"bt-ok\"", "\"unknownCount\":1", "\"waitingAmount\":20000",
+                    "\"txnId\":\"bt-twice\"", "\"outcome\":\"ALREADY_PAID\"", "\"openTransfers\":2");
+            assertTrue("a matched transfer needs no handling", !all.contains("\"txnId\":\"bt-ok\""));
+            String unknown = between(bankTransactions("?status=UNKNOWN", admin), "\"orders\":", "\"matchingOrders\"");
+            assertTrue("only unknown orders", unknown.contains(lost) && !unknown.contains(id));
+            assertHas(bankTransactions("?q=" + lost.toLowerCase(), admin), "\"orders\":[{\"orderId\":\"" + lost);
+            assertHas(bankTransactions("?q=%25", admin), "\"orders\":[]");
+            assertHas(bankTransactions("?status=EVIL", admin), "400|");
+
+            assertHas(handleTransfer("bt-twice", "RETURNED", "FT26999001", "", "wrong", admin), "403|");
+            assertHas(handleTransfer("bt-twice", "RETURNED", "", "", "Puk-Admin-1", admin), "400|", "INVALID_BANK_REF");
+            assertHas(handleTransfer("bt-twice", "OTHER", "", "ok", "Puk-Admin-1", admin), "400|", "NOTE_REQUIRED");
+            assertHas(handleTransfer("bt-ok", "OTHER", "", "Da goi sinh vien", "Puk-Admin-1", admin), "409|", "TRANSFER_MATCHED");
+            assertHas(handleTransfer("bt-none", "OTHER", "", "Da goi sinh vien", "Puk-Admin-1", admin), "404|");
+            assertEquals("0", query("SELECT COUNT(*) FROM bank_transfers WHERE handled_at > 0"));
+            assertHas(handleTransfer("bt-twice", "RETURNED", "ft26999001", "", "Puk-Admin-1", admin), "200|", "\"ok\":true");
+            assertEquals("FT26999001|puk_adm", query("SELECT handled_ref || '|' || handled_by FROM bank_transfers WHERE txn_id = 'bt-twice'"));
+            // Edge: closed once, and one outgoing transfer settles one return, whether of a wrong transfer or a refund
+            assertHas(handleTransfer("bt-twice", "OTHER", "", "Da goi sinh vien", "Puk-Admin-1", admin), "409|", "ALREADY_HANDLED");
+            assertHas(handleTransfer("bt-extra", "RETURNED", "FT26999001", "", "Puk-Admin-1", admin), "409|", "BANK_REF_USED");
+            exec("UPDATE cards SET card_status = 'REVOKED' WHERE student_id = '" + SID + "'");
+            assertHas(refund("START", id, "", "Puk-Admin-1", admin), "200|");
+            assertHas(refund("COMPLETE", id, "FT26999001", "Puk-Admin-1", admin), "409|", "BANK_REF_USED");
+            assertHas(refund("COMPLETE", id, "FT26999002", "Puk-Admin-1", admin), "200|");
+            assertHas(handleTransfer("bt-extra", "RETURNED", "FT26999002", "", "Puk-Admin-1", admin), "409|", "BANK_REF_USED");
+            assertHas(handleTransfer("bt-extra", "OTHER", "", "Sinh vien xin giu lai", "Puk-Admin-1", admin), "200|");
+            assertHas(bankTransactions("", admin), "\"openTransfers\":0", "Sinh vien xin giu lai");
+            assertHas(http("GET", "/api/audit-logs?studentId=" + SID, null, admin), "BANK_TRANSFER_HANDLED", "FT26999001");
+            exec("UPDATE cards SET card_status = 'ACTIVE' WHERE student_id = '" + SID + "'");
+            exec("DELETE FROM topup_orders");
+        }));
+        check("a transfer table from before manual handling gains the new columns and keeps its rows", () -> {
+            exec("DROP TABLE bank_transfers");
+            exec("CREATE TABLE bank_transfers (txn_id TEXT PRIMARY KEY, order_id TEXT NOT NULL, amount INTEGER NOT NULL, "
+                    + "outcome TEXT NOT NULL, recorded_at INTEGER NOT NULL)");
+            exec("INSERT INTO bank_transfers VALUES ('old-1', 'ABCDEFGH2345', 9000, 'AMOUNT_MISMATCH', 5)");
+            DatabaseManager.initDatabase();
+            assertEquals("9000|0|", query("SELECT amount || '|' || handled_at || '|' || handled_ref FROM bank_transfers"));
+            exec("DELETE FROM bank_transfers");
+        });
         check("a student asks for several books on the phone and the counter lends them after a card tap", () -> {
             newCard("123456", false);
             mount(SID, INFO);
@@ -3450,6 +3507,16 @@ public class BridgeRegressionTest {
     private static String refund(String action, String orderId, String ref, String password, String token) throws Exception {
         return http("POST", "/api/admin/refunds", "{\"action\":\"" + action + "\",\"orderId\":\"" + orderId
                 + "\",\"bankRef\":\"" + ref + "\",\"adminPassword\":\"" + password + "\"}", token);
+    }
+
+    private static String bankTransactions(String query, String token) throws Exception {
+        return http("GET", "/api/admin/bank-transactions" + query, null, token);
+    }
+
+    private static String handleTransfer(String txnId, String way, String ref, String note, String password, String token)
+            throws Exception {
+        return http("POST", "/api/admin/bank-transactions", "{\"txnId\":\"" + txnId + "\",\"way\":\"" + way
+                + "\",\"bankRef\":\"" + ref + "\",\"note\":\"" + note + "\",\"adminPassword\":\"" + password + "\"}", token);
     }
 
     /** A top-up of SID paid by a real bank transfer with this statement id. */
