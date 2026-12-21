@@ -347,7 +347,6 @@ tbody tr:hover td{background:#f8fafc;}
 .adm-action{border:1px solid var(--line);background:var(--bg);border-radius:12px;padding:16px;margin-bottom:16px;}
 .adm-action h4{margin:0 0 10px;font-size:15px;}
 .adm-act-row{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-top:12px;}
-.adm-presets{display:flex;flex-wrap:wrap;gap:8px;margin:8px 0 12px;}
 .adm-note{font-size:13px;padding:9px 12px;border-radius:8px;margin-top:10px;}
 .adm-note.ok{background:var(--ok-50);color:var(--ok);}
 .adm-note.bad{background:var(--bad-50);color:var(--bad);}

@@ -376,7 +376,7 @@ public class BridgeServer {
             String cmdHex = extractJsonString(body, "apdu");
             byte[] cmdBytes = hexToBytes(cmdHex);
             if (isIssuerOnlyApdu(cmdBytes)) {
-                sendJson(exchange, 403, "{\"errorCode\":\"ISSUER_ONLY\",\"message\":\"Lệnh này chỉ được thực hiện tại quầy quản trị.\"}");
+                sendJson(exchange, 403, "{\"errorCode\":\"ISSUER_ONLY\",\"message\":\"Lệnh này chỉ máy chủ phát hành thẻ được gửi.\"}");
                 return;
             }
             // Before login only the card challenge may be run; every other command needs the session of the
@@ -585,44 +585,6 @@ public class BridgeServer {
             sendGone(exchange, "Hãy khóa / mở khóa thẻ bằng PUK trong Quản lý thẻ (/api/admin/cards/puk) với mật khẩu quản trị.");
         });
 
-        // 5e. Endpoint: Authoritative Admin Counter Cash-In Top-Up
-        server.createContext("/api/cards/topup", exchange -> {
-            if (handleCorsAndPreflight(exchange)) return;
-            AdminSession staff = requireAdmin(exchange);
-            if (staff == null) return;
-            if (!"POST".equalsIgnoreCase(exchange.getRequestMethod())) {
-                sendJson(exchange, 405, "{\"error\":\"Method Not Allowed\"}");
-                return;
-            }
-            String body = readBody(exchange);
-            String studentId = extractJsonString(body, "studentId");
-            int amount = extractJsonInt(body, "amount", 0);
-            String note = extractJsonString(body, "note");
-            String walletPin = extractJsonString(body, "walletPin");
-
-            DatabaseManager.TopUpResult r;
-            synchronized (BridgeServer.class) {
-                if (cardReader.isAttached()) {
-                    r = topUpPhysicalCard(studentId, amount, note, walletPin, staff.username, staff.role);
-                } else {
-                    r = DatabaseManager.topUpCardWallet(studentId, amount, note, staff.username, staff.role);
-                    if (r.ok && r.studentId.equalsIgnoreCase(virtualCard.activeCardId)) {
-                        virtualCard.walletBalance = r.balanceAfter;
-                    }
-                }
-            }
-            if (!r.ok) {
-                sendJson(exchange, r.httpStatus, String.format(
-                        "{\"ok\":false,\"errorCode\":\"%s\",\"message\":\"%s\"}",
-                        escapeJson(r.errorCode), escapeJson(r.message)));
-                return;
-            }
-            sendJson(exchange, 200, String.format(
-                    "{\"ok\":true,\"studentId\":\"%s\",\"balanceBefore\":%d,\"balanceAfter\":%d,\"txRef\":\"%s\",\"message\":\"%s\"}",
-                    escapeJson(r.studentId), r.balanceBefore, r.balanceAfter,
-                    escapeJson(r.txRef), escapeJson(r.message)));
-        });
-
         // 5e2. Card administration of the web console. The app has no admin screens any more.
         server.createContext("/api/admin/cards/", exchange -> {
             if (handleCorsAndPreflight(exchange)) return;
@@ -675,7 +637,7 @@ public class BridgeServer {
             switch (path) {
                 case "/api/admin/cards/issue":
                     result = issueCard(sid, fullName, dob, className, department,
-                            extractJsonLong(body, "initialBalance", 0L), avatar,
+                            avatar,
                             extractJsonString(body, "target"), staff.username, staff.role);
                     break;
                 case "/api/admin/cards/update":
@@ -1691,7 +1653,7 @@ public class BridgeServer {
                 }
                 String lowerParty = counterparty != null ? counterparty.toLowerCase(Locale.ROOT) : "";
                 if (lowerParty.contains("quầy") || lowerParty.contains("tài vụ")) {
-                    sendJson(exchange, 403, "{\"saved\":false,\"errorCode\":\"COUNTER_ADMIN_ONLY\",\"message\":\"Nạp tiền tại quầy chỉ được thực hiện bởi Quản trị viên qua /api/cards/topup.\"}");
+                    sendJson(exchange, 403, "{\"saved\":false,\"errorCode\":\"COUNTER_ADMIN_ONLY\",\"message\":\"Không còn nạp tiền tại quầy. Hãy tạo lệnh nạp và chuyển khoản ngân hàng trong mục Ví.\"}");
                     return;
                 }
                 boolean isCredit = !"DEBIT".equalsIgnoreCase(txType);
@@ -2638,111 +2600,6 @@ public class BridgeServer {
         return isSelect && !isCardOnReader() ? null : response;
     }
 
-    /**
-     * Counter top-up for the card on the PC/SC reader: credits the chip first (INS 0x40), then stores the
-     * signed receipt, so the chip and the DB hold the same balance.
-     */
-    private static synchronized DatabaseManager.TopUpResult topUpPhysicalCard(
-            String studentId, int amount, String note, String walletPin, String actor, String role) {
-        String sid = studentId != null ? studentId.trim() : "";
-        if (!DatabaseManager.isValidCounterTopUpAmount(amount)) {
-            return topUpError(400, "INVALID_AMOUNT", DatabaseManager.COUNTER_TOPUP_AMOUNT_MESSAGE, sid);
-        }
-        String cardStatus = DatabaseManager.getCardStatus(sid);
-        if (cardStatus == null) {
-            return topUpError(404, "CARD_NOT_FOUND", "Không tìm thấy thẻ sinh viên " + sid + ".", sid);
-        }
-        if ("REVOKED".equals(cardStatus) || "EXPIRED".equals(cardStatus)) {
-            return topUpError(403, "CARD_" + cardStatus, "Thẻ đã bị thu hồi hoặc hết hạn, không thể nạp tiền.", sid);
-        }
-        if (walletPin == null || !walletPin.matches(CARD_PIN_PATTERN)) {
-            return topUpError(400, "WALLET_PIN_REQUIRED",
-                    "Đang có thẻ trên đầu đọc: sinh viên cần nhập PIN ví (6 chữ số) để nạp tiền vào chip.", sid);
-        }
-
-        boolean creditSent = false;
-        try {
-            cardReader.transmit(new CommandAPDU(hexToBytes("00A404000AA00000006203010C060100")));
-            DatabaseManager.CardPublicKeyRecord campusKey = readChipPublicKey();
-            ResponseAPDU select = cardReader.transmit(new CommandAPDU(hexToBytes("00A404000AA00000006203010C070100")));
-            DatabaseManager.CardPublicKeyRecord walletKey = select.getSW() == 0x9000 ? readChipPublicKey() : null;
-            if (walletKey == null) {
-                return topUpError(502, "WALLET_NOT_AVAILABLE", "Không đọc được ví trên thẻ.", sid);
-            }
-            if (!isSameKey(campusKey, DatabaseManager.getCardPublicKey(sid))
-                    && !isSameKey(walletKey, DatabaseManager.getWalletPublicKey(sid))) {
-                return topUpError(409, "CARD_MISMATCH", "Thẻ trên đầu đọc không phải thẻ đã đăng ký của " + sid
-                        + ". Hãy đặt đúng thẻ, hoặc đăng nhập một lần bằng thẻ này để máy chủ ghi nhận.", sid);
-            }
-
-            int pinSw = cardReader.transmit(new CommandAPDU(0x80, 0x10, 0, 0,
-                    walletPin.getBytes(StandardCharsets.UTF_8))).getSW();
-            if ((pinSw & 0xFFF0) == 0x63C0) {
-                return topUpError(403, "WALLET_PIN_WRONG",
-                        "PIN ví không đúng, còn " + (pinSw & 0x0F) + " lần thử.", sid);
-            }
-            if (pinSw != 0x9000) {
-                return topUpError(403, "WALLET_LOCKED",
-                        "Ví trên thẻ đang bị khóa.", sid);
-            }
-
-            ResponseAPDU balance = cardReader.transmit(new CommandAPDU(hexToBytes("8042000000")));
-            if (balance.getSW() != 0x9000 || balance.getData().length < 4) {
-                return topUpError(502, "WALLET_NOT_AVAILABLE", "Không đọc được số dư trên thẻ.", sid);
-            }
-            int before = ByteBuffer.wrap(balance.getData()).getInt();
-            if ((long) before + amount > 50_000_000L) {
-                return topUpError(400, "OVER_LIMIT", "Số dư sau nạp vượt hạn mức 50.000.000 đ.", sid);
-            }
-            int after = before + amount;
-            long ts = nextCreditTs();
-
-            CreditApproval approval = approveCredit(c -> cardReader.transmit(new CommandAPDU(c)).getBytes(),
-                    amount, (int) ts);
-            if (approval.data == null) {
-                return topUpError(502, "CHIP_REFUSED",
-                        "Ví trên thẻ không nhận khóa phát hành của máy chủ, số dư không đổi. " + readerSwMessage(approval.sw), sid);
-            }
-            creditSent = true;
-            ResponseAPDU credit = cardReader.transmit(new CommandAPDU(0x80, 0x40, 0, 0, approval.data, 256));
-            if (credit.getSW() != 0x9000 && credit.getSW() != 0x6F00) {
-                return topUpError(502, "CHIP_REFUSED",
-                        "Thẻ từ chối nạp tiền, số dư không đổi.", sid);
-            }
-            if (credit.getSW() == 0x6F00 || !verifyWithHexKey(walletKey.modulusHex, walletKey.exponentHex,
-                    buildCanonicalWalletReceipt((byte) 0x40, amount, after, (int) ts), credit.getData())) {
-                return topUpError(502, "RESULT_UNKNOWN",
-                        "Thẻ không trả biên lai hợp lệ, chưa biết kết quả. Hãy kiểm tra số dư trên thẻ trước khi nạp lại.", sid);
-            }
-
-            String txRef = DatabaseManager.generateBankTxRef(sid, true, ts, amount);
-            String cleanNote = note != null && !note.trim().isEmpty() ? note.trim() : "Nạp tiền mặt tại quầy quản trị";
-            DatabaseManager.updateWalletPublicKey(sid, walletKey.modulusHex, walletKey.exponentHex);
-            boolean stored = DatabaseManager.updateCardWalletBalance(sid, before)
-                    && DatabaseManager.recordWalletTransaction(sid, "CREDIT", amount, after, cleanNote, ts,
-                    bytesToHex(credit.getData()), true, txRef, before, "Quầy giao dịch - " + actor);
-            if (!stored) {
-                return topUpError(500, "DB_ERROR",
-                        "Thẻ ĐÃ được nạp tiền nhưng máy chủ chưa lưu được giao dịch. Không nạp lại.", sid);
-            }
-            DatabaseManager.insertAdminAuditLog(actor, role, "ADMIN_TOPUP", sid,
-                    "Nạp " + DatabaseManager.formatVnd(amount) + " vào thẻ tại quầy: " + cleanNote);
-            return new DatabaseManager.TopUpResult(true, 200, "", "Nạp tiền vào thẻ thành công!",
-                    sid, before, after, txRef);
-        } catch (Exception e) {
-            dropPcscReader();
-            return creditSent
-                    ? topUpError(502, "RESULT_UNKNOWN", "Mất kết nối thẻ khi đang nạp, chưa biết kết quả. "
-                            + "Hãy kiểm tra số dư trên thẻ trước khi nạp lại.", sid)
-                    : topUpError(502, "READER_LOST", "Mất kết nối với thẻ trên đầu đọc, chưa nạp tiền.", sid);
-        } finally {
-            if (cardReader.isAttached()) {
-                // Ends the wallet PIN session and goes back to the applet that is selected by default.
-                transmitApdu(hexToBytes("00A404000AA00000006203010C060100"));
-            }
-        }
-    }
-
     // ---- Online top-up. Real money arrives by bank transfer (BankGateway); the sandbox gateway below moves no real
     // money, is off unless switched on by hand, and never runs beside a configured bank account. ----
 
@@ -3396,7 +3253,6 @@ public class BridgeServer {
     // ===== Card administration of the web console (moved here from the admin screens of the app) =====
 
     private static final int MAX_AVATAR_BYTES = 8192;
-    private static final long MAX_WALLET_BALANCE = 50_000_000L;
 
     /** Why this profile must not be written to a card, or null. */
     static String cardProfileError(String sid, String fullName, String dob, String className, String department) {
@@ -3469,7 +3325,7 @@ public class BridgeServer {
      * refused rather than replaced by the other one, so a card never lands where the admin did not mean.
      */
     static synchronized Map.Entry<Integer, String> issueCard(String sid, String fullName, String dob, String className,
-                                                            String department, long initialBalance, String avatarBase64,
+                                                            String department, String avatarBase64,
                                                             String target, String actor, String role) {
         String where = (target == null || target.trim().isEmpty())
                 ? ISSUE_TARGET_VIRTUAL
@@ -3485,9 +3341,6 @@ public class BridgeServer {
         }
         String error = cardProfileError(sid, fullName, dob, className, department);
         if (error != null) return adminCardResult(400, error);
-        if (initialBalance < 0 || initialBalance > MAX_WALLET_BALANCE || initialBalance % 1000 != 0) {
-            return adminCardResult(400, "Số dư ban đầu phải từ 0 đến 50.000.000 đ và là bội số của 1.000 đ.");
-        }
         if (decodeAvatar(avatarBase64) == null) return adminCardResult(400, "Ảnh thẻ không hợp lệ hoặc lớn hơn 8 KB.");
         if (DatabaseManager.cardExists(sid)) {
             return adminCardResult(409, "Mã sinh viên " + sid + " đã tồn tại trong hệ thống.");
@@ -3499,12 +3352,13 @@ public class BridgeServer {
         }
         Personalised chip = personaliseBlankCard(info, avatarBase64);
         if (chip.error != null) return adminCardResult(chip.status, chip.error);
-        String balanceError = setBalanceOfNewChip(chip.campusKey.modulusHex, (int) initialBalance);
+        // The applet starts with money in it; only a bank top-up may put money in a wallet
+        String balanceError = setBalanceOfNewChip(chip.campusKey.modulusHex, 0);
         if (balanceError != null) return adminCardResult(502, balanceError);
 
         int saved = DatabaseManager.upsertCardAtomic(sid, fullName, dob, className, department, DEFAULT_PIN,
                 false, 85, 0, chip.campusKey.modulusHex, chip.campusKey.exponentHex, chip.cipherHex,
-                true, (int) initialBalance);
+                true);
         if (saved != 1) {
             return adminCardResult(saved == 0 ? 409 : 500, saved == 0
                     ? "Mã sinh viên " + sid + " đã tồn tại trong hệ thống."
@@ -4533,10 +4387,6 @@ public class BridgeServer {
         return "REVOKED".equals(status) ? "Thẻ đã bị thu hồi."
                 : "EXPIRED".equals(status) ? "Thẻ đã hết hạn sử dụng."
                 : "Thẻ đang bị khóa PIN.";
-    }
-
-    private static DatabaseManager.TopUpResult topUpError(int httpStatus, String code, String message, String studentId) {
-        return new DatabaseManager.TopUpResult(false, httpStatus, code, message, studentId, 0, 0, "");
     }
 
     /** Public key of the applet selected on the PC/SC card, or null when it does not give one. */

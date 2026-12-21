@@ -37,8 +37,8 @@ Ngày chạy: 10/12/2026. Người chạy: Claude Code (tự chạy, không có 
 | WC-07 | Quản lý thẻ | Danh sách thẻ | Có CT990001; không lộ trường puk | 200 len=3233 | **PASS** |
 | WC-08 | Quản lý thẻ | Chi tiết thẻ vừa phát hành | Số dư 100000, mustChangePin=true, có giao dịch, không có puk | 200 {"card":{"studentId":"CT990001","fullName":"Nguy?n Ki?m Th?","dob":"02/03/2004","className":"CT9A","department":"C�ng ngh? th�ng tin","cardLocked":false,"trainingScore":85,"attendanceCount":0,"publicKeyModulusHex":"AC6A22393976CC138EB5581A2BB191D50851B74362A91ED147D8480AEE8D4108D1F59130C7B637F42 | **PASS** |
 | WC-09 | Bảo mật PIN | Trạng thái PIN thẻ mới (API app gọi khi đăng nhập) | mustChangePin=true | 200 {"studentId":"CT990001","mustChangePin":true,"cardStatus":"ACTIVE"} | **PASS** |
-| WC-10 | Ví – quầy tài vụ | Nạp 50.000 đ tại quầy | HTTP 200, số dư 150.000 | 200 {"ok":true,"studentId":"CT990001","balanceBefore":100000,"balanceAfter":150000,"txRef":"FT457028118442","message":"Nạp tiền tại quầy thành công!"} | **PASS** |
-| WC-11 | Ví – quầy tài vụ | Nạp số tiền không hợp lệ (1.500 đ) | HTTP 400, số dư không đổi | Sau sửa: 400 INVALID_AMOUNT "Số tiền nạp phải là bội số của 1.000 đ…", số dư không đổi; 999 đ bị từ chối, 1.000 đ được nhận; nhánh đầu đọc thật cũng từ chối 1.500 đ (BridgeRegressionTest "WC-11"; chạy lại qua HTTP: 1.500 đ và 999 đ → 400, 1.000 đ → 200, số dư 152.000 → 153.000). Lần chạy đầu: 200, nhận 1.500 đ | **PASS** |
+| WC-10 | Ví – quầy tài vụ | Nạp 50.000 đ tại quầy | HTTP 200, số dư 150.000 | 200 {"ok":true,"studentId":"CT990001","balanceBefore":100000,"balanceAfter":150000,"txRef":"FT457028118442","message":"Nạp tiền tại quầy thành công!"} | **ĐÃ BỎ CHỨC NĂNG (21/12/2026)** |
+| WC-11 | Ví – quầy tài vụ | Nạp số tiền không hợp lệ (1.500 đ) | HTTP 400, số dư không đổi | Sau sửa: 400 INVALID_AMOUNT "Số tiền nạp phải là bội số của 1.000 đ…", số dư không đổi; 999 đ bị từ chối, 1.000 đ được nhận; nhánh đầu đọc thật cũng từ chối 1.500 đ (BridgeRegressionTest "WC-11"; chạy lại qua HTTP: 1.500 đ và 999 đ → 400, 1.000 đ → 200, số dư 152.000 → 153.000). Lần chạy đầu: 200, nhận 1.500 đ | **ĐÃ BỎ CHỨC NĂNG (21/12/2026)** |
 | WC-05 | Phát hành thẻ | Phát hành thẻ mới (họ tên tiếng Việt có dấu), số dư đầu 100.000 đ | HTTP 200, có PIN mặc định; **không hiện mã PUK** (PUK riêng do máy chủ giữ); họ tên lưu đúng dấu | Chưa chạy lại thủ công sau thay đổi 13/12/2026; regression test tự động "issuing and reissuing never hand the card PUK to the web console": PASS | **CHƯA CHẠY LẠI** |
 | WC-05b | Phát hành thẻ | Trang phát hành bỏ mục chọn "Ghi thẻ lên", mặc định tạo thẻ ảo mới (`VIRTUAL`); API vẫn kiểm tra tham số `target` nếu truyền thủ công (`PCSC` / `VIRTUAL` / giá trị lạ) | Không còn radio "Ghi thẻ lên" trên form phát hành; bấm phát hành tạo thẻ ảo mới và chạm vào Ví thẻ ảo; bỏ trống `target` mặc định `VIRTUAL` → 200; giá trị lạ → 400; truyền `PCSC` khi không có đầu đọc → 409; tạo thẻ ảo khi đang có thẻ thật PC/SC → 409 | Regression test "issuing defaults to a new virtual card and still respects an explicit target": PASS (14/12/2026); `node --check` PASS | **PASS** |
 | WC-12 | Quản lý thẻ | Trang quản trị không còn gắn thẻ ảo (đã chuyển sang Ví thẻ ảo) | Không còn nút "Đặt thẻ lên đầu đọc ảo", ô chọn thẻ ở Thư viện/EEPROM, nút "Nạp thẻ lên đầu đọc"; POST `/api/admin/cards/mount` và `/api/activate-card` → 404; nút "Ghi lên thẻ trắng" vẫn còn khi có thẻ trắng trên đầu đọc PC/SC | Regression test "the admin console no longer puts virtual cards on the reader": PASS (13/12/2026); với mã cũ test FAIL | **PASS** |
@@ -129,7 +129,7 @@ Ngày chạy: 10/12/2026. Người chạy: Claude Code (tự chạy, không có 
 | ID | Nhóm | Chức năng / bước | Kết quả mong đợi | Kết quả thực tế | KQ |
 |---|---|---|---|---|---|
 | WC-26 | Ví (máy chủ) | Nạp 2 lần cùng số tiền trong cùng 1 giây cho 1 thẻ | Mỗi giao dịch có mã txRef riêng | Sau sửa: chạy lại qua HTTP, 2 lệnh nạp 2.000 đ gửi song song → FT867524758519 và FT220929366343 (giây 1796919532 và 1796919533); BridgeRegressionTest "WC-26": 3 lần nạp 20.000 đ ra 3 mã khác nhau, đúng công thức app dùng. Lần chạy đầu: #8 và #9 cùng FT496488940462 | **PASS** |
-| WC-27 | Ví (máy chủ) | Nạp tại quầy kèm PIN Ví sai khi dùng thẻ ảo | Từ chối vì sai PIN Ví | NOT RUN cho đầu đọc thật: không có đầu đọc PC/SC. Với thẻ ảo, máy chủ bỏ qua PIN Ví (nạp 123456 sai vẫn được). Nhánh đầu đọc thật (topUpPhysicalCard) có kiểm PIN | **NOT RUN** |
+| WC-27 | Ví (máy chủ) | Nạp tại quầy kèm PIN Ví sai khi dùng thẻ ảo | Từ chối vì sai PIN Ví | NOT RUN cho đầu đọc thật: không có đầu đọc PC/SC. Với thẻ ảo, máy chủ bỏ qua PIN Ví (nạp 123456 sai vẫn được). Nhánh đầu đọc thật (topUpPhysicalCard) có kiểm PIN | **ĐÃ BỎ CHỨC NĂNG (21/12/2026)** |
 
 ## G. App sinh viên trên điện thoại (Samsung, Android)
 
@@ -205,9 +205,7 @@ Ba lỗi dưới đây FAIL ở lần chạy đầu. Mỗi lỗi có một test 
   - Cần đưa camera vào mã QR thật.
   - Phía máy chủ đã kiểm ở ATT-03 và PAY-01.
   - Điểm danh bằng mã 6 số đã chạy ở APP-11.
-- **WC-27 – kiểm tra PIN Ví khi nạp tại quầy trên đầu đọc thật.**
-  - Không có đầu đọc PC/SC.
-  - Với thẻ mô phỏng, máy chủ bỏ qua PIN Ví khi quản trị viên nạp tại quầy.
+- **WC-10, WC-11, WC-27 – nạp tại quầy.** Chức năng đã bỏ ngày 21/12/2026, tiền chỉ vào ví qua chuyển khoản ngân hàng; số dư ban đầu khi phát hành thẻ (WC-05, WC-08) cũng đã bỏ, thẻ mới luôn có số dư 0.
 - **SIM-03 – Ví thẻ ảo chạy thủ công.**
   - Máy chủ 8080 đang chạy bản cũ; cần khởi động lại start-bridge-server.bat rồi thử trên trình duyệt và điện thoại.
   - Luồng API đã kiểm tự động ở SIM-01, SIM-02.

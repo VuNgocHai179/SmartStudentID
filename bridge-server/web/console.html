@@ -144,7 +144,6 @@
           <label class='field'>Lớp<input id='admIssueClass' class='ctl' maxlength='30' placeholder='CT6A'/></label>
           <label class='field'>Email nhận mã đặt lại PIN<input id='admIssueEmail' class='ctl' type='email' maxlength='120' placeholder='ten@gmail.com'/></label>
           <label class='field'>Khoa<select id='admIssueDept' class='ctl'></select></label>
-          <label class='field'>Số dư ban đầu (đ)<input id='admIssueBalance' class='ctl' type='number' min='0' max='50000000' step='1000' value='0'/></label>
         </div>
         <div class='adm-act-row'><button id='admIssueBtn' class='btn-primary' onclick='admDoIssue(this)'>Phát hành thẻ</button><button class='btn-soft' onclick='admResetIssue()'>Nhập lại</button></div>
         <div id='admIssueResult'></div>
@@ -197,7 +196,7 @@
   </div>
   <h3 class='home-sec-title'>Chức năng</h3>
   <div class='home-tiles'>
-    <button type='button' class='home-tile' onclick="switchTab('manage')"><span class='tile-ico'><svg class='ico' aria-hidden='true'><use href='#i-list'/></svg></span><span><b>Quản lý thẻ</b><span>Tra cứu, nạp tiền, khóa/mở khóa, cấp lại và thu hồi thẻ</span></span></button>
+    <button type='button' class='home-tile' onclick="switchTab('manage')"><span class='tile-ico'><svg class='ico' aria-hidden='true'><use href='#i-list'/></svg></span><span><b>Quản lý thẻ</b><span>Tra cứu, khóa/mở khóa, cấp lại và thu hồi thẻ</span></span></button>
     <button type='button' class='home-tile' onclick="switchTab('issue')"><span class='tile-ico'><svg class='ico' aria-hidden='true'><use href='#i-plus'/></svg></span><span><b>Phát hành thẻ</b><span>Tạo hồ sơ sinh viên và ghi lên thẻ mới</span></span></button>
     <button type='button' class='home-tile' onclick="switchTab('cards')"><span class='tile-ico'><svg class='ico' aria-hidden='true'><use href='#i-card'/></svg></span><span><b>Đầu đọc thẻ</b><span>Chọn thẻ sinh viên để gắn lên đầu đọc</span></span></button>
     <button type='button' class='home-tile' onclick="switchTab('chip')"><span class='tile-ico'><svg class='ico' aria-hidden='true'><use href='#i-lock'/></svg></span><span><b>Thẻ trên đầu đọc</b><span>Kiểm tra PIN, đọc hồ sơ và xác thực RSA</span></span></button>

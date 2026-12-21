@@ -4,8 +4,6 @@ import com.example.smartstudentid.ui.CardSnapshot;
 import com.example.smartstudentid.ui.CardTapPrompt;
 import android.app.Activity;
 import android.app.Dialog;
-import android.content.ClipData;
-import android.content.ClipboardManager;
 import android.content.Context;
 import android.content.Intent;
 import android.content.res.ColorStateList;
@@ -102,7 +100,6 @@ public class SecurityOptLabFragment extends Fragment {
     private TextView tvWalletLastReceiptDetail;
     private TextView tvWalletLastReceiptSig;
 
-    private TextView tvTopUpStudentId;
     private LinearLayout llTopUpPending;
     private TextView tvTopUpPendingAmount;
     private MaterialButton btnClaimTopUp;
@@ -221,7 +218,6 @@ public class SecurityOptLabFragment extends Fragment {
         tvWalletLastReceiptDetail = view.findViewById(R.id.tvWalletLastReceiptDetail);
         tvWalletLastReceiptSig = view.findViewById(R.id.tvWalletLastReceiptSig);
 
-        tvTopUpStudentId = view.findViewById(R.id.tvTopUpStudentId);
         llTopUpPending = view.findViewById(R.id.llTopUpPending);
         tvTopUpPendingAmount = view.findViewById(R.id.tvTopUpPendingAmount);
         btnClaimTopUp = view.findViewById(R.id.btnClaimTopUp);
@@ -263,7 +259,6 @@ public class SecurityOptLabFragment extends Fragment {
             }
         });
 
-        view.findViewById(R.id.btnCopyTopUpId).setOnClickListener(v -> copyTopUpId());
         int[][] quick = {
                 {R.id.btnTopUpQuick50, 50_000}, {R.id.btnTopUpQuick100, 100_000},
                 {R.id.btnTopUpQuick200, 200_000}, {R.id.btnTopUpQuick500, 500_000}
@@ -291,19 +286,6 @@ public class SecurityOptLabFragment extends Fragment {
         btnFilterCredit.setOnClickListener(v -> setHistoryFilter(FILTER_CREDIT));
         btnFilterDebit.setOnClickListener(v -> setHistoryFilter(FILTER_DEBIT));
         btnRefreshWalletHistory.setOnClickListener(v -> loadWalletTransactions());
-    }
-
-    private void copyTopUpId() {
-        String id = getCurrentStudentId();
-        if (id.isEmpty()) {
-            Toast.makeText(requireContext(), StudentCardRecord.NO_PROFILE_MESSAGE, Toast.LENGTH_LONG).show();
-            return;
-        }
-        ClipboardManager cm = (ClipboardManager) requireContext().getSystemService(Context.CLIPBOARD_SERVICE);
-        if (cm != null) {
-            cm.setPrimaryClip(ClipData.newPlainText("Mã nạp tiền", id));
-            Toast.makeText(requireContext(), "Đã sao chép mã " + id, Toast.LENGTH_SHORT).show();
-        }
     }
 
     // ---------------------------------------------------------------- online top-up (bank transfer)
@@ -633,7 +615,6 @@ public class SecurityOptLabFragment extends Fragment {
         currentLiveBalance = (rec != null) ? rec.getWalletBalance() : 0;
 
         tvWalletAccountNumber.setText("Số tài khoản: " + (id.isEmpty() ? "—" : id));
-        tvTopUpStudentId.setText(id.isEmpty() ? "—" : id);
         tvWalletOwnerInfo.setText("Chủ ví: " + name);
         renderBalanceText();
     }
@@ -1558,7 +1539,7 @@ public class SecurityOptLabFragment extends Fragment {
 
         String party = (tx.getCounterparty() != null && !tx.getCounterparty().isEmpty())
                 ? tx.getCounterparty()
-                : (credit ? "Quầy Tài vụ" : "Điểm thanh toán");
+                : (credit ? "Nạp tiền vào ví" : "Điểm thanh toán");
         String ref = (tx.getTxRef() != null && !tx.getTxRef().isEmpty())
                 ? tx.getTxRef()
                 : WalletTxRef.of(tx.getStudentId(), tx.isCredit(), tx.getAmount(), tx.getTimestampSeconds());
@@ -1618,7 +1599,7 @@ public class SecurityOptLabFragment extends Fragment {
                 : WalletTxRef.of(tx.getStudentId(), tx.isCredit(), tx.getAmount(), tx.getTimestampSeconds());
         String party = (tx.getCounterparty() != null && !tx.getCounterparty().isEmpty())
                 ? tx.getCounterparty()
-                : (tx.isCredit() ? "Quầy Tài vụ" : "Điểm thanh toán");
+                : (tx.isCredit() ? "Nạp tiền vào ví" : "Điểm thanh toán");
 
         SmartDialog.create(requireContext())
                 .icon(tx.isCredit() ? R.drawable.ic_add : R.drawable.ic_nav_wallet,

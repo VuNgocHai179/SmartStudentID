@@ -2,7 +2,6 @@ const ADM_DEPTS=['An toàn thông tin','Công nghệ thông tin','Điện tử v
 const ADM_REASONS=['Mất thẻ','Hỏng chip vật lý','Thôi học / Tốt nghiệp','Nghi ngờ giả mạo / Khác'];
 const ADM_STATUS={ACTIVE:['Hoạt động','adm-st-ok'],PIN_LOCKED:['Khóa PIN','adm-st-warn'],REVOKED:['Thu hồi','adm-st-bad'],EXPIRED:['Hết hạn','adm-st-wait']};
 const ADM_ACTIONS={ADMIN_LOGIN:'Đăng nhập quản trị',ADMIN_LOGOUT:'Đăng xuất quản trị',CHANGE_ADMIN_PASSWORD:'Đổi mật khẩu quản trị',CREATE_ADMIN_ACCOUNT:'Tạo tài khoản cán bộ',ISSUE_CARD:'Phát hành thẻ',UPDATE_CARD:'Cập nhật thông tin thẻ',UPSERT_CARD:'Cập nhật thông tin thẻ',RSA_AUTH_FAILED:'Đăng nhập thẻ thất bại',REISSUE_CARD:'Cấp lại thẻ',REISSUE:'Cấp lại thẻ',REVOKE_CARD:'Thu hồi thẻ',LOCK_BY_PUK:'Khóa thẻ bằng PUK',ADMIN_REAUTH_FAILED:'Xác nhận mật khẩu quản trị thất bại',UNBLOCK_BY_PUK:'Mở khóa bằng PUK',STUDENT_PIN_CHANGED:'Sinh viên đổi PIN',VERIFY_IDENTITY_QR:'Xác thực QR định danh',ADMIN_TOPUP:'Nạp tiền tại quầy',WALLET_CREDIT:'Nạp tiền vào ví',WALLET_DEBIT:'Thanh toán bằng ví',BORROW_BOOK:'Mượn sách',RETURN_BOOK:'Trả sách',OPEN_ATT_SESSION:'Mở phiên điểm danh',CLOSE_ATT_SESSION:'Đóng phiên điểm danh',PIN_RESET_OTP_SENT:'Gửi mã OTP đặt lại PIN',PIN_RESET_BY_OTP:'Sinh viên đặt lại PIN Thẻ SV (OTP)',WALLET_PIN_RESET_BY_OTP:'Sinh viên đặt lại PIN Ví (OTP)',EMAIL_CHANGE_OTP_SENT:'Gửi mã xác minh email mới',EMAIL_CHANGED:'Sinh viên đổi email nhận mã',ONLINE_TOPUP_PAID:'Đã nhận tiền nạp online',ONLINE_TOPUP_APPLIED:'Nạp online vào thẻ',ONLINE_TOPUP_RECONCILED:'Đối soát nạp online',BANK_PAYMENT_PAID:'Đã nhận chuyển khoản thanh toán',BANK_TRANSFER_REVIEW:'Chuyển khoản cần xử lý thủ công'};
-const ADM_MAX_BALANCE=50000000;
 let admCards=[]; let admDetail=null; let admIssueAvatarB64=''; let admIssueHasPhoto=false; let admEditAvatarB64='';
 function admMoney(n){return Number(n||0).toLocaleString('vi-VN')+' đ';}
 function admTime(s){if(!s||s<=0)return '--';const d=new Date(s*1000);const p=n=>String(n).padStart(2,'0');return p(d.getDate())+'/'+p(d.getMonth()+1)+'/'+d.getFullYear()+' '+p(d.getHours())+':'+p(d.getMinutes());}
@@ -73,7 +72,6 @@ function admRenderDetail(){
   const c=admDetail.card;const st=c.cardStatus;const revoked=st==='REVOKED';const expired=st==='EXPIRED';
   const kv=(k,v)=>`<div><div class='lbl'>${k}</div><div class='adm-v'>${v}</div></div>`;
   const acts=[];
-  if(!revoked&&!expired)acts.push(`<button class='btn-primary btn-sm' onclick='admShowTopup()'>Nạp tiền</button>`);
   if(!revoked)acts.push(`<button class='btn-soft btn-sm' onclick='admShowEdit()'>Sửa thông tin</button>`);
   if(!revoked)acts.push(`<button class='btn-soft btn-sm' onclick='admShowPuk()'>Khóa / mở khóa bằng PUK</button>`);
   acts.push(`<button class='btn-soft btn-sm' onclick='admShowReissue()'>Cấp lại thẻ</button>`);
@@ -97,23 +95,6 @@ async function admAfter(res,okMsg){
   const sid=admDetail?admDetail.card.studentId:'';
   admToast((res.data&&res.data.message)||okMsg,true);
   await admLoadCards();if(sid)await admOpenCard(sid);return true;
-}
-function admShowTopup(){
-  const c=admDetail.card;
-  admSetAction(`<h4>Nạp tiền vào ví</h4><div class='panel-sub'>Số dư hiện tại: ${admMoney(c.walletBalance)} · tối đa ${admMoney(ADM_MAX_BALANCE)}</div>
-  <div class='adm-presets'>${[50000,100000,200000,500000].map(v=>`<button class='btn-soft btn-sm' onclick="document.getElementById('admTopAmount').value=${v}">${admMoney(v)}</button>`).join('')}</div>
-  <div class='adm-grid'><label class='field'>Số tiền (đ)<input id='admTopAmount' class='ctl' type='number' min='1000' step='1000'/></label>
-  <label class='field'>PIN Ví (chỉ cần khi thẻ thật trên đầu đọc PC/SC)<input id='admTopPin' class='ctl' type='password' inputmode='numeric' maxlength='6'/></label>
-  <label class='field full'>Ghi chú<input id='admTopNote' class='ctl' maxlength='120' value='Nạp tiền mặt tại quầy quản trị'/></label></div>
-  <div class='adm-act-row'><button class='btn-primary' onclick='admDoTopup(this)'>Xác nhận nạp</button></div><div id='admActionMsg'></div>`);
-}
-async function admDoTopup(btn){
-  const c=admDetail.card;const amount=Number(admVal('admTopAmount'));const pin=admVal('admTopPin');
-  if(!(Number.isInteger(amount)&&amount>=1000&&amount<=ADM_MAX_BALANCE&&amount%1000===0))return admActionMsg('Số tiền phải từ 1.000 đến 50.000.000 đ và là bội số của 1.000.',false);
-  if(Number(c.walletBalance||0)+amount>ADM_MAX_BALANCE)return admActionMsg('Số dư sau khi nạp sẽ vượt quá '+admMoney(ADM_MAX_BALANCE)+'.',false);
-  if(pin&&!/^[0-9]{6}$/.test(pin))return admActionMsg('PIN Ví gồm đúng 6 chữ số.',false);
-  const res=await admBusy(btn,()=>admPost('/api/cards/topup',{studentId:c.studentId,amount:amount,note:admVal('admTopNote'),walletPin:pin}));
-  await admAfter(res,'Đã nạp '+admMoney(amount)+' cho '+c.studentId+'.');
 }
 function admShowEdit(){
   const c=admDetail.card;admEditAvatarB64='';
@@ -239,21 +220,20 @@ async function admPickIssueAvatar(input){
 }
 function admResetIssue(){
   ['admIssueSid','admIssueName','admIssueDob','admIssueClass','admIssueEmail'].forEach(id=>{document.getElementById(id).value='';});
-  document.getElementById('admIssueBalance').value='0';document.getElementById('admIssueFile').value='';
+  document.getElementById('admIssueFile').value='';
   document.getElementById('admIssueResult').innerHTML='';admIssueHasPhoto=false;admIssuePlaceholder();
 }
 function admInitIssueForm(){const dobEl=document.getElementById('admIssueDob');if(dobEl){const b=admDobBounds();dobEl.min=b.min;dobEl.max=b.max;}const sel=document.getElementById('admIssueDept');if(sel&&!sel.options.length)sel.innerHTML=admDeptOptions('');if(!admIssueAvatarB64)admIssuePlaceholder();}
 async function admDoIssue(btn){
   const out=document.getElementById('admIssueResult');const bad=t=>{out.innerHTML=admNote(t,'bad');};
-  const sid=admVal('admIssueSid');const name=admVal('admIssueName');const dobIso=admVal('admIssueDob');const cls=admVal('admIssueClass');const bal=Number(admVal('admIssueBalance')||'0');
+  const sid=admVal('admIssueSid');const name=admVal('admIssueName');const dobIso=admVal('admIssueDob');const cls=admVal('admIssueClass');
   if(!/^[A-Za-z0-9_-]{4,20}$/.test(sid))return bad('Mã sinh viên dài 4-20 ký tự (chữ, số, _ hoặc -).');
   if(name.length<2)return bad('Vui lòng nhập họ tên.');
   const dobErr=admDobError(dobIso);if(dobErr)return bad(dobErr);const dob=admIsoToDob(dobIso);
   if(!cls)return bad('Vui lòng nhập lớp.');
-  if(!(Number.isInteger(bal)&&bal>=0&&bal<=ADM_MAX_BALANCE&&bal%1000===0))return bad('Số dư ban đầu từ 0 đến 50.000.000 đ và là bội số của 1.000.');
   if(!admIssueAvatarB64)await admIssuePlaceholder();
   out.innerHTML=admNote('Đang tạo thẻ ảo mới...','info');
-  const res=await admBusy(btn,()=>admPost('/api/admin/cards/issue',{studentId:sid,fullName:name,dob:dob,className:cls,department:admVal('admIssueDept'),initialBalance:bal,email:admVal('admIssueEmail'),avatarBase64:admIssueAvatarB64,target:'VIRTUAL'}));
+  const res=await admBusy(btn,()=>admPost('/api/admin/cards/issue',{studentId:sid,fullName:name,dob:dob,className:cls,department:admVal('admIssueDept'),email:admVal('admIssueEmail'),avatarBase64:admIssueAvatarB64,target:'VIRTUAL'}));
   if(!admSucceeded(res))return bad(admMsg(res,'Phát hành thẻ thất bại.'));
   out.innerHTML=admNote(admMsg(res,'Đã phát hành thẻ '+sid+'. PIN mặc định 123456, sinh viên phải đổi PIN ở lần đăng nhập đầu.'),'ok');
   admToast('Đã phát hành thẻ '+sid+'.',true);admLoadCards();

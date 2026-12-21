@@ -529,8 +529,10 @@ public class DatabaseManager {
         return "KMA-" + year + "-" + sid + "-" + hex;
     }
 
-    /** Who a top-up came from when the row does not say: money only enters the wallet at the Finance desk. */
+    /** Who an old top-up came from when its row does not say: at that time cash was paid in at the Finance desk. */
     static final String DEFAULT_CREDIT_COUNTERPARTY = "Quầy Tài vụ";
+    /** Label of a newer top-up without a counterparty, e.g. one read from the chip before its order is reconciled. */
+    private static final String UNNAMED_CREDIT_COUNTERPARTY = "Nạp tiền vào ví";
     /** Made-up bank label older versions wrote into rows without a counterparty. */
     private static final String LEGACY_FAKE_BANK_COUNTERPARTY = "Vietcombank • *8829 (Napas 247)";
 
@@ -1209,23 +1211,12 @@ public class DatabaseManager {
                                                     boolean cardLocked, int trainingScore, int attendanceCount,
                                                     String modulusHex, String exponentHex, String cipherHex,
                                                     boolean createOnly) {
-        return upsertCardAtomic(studentId, fullName, dob, className, department, defaultPin,
-                cardLocked, trainingScore, attendanceCount,
-                modulusHex, exponentHex, cipherHex, createOnly, 0);
-    }
-
-    public static synchronized int upsertCardAtomic(String studentId, String fullName, String dob,
-                                                    String className, String department, String defaultPin,
-                                                    boolean cardLocked, int trainingScore, int attendanceCount,
-                                                    String modulusHex, String exponentHex, String cipherHex,
-                                                    boolean createOnly, int initialBalance) {
         if (studentId == null || studentId.trim().isEmpty()) return -2;
         String sid = studentId.trim();
         long nowSec = System.currentTimeMillis() / 1000L;
         long expiresAt = nowSec + 4L * 365L * 86400L;
         String newSerial = generateCardSerial(sid);
         String initialStatus = cardLocked ? "PIN_LOCKED" : "ACTIVE";
-        int safeInitBalance = Math.max(0, Math.min(50_000_000, initialBalance));
         String effectivePin = (defaultPin != null && !defaultPin.isEmpty()) ? defaultPin : getCardDefaultPin(sid);
 
         try (Connection conn = getConnection()) {
@@ -1287,7 +1278,7 @@ public class DatabaseManager {
                 ps.setString(10, modulusHex != null ? modulusHex : "");
                 ps.setString(11, exponentHex != null ? exponentHex : "");
                 ps.setString(12, cipherHex != null ? cipherHex : "");
-                ps.setInt(13, safeInitBalance);
+                ps.setInt(13, 0); // money enters the wallet only through a paid top-up order
                 ps.setString(14, newSerial);
                 ps.setString(15, initialStatus);
                 ps.setLong(16, nowSec);
@@ -1295,21 +1286,6 @@ public class DatabaseManager {
                 // A new card still on the factory PIN must change it at first login; edits keep the flag.
                 ps.setInt(18, "123456".equals(effectivePin) ? 1 : 0);
                 ps.executeUpdate();
-            }
-
-            if (canonicalExistingId == null && safeInitBalance > 0) {
-                String txRef = generateBankTxRef(effectiveId, true, nowSec, safeInitBalance);
-                try (PreparedStatement wps = conn.prepareStatement(
-                        "INSERT INTO wallet_transactions (student_id, tx_type, amount, balance_before, balance_after, "
-                                + "tx_ref, counterparty, description, timestamp_seconds, rsa_signature_hex, verified_by_server) "
-                                + "VALUES (?, 'CREDIT', ?, 0, ?, ?, 'Quầy giao dịch - Phát hành thẻ', 'Nạp tiền khởi tạo ví tại quầy', ?, '', 1)")) {
-                    wps.setString(1, effectiveId);
-                    wps.setInt(2, safeInitBalance);
-                    wps.setInt(3, safeInitBalance);
-                    wps.setString(4, txRef);
-                    wps.setLong(5, nowSec);
-                    wps.executeUpdate();
-                }
             }
 
             int existingEnrollments = 0;
@@ -1713,137 +1689,6 @@ public class DatabaseManager {
         }
     }
 
-    public static class TopUpResult {
-        public final boolean ok;
-        public final int httpStatus;
-        public final String errorCode;
-        public final String message;
-        public final String studentId;
-        public final int balanceBefore;
-        public final int balanceAfter;
-        public final String txRef;
-
-        TopUpResult(boolean ok, int httpStatus, String errorCode, String message,
-                    String studentId, int balanceBefore, int balanceAfter, String txRef) {
-            this.ok = ok;
-            this.httpStatus = httpStatus;
-            this.errorCode = errorCode;
-            this.message = message;
-            this.studentId = studentId;
-            this.balanceBefore = balanceBefore;
-            this.balanceAfter = balanceAfter;
-            this.txRef = txRef;
-        }
-    }
-
-    /**
-     * Performs an authoritative Admin Counter Cash-In top-up in an ACID transaction.
-     */
-    public static synchronized TopUpResult topUpCardWallet(String studentId, int amount, String note,
-                                                           String adminUsername, String adminRole) {
-        if (studentId == null || studentId.trim().isEmpty()) {
-            return new TopUpResult(false, 400, "MISSING_STUDENT_ID", "Thiếu mã sinh viên.", "", 0, 0, "");
-        }
-        if (!isValidCounterTopUpAmount(amount)) {
-            return new TopUpResult(false, 400, "INVALID_AMOUNT", COUNTER_TOPUP_AMOUNT_MESSAGE,
-                    studentId.trim(), 0, 0, "");
-        }
-        long nowSec = System.currentTimeMillis() / 1000L;
-        try (Connection conn = getConnection()) {
-            conn.setAutoCommit(false);
-            String canonicalId = null;
-            int balanceBefore = 0;
-            String rawStatus = "ACTIVE";
-            long expiresAt = 0;
-            try (PreparedStatement sel = conn.prepareStatement(
-                    "SELECT student_id, COALESCE(wallet_balance, 0) AS wallet_balance, "
-                            + "COALESCE(card_status, 'ACTIVE') AS card_status, COALESCE(expires_at, 0) AS expires_at "
-                            + "FROM cards WHERE LOWER(student_id) = LOWER(?) LIMIT 1")) {
-                sel.setString(1, studentId.trim());
-                try (ResultSet rs = sel.executeQuery()) {
-                    if (rs.next()) {
-                        canonicalId = rs.getString("student_id");
-                        balanceBefore = rs.getInt("wallet_balance");
-                        rawStatus = rs.getString("card_status");
-                        expiresAt = rs.getLong("expires_at");
-                    }
-                }
-            }
-            if (canonicalId == null) {
-                conn.rollback();
-                return new TopUpResult(false, 404, "CARD_NOT_FOUND", "Không tìm thấy thẻ sinh viên " + studentId + ".",
-                        studentId.trim(), 0, 0, "");
-            }
-            if ("REVOKED".equalsIgnoreCase(rawStatus)) {
-                conn.rollback();
-                return new TopUpResult(false, 403, "CARD_REVOKED", "Thẻ đã bị thu hồi, không thể nạp tiền.",
-                        canonicalId, balanceBefore, balanceBefore, "");
-            }
-            if ("EXPIRED".equalsIgnoreCase(rawStatus) || (expiresAt > 0 && nowSec > expiresAt)) {
-                conn.rollback();
-                return new TopUpResult(false, 403, "CARD_EXPIRED", "Thẻ đã hết hạn sử dụng, không thể nạp tiền.",
-                        canonicalId, balanceBefore, balanceBefore, "");
-            }
-            long projected = (long) balanceBefore + amount;
-            if (projected > 50_000_000L) {
-                conn.rollback();
-                return new TopUpResult(false, 400, "OVER_LIMIT", "Số dư sau nạp vượt hạn mức 50.000.000 đ.",
-                        canonicalId, balanceBefore, balanceBefore, "");
-            }
-            int balanceAfter = (int) projected;
-            String actor = (adminUsername != null && !adminUsername.isEmpty()) ? adminUsername : "admin";
-            String role = (adminRole != null && !adminRole.isEmpty()) ? adminRole : ADMIN_ROLE;
-            // The reference is derived from SID|CREDIT|amount|ts (the app derives the same one), so two equal
-            // top-ups of one card must not share a second: move this one past the latest equal credit.
-            long txTs = nowSec;
-            try (PreparedStatement last = conn.prepareStatement(
-                    "SELECT MAX(timestamp_seconds) FROM wallet_transactions "
-                            + "WHERE student_id = ? AND tx_type = 'CREDIT' AND amount = ?")) {
-                last.setString(1, canonicalId);
-                last.setInt(2, amount);
-                try (ResultSet rs = last.executeQuery()) {
-                    if (rs.next() && rs.getObject(1) != null) txTs = Math.max(txTs, rs.getLong(1) + 1);
-                }
-            }
-            String txRef = generateBankTxRef(canonicalId, true, txTs, amount);
-            String cleanNote = (note != null && !note.trim().isEmpty())
-                    ? note.trim()
-                    : "Nạp tiền mặt tại quầy quản trị";
-            String counterparty = "Quầy giao dịch - " + actor;
-
-            try (PreparedStatement upd = conn.prepareStatement(
-                    "UPDATE cards SET wallet_balance = ?, updated_at = CURRENT_TIMESTAMP WHERE student_id = ?")) {
-                upd.setInt(1, balanceAfter);
-                upd.setString(2, canonicalId);
-                upd.executeUpdate();
-            }
-            try (PreparedStatement insTx = conn.prepareStatement(
-                    "INSERT INTO wallet_transactions (student_id, tx_type, amount, balance_before, balance_after, "
-                            + "tx_ref, counterparty, description, timestamp_seconds, rsa_signature_hex, verified_by_server) "
-                            + "VALUES (?, 'CREDIT', ?, ?, ?, ?, ?, ?, ?, '', 1)")) {
-                insTx.setString(1, canonicalId);
-                insTx.setInt(2, amount);
-                insTx.setInt(3, balanceBefore);
-                insTx.setInt(4, balanceAfter);
-                insTx.setString(5, txRef);
-                insTx.setString(6, counterparty);
-                insTx.setString(7, cleanNote);
-                insTx.setLong(8, txTs);
-                insTx.executeUpdate();
-            }
-            insertAdminAuditLogInternal(conn, actor, role, "ADMIN_TOPUP", canonicalId,
-                    "Nạp " + formatVnd(amount) + " tại quầy: " + cleanNote);
-
-            conn.commit();
-            return new TopUpResult(true, 200, "", "Nạp tiền tại quầy thành công!",
-                    canonicalId, balanceBefore, balanceAfter, txRef);
-        } catch (Exception e) {
-            System.err.println("[SQLite DB] Error topping up wallet: " + e.getMessage());
-            return new TopUpResult(false, 500, "DB_ERROR", "Máy chủ không lưu được giao dịch nạp tiền.",
-                    studentId.trim(), 0, 0, "");
-        }
-    }
-
     /**
      * Records an RSA-signed E-Wallet transaction (CREDIT / DEBIT) and atomically updates `cards.wallet_balance`.
      * A receipt that is already stored only gets its description and metadata refreshed; see the full overload.
@@ -1868,12 +1713,6 @@ public class DatabaseManager {
     static final int TOPUP_ORDER_MAX_AMOUNT = 5_000_000;
     static final int TOPUP_ORDER_STEP = 1_000;
 
-    static final String COUNTER_TOPUP_AMOUNT_MESSAGE = "Số tiền nạp phải là bội số của 1.000 đ, từ 1.000 đến 50.000.000 đ.";
-
-    /** Counter top-ups move cash, so like online orders they go in whole steps of 1.000 đ, up to the wallet limit. */
-    public static boolean isValidCounterTopUpAmount(int amount) {
-        return amount >= TOPUP_ORDER_STEP && amount <= 50_000_000 && amount % TOPUP_ORDER_STEP == 0;
-    }
     static final int TOPUP_ORDER_MAX_OPEN = 3;
     static final long TOPUP_ORDER_TTL_SECONDS = 15 * 60L;
     static final String TOPUP_ORDER_ID_PATTERN = "[A-HJ-NP-Z2-9]{12}";
@@ -2368,7 +2207,7 @@ public class DatabaseManager {
                 ? txRef.trim() : generateBankTxRef(sid, isCredit, ts, amount));
         String party = isChipPlaceholder ? "" : ((counterparty != null && !counterparty.trim().isEmpty())
                 ? counterparty.trim()
-                : (isCredit ? DEFAULT_CREDIT_COUNTERPARTY : "POS Dịch vụ Smart Campus"));
+                : (isCredit ? UNNAMED_CREDIT_COUNTERPARTY : "POS Dịch vụ Smart Campus"));
 
         int resolvedBalanceBefore = balanceBefore;
         if (resolvedBalanceBefore <= 0) {
@@ -2509,7 +2348,7 @@ public class DatabaseManager {
                     }
                     String rowParty = rs.getString("counterparty");
                     if (rowParty == null || rowParty.trim().isEmpty()) {
-                        rowParty = isCredit ? DEFAULT_CREDIT_COUNTERPARTY : "POS Dịch vụ Smart Campus";
+                        rowParty = isCredit ? UNNAMED_CREDIT_COUNTERPARTY : "POS Dịch vụ Smart Campus";
                     }
                     String rowDesc = rs.getString("description");
                     if (rowDesc == null || rowDesc.trim().isEmpty()) {

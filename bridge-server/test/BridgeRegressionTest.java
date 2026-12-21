@@ -312,37 +312,77 @@ public class BridgeRegressionTest {
                 assertTrue("new key", !key.equals(apdu("8013010000")));
             }
         });
-        check("counter top-up credits the chip on the reader and stores its receipt", () -> {
+        check("there is no counter top-up: the endpoint, its console form and the opening balance are gone", () -> {
+            newCard("123456", false);
+            mount(SID, INFO);
+            String before = balance();
+            String chipBefore = String.valueOf(card.walletBalance);
+            String admin = pukAdminToken();
+            assertHas(http("POST", "/api/cards/topup", "{\"studentId\":\"" + SID
+                    + "\",\"amount\":50000,\"walletPin\":\"123456\"}", admin), "404|");
+            assertEquals(before, balance());
+            assertEquals(chipBefore, String.valueOf(card.walletBalance));
+            String html = (String) call("buildPcLoaderHtml");
+            for (String gone : new String[]{"/api/cards/topup", "admShowTopup", "admDoTopup", "admIssueBalance", "initialBalance"}) {
+                assertTrue("web console still has " + gone, !html.contains(gone));
+            }
+            // Edge: an old console page that still sends an opening balance gets an empty wallet, not free money
+            exec("DELETE FROM wallet_transactions WHERE student_id = '" + SID + "'");
+            exec("DELETE FROM cards WHERE student_id = '" + SID + "'");
+            assertHas(http("POST", "/api/admin/cards/issue", "{\"studentId\":\"" + SID
+                    + "\",\"fullName\":\"Nguyễn Văn An\",\"dob\":\"15/08/2003\",\"className\":\"CT7C\",\"department\":\"CNTT\","
+                    + "\"initialBalance\":120000,\"target\":\"VIRTUAL\"}", admin), "200|");
+            assertEquals("0", balance());
+            assertEquals("0", String.valueOf(card.walletBalance));
+            assertEquals("0", query("SELECT COUNT(*) FROM wallet_transactions WHERE student_id = '" + SID
+                    + "' AND tx_type = 'CREDIT'"));
+        });
+        check("a paid order credits the chip on the PC/SC reader and stores its receipt", () -> {
             FakeReader reader = insertChip(200000);
-            assertEquals("200|250000", topUp(50000, "123456"));
+            String id = paidOrder(50000);
+            assertHas(claim("123456"), "200|", id, "\"balanceAfter\":250000");
             assertEquals("250000", String.valueOf(reader.chip.walletBalance));
             assertEquals("250000", balance());
             assertEquals("1", count("wallet_transactions"));
+            assertEquals("APPLIED", orderStatus(id));
         });
-        check("counter top-up with a missing or wrong wallet PIN changes nothing", () -> {
+        check("a paid order with a missing or wrong wallet PIN changes nothing on the chip", () -> {
             FakeReader reader = insertChip(200000);
-            assertEquals("400|WALLET_PIN_REQUIRED", topUp(50000, ""));
-            assertEquals("400|WALLET_PIN_REQUIRED", topUp(50000, "12345"));
-            assertEquals("400|WALLET_PIN_REQUIRED", topUp(50000, "1234567"));
+            String id = paidOrder(50000);
+            for (String malformed : new String[]{"", "12345", "1234567"}) {
+                assertHas(claim(malformed), "400|", "WALLET_PIN_REQUIRED");
+            }
             assertEquals("3", String.valueOf(reader.chip.walletPinTries));
-            assertEquals("403|WALLET_PIN_WRONG", topUp(50000, "000000"));
+            assertHas(claim("000000"), "403|", "WALLET_PIN_WRONG");
             assertEquals("200000", String.valueOf(reader.chip.walletBalance));
             assertEquals("500000", balance());
             assertEquals("0", count("wallet_transactions"));
+            assertEquals("PAID", orderStatus(id));
         });
-        check("counter top-up refuses another student's chip", () -> {
+        check("a paid order is not put on a chip that is not the registered card of the student", () -> {
             FakeReader reader = insertChip(200000);
+            String id = paidOrder(50000);
             storeForeignKey(SID);
-            assertEquals("409|CARD_MISMATCH", topUp(50000, "123456"));
+            assertHas(claim("123456"), "409|", "CARD_NOT_ON_READER");
             assertEquals("200000", String.valueOf(reader.chip.walletBalance));
             assertEquals("500000", balance());
+            assertEquals("PAID", orderStatus(id));
         });
-        check("counter top-up reports an unknown result when the reader is lost during the credit", () -> {
+        check("a paid order whose credit loses the reader is unknown, then credited once when the card is back", () -> {
             FakeReader reader = insertChip(200000);
+            String id = paidOrder(50000);
             reader.failAtIns = 0x40;
-            assertEquals("502|RESULT_UNKNOWN", topUp(50000, "123456"));
+            assertHas(claim("123456"), "502|", "RESULT_UNKNOWN");
             assertEquals("500000", balance());
             assertEquals("0", count("wallet_transactions"));
+            assertEquals("UNKNOWN", orderStatus(id));
+            reader.failAtIns = -1;
+            insert(reader);
+            assertHas(claim("123456"), "200|", id);
+            assertEquals("250000", String.valueOf(reader.chip.walletBalance));
+            assertEquals("APPLIED", orderStatus(id));
+            assertHas(claim("123456"), "200|", "Không có khoản");
+            assertEquals("250000", String.valueOf(reader.chip.walletBalance));
         });
         check("a command lost by the reader is not run on the virtual card instead", () -> {
             FakeReader reader = insertChip(200000);
@@ -719,7 +759,7 @@ public class BridgeRegressionTest {
             assertHas(html, "id='tab-manage'", "id='tab-issue'", "id='tab-audit'",
                     "id='tab-btn-manage'", "id='btnWebChangePw'",
                     "/api/admin/cards/issue", "/api/admin/cards/update", "/api/admin/cards/puk",
-                    "/api/admin/cards/reissue", "/api/cards/topup", "/api/cards/revoke",
+                    "/api/admin/cards/reissue", "/api/cards/revoke",
                     "/api/cards/detail", "/api/audit-logs",
                     "/api/admin/change-password", "UNLOCK_WALLET");
             assertHas(html, "if(role==='ADMIN') return ['cards','manage','issue','audit','chip'");
@@ -1238,9 +1278,8 @@ public class BridgeRegressionTest {
             assertTrue("locked", DatabaseManager.lockCardByPuk(SID, "admin", "ADMIN"));
             assertTrue("revoked", DatabaseManager.revokeCard(SID, "lost", "admin", "ADMIN"));
             assertTrue("reissued", DatabaseManager.reissueCard(SID, "", "", "", "", "", "admin", "ADMIN") != null);
-            assertTrue("topped up", DatabaseManager.topUpCardWallet(SID, 1000, "", "admin", "ADMIN").ok);
             String logs = DatabaseManager.getAuditLogsJson(SID, 50);
-            assertEquals("4", String.valueOf(logs.split("\"actionType\"", -1).length - 1));
+            assertEquals("3", String.valueOf(logs.split("\"actionType\"", -1).length - 1));
         });
         check("SQLite explorer lists all tables and browses schema and rows", () -> {
             walletCard(500000);
@@ -1331,7 +1370,7 @@ public class BridgeRegressionTest {
             assertEquals(INFO, new String(bytes(decryptedHex.substring(0, decryptedHex.length() - 4)), StandardCharsets.UTF_8));
         });
 
-        check("the web console issues a new card onto the virtual reader with its photo and opening balance", () -> {
+        check("the web console issues a new card onto the virtual reader with its photo and an empty wallet", () -> {
             newCard("123456", false);
             exec("DELETE FROM cards WHERE student_id = '" + SID + "'");
             clearAudit();
@@ -1339,10 +1378,10 @@ public class BridgeRegressionTest {
             Arrays.fill(photo, (byte) 5);
             String b64 = java.util.Base64.getEncoder().encodeToString(photo);
             String info = SID + "|Nguyễn Văn An|15/08/2003|CT7C|Công nghệ thông tin";
-            assertHas(issue("Nguyễn Văn An", "15/08/2003", 120000, b64), "200|", "\"ok\":true");
+            assertHas(issue("Nguyễn Văn An", "15/08/2003", b64), "200|", "\"ok\":true");
             assertEquals("Nguyễn Văn An|15/08/2003|CT7C|Công nghệ thông tin", profileRow());
             assertEquals("123456|85|0|0|ACTIVE", row());
-            assertEquals("120000", balance());
+            assertEquals("0", balance());
             assertEquals(b64, DatabaseManager.getCardAvatarBase64(SID));
             assertEquals(SID, card.activeCardId);
             assertTrue("issued card is not a blank any more", !card.ephemeralIssuance);
@@ -1352,13 +1391,13 @@ public class BridgeRegressionTest {
             assertEquals(info, text(apdu("8021000000")));
             assertSw("9000", apdu(SELECT_WALLET));
             assertSw("9000", apdu("8010000006313233343536"));
-            assertEquals("0001D4C09000", apdu("8042000000"));
+            assertEquals("000000009000", apdu("8042000000"));
             assertEquals("1", String.valueOf(DatabaseManager.getAuditLogsJson(SID, 50).split("ISSUE_CARD", -1).length - 1));
         });
         check("issuance gives every card its own PUK and the old shared 88888888 no longer unblocks it", () -> {
             newCard("123456", false);
             exec("DELETE FROM cards WHERE student_id = '" + SID + "'");
-            String issued = issue("Nguyễn Văn An", "15/08/2003", 0, "");
+            String issued = issue("Nguyễn Văn An", "15/08/2003", "");
             assertHas(issued, "200|");
             String own = DatabaseManager.getCardPuk(SID);
             assertTrue("8-digit PUK " + own, own != null && own.matches("[0-9]{8}"));
@@ -1534,9 +1573,9 @@ public class BridgeRegressionTest {
             newCard("123456", false);
             exec("DELETE FROM cards WHERE student_id = '" + SID + "'");
             String mounted = card.activeCardId;
-            assertHas(issueTo("NFC", "Nguyễn Văn An", "15/08/2003", 0, ""), "400|", "Nơi ghi thẻ không hợp lệ");
+            assertHas(issueTo("NFC", "Nguyễn Văn An", "15/08/2003", ""), "400|", "Nơi ghi thẻ không hợp lệ");
             // Omitted or empty target defaults to a new virtual card
-            assertHas(issueTo("", "Nguyễn Văn An", "15/08/2003", 0, ""), "200|", "thẻ ảo mới");
+            assertHas(issueTo("", "Nguyễn Văn An", "15/08/2003", ""), "200|", "thẻ ảo mới");
             assertEquals(SID, card.activeCardId);
             assertTrue("issued card is not a blank any more", !card.ephemeralIssuance);
             exec("DELETE FROM cards WHERE student_id = '" + SID + "'");
@@ -1547,7 +1586,7 @@ public class BridgeRegressionTest {
             // PC/SC chosen with no PC/SC reader: no virtual card is made in its place
             exec("DELETE FROM cards WHERE student_id = '" + SID + "'");
             mounted = card.activeCardId;
-            assertHas(issueTo("PCSC", "Nguyễn Văn An", "15/08/2003", 0, ""), "409|", "Chưa có thẻ trắng trên đầu đọc PC/SC");
+            assertHas(issueTo("PCSC", "Nguyễn Văn An", "15/08/2003", ""), "409|", "Chưa có thẻ trắng trên đầu đọc PC/SC");
             assertTrue("no DB row", !DatabaseManager.cardExists(SID));
             assertEquals(mounted, card.activeCardId);
             assertTrue("no blank virtual card", !card.ephemeralIssuance);
@@ -1555,14 +1594,14 @@ public class BridgeRegressionTest {
             FakeReader r = insertChip(0);
             mounted = card.activeCardId;
             String chipKey = r.chip.rsaKeyPair.getPublic().toString();
-            assertHas(issueTo("VIRTUAL", "Nguyễn Văn An", "15/08/2003", 0, ""), "409|", "Rút thẻ thật ra");
+            assertHas(issueTo("VIRTUAL", "Nguyễn Văn An", "15/08/2003", ""), "409|", "Rút thẻ thật ra");
             assertEquals(chipKey, r.chip.rsaKeyPair.getPublic().toString());
             assertEquals(mounted, card.activeCardId);
             // Edge: lower case still names a target, and a virtual card is made with no PC/SC reader
             pcsc().detach();
             field("virtualCardInserted").set(null, true);
             exec("DELETE FROM cards WHERE student_id = '" + SID + "'");
-            assertHas(issueTo("virtual", "Nguyễn Văn An", "15/08/2003", 10000, ""), "200|", "thẻ ảo mới");
+            assertHas(issueTo("virtual", "Nguyễn Văn An", "15/08/2003", ""), "200|", "thẻ ảo mới");
             assertEquals(SID, card.activeCardId);
             assertTrue("issued card is not a blank any more", !card.ephemeralIssuance);
             Method m = BridgeServer.class.getDeclaredMethod("buildPcLoaderHtml");
@@ -1574,32 +1613,30 @@ public class BridgeRegressionTest {
         check("the web console refuses a bad or duplicate new card before it touches the reader", () -> {
             newCard("123456", false);
             String mounted = card.activeCardId;
-            assertHas(issue("Nguyễn Văn An", "15/08/2003", 0, ""), "409|", "đã tồn tại");
+            assertHas(issue("Nguyễn Văn An", "15/08/2003", ""), "409|", "đã tồn tại");
             exec("DELETE FROM cards WHERE student_id = '" + SID + "'");
-            assertHas(issue("Nguyễn Văn An", "01/01/2020", 0, ""), "400|", "Ngày sinh");
-            assertHas(issue("Nguyễn Văn An", "31/02/2003", 0, ""), "400|", "Ngày sinh");
-            assertHas(issue("An 2", "15/08/2003", 0, ""), "400|", "Họ tên");
-            assertHas(issue("Nguyễn Văn An", "15/08/2003", 1500, ""), "400|", "bội số");
-            assertHas(issue("Nguyễn Văn An", "15/08/2003", 50_001_000, ""), "400|", "50.000.000");
+            assertHas(issue("Nguyễn Văn An", "01/01/2020", ""), "400|", "Ngày sinh");
+            assertHas(issue("Nguyễn Văn An", "31/02/2003", ""), "400|", "Ngày sinh");
+            assertHas(issue("An 2", "15/08/2003", ""), "400|", "Họ tên");
             String bigPhoto = java.util.Base64.getEncoder().encodeToString(new byte[8193]);
-            assertHas(issue("Nguyễn Văn An", "15/08/2003", 0, bigPhoto), "400|", "8 KB");
+            assertHas(issue("Nguyễn Văn An", "15/08/2003", bigPhoto), "400|", "8 KB");
             assertEquals("missing", row());
             assertEquals(mounted, card.activeCardId);
         });
-        check("the web console issues onto a blank PC/SC chip and gives it the opening balance", () -> {
+        check("the web console issues onto a blank PC/SC chip and empties its wallet", () -> {
             newCard("123456", false);
             exec("DELETE FROM cards WHERE student_id = '" + SID + "'");
             String mounted = card.activeCardId;
             FakeReader r = new FakeReader();
             r.chip.activeCardId = "";
             insert(r);
-            assertHas(issue("Nguyễn Văn An", "15/08/2003", 70000, ""), "200|");
-            assertEquals("70000", String.valueOf(r.chip.walletBalance));
-            assertEquals("70000", balance());
+            assertHas(issue("Nguyễn Văn An", "15/08/2003", ""), "200|");
+            assertEquals("0", String.valueOf(r.chip.walletBalance));
+            assertEquals("0", balance());
             assertEquals(SID + "|Nguyễn Văn An|15/08/2003|CT7C|Công nghệ thông tin", r.chip.activeInfoUtf8);
             assertEquals(SID, (String) call("readerStudentId"));
             assertEquals(mounted, card.activeCardId);
-            assertHas(issue("Nguyễn Văn An", "15/08/2003", 0, ""), "409|");
+            assertHas(issue("Nguyễn Văn An", "15/08/2003", ""), "409|");
         });
         check("the web console edits a card profile only with the right admin PUK", () -> {
             newCard("123456", false);
@@ -1705,7 +1742,7 @@ public class BridgeRegressionTest {
         check("issuing and reissuing never hand the card PUK to the web console", () -> {
             newCard("123456", false);
             exec("DELETE FROM cards WHERE student_id = '" + SID + "'");
-            String issued = issue("Nguyễn Văn An", "15/08/2003", 0, "");
+            String issued = issue("Nguyễn Văn An", "15/08/2003", "");
             assertHas(issued, "200|");
             String own = cardPuk();
             assertTrue("issue message hides the PUK", own.matches("[0-9]{8}") && !issued.contains(own) && !issued.contains("Mã PUK của thẻ"));
@@ -1751,7 +1788,7 @@ public class BridgeRegressionTest {
         check("the chip memory tab hides the PUK and PIN records of the virtual card", () -> {
             newCard("123456", false);
             exec("DELETE FROM cards WHERE student_id = '" + SID + "'");
-            assertHas(issue("Nguyễn Văn An", "15/08/2003", 0, ""), "200|");
+            assertHas(issue("Nguyễn Văn An", "15/08/2003", ""), "200|");
             mount(SID, SID + "|Nguyễn Văn An|15/08/2003|CT7C|Công nghệ thông tin");
             // The virtual chip stores its PUK record on the first PUK action
             assertHas(puk(cardPuk(), "LOCK"), "200|");
@@ -1774,32 +1811,21 @@ public class BridgeRegressionTest {
             }
             assertTrue("the card has a PUK record to hide", props.getProperty("campus.pukRecord", "").length() > 8 && checked > 0);
         });
-        check("WC-11: a top-up that is not a multiple of 1.000 d is refused on both paths", () -> {
-            newCard("123456", false);
-            mount(SID, INFO);
-            int before = walletBalance();
-            DatabaseManager.TopUpResult odd = DatabaseManager.topUpCardWallet(SID, 1500, "le", "admin", "ADMIN");
-            assertTrue("1.500 d refused", !odd.ok && odd.httpStatus == 400);
-            assertEquals("INVALID_AMOUNT", odd.errorCode);
-            assertTrue("999 d refused", !DatabaseManager.topUpCardWallet(SID, 999, "le", "admin", "ADMIN").ok);
-            assertEquals(String.valueOf(before), String.valueOf(walletBalance()));
-            java.lang.reflect.Method phys = BridgeServer.class.getDeclaredMethod("topUpPhysicalCard",
-                    String.class, int.class, String.class, String.class, String.class, String.class);
-            phys.setAccessible(true);
-            DatabaseManager.TopUpResult chip = (DatabaseManager.TopUpResult) phys.invoke(null, SID, 1500, "le", "123456", "admin", "ADMIN");
-            assertTrue("chip path refuses 1.500 d", !chip.ok && "INVALID_AMOUNT".equals(chip.errorCode));
-            // Edge: the smallest valid step still goes through
-            assertTrue("1.000 d accepted", DatabaseManager.topUpCardWallet(SID, 1000, "min", "admin", "ADMIN").ok);
-            assertEquals(String.valueOf(before + 1000), String.valueOf(walletBalance()));
-        });
-        check("WC-26: two equal counter top-ups in the same second get different references", () -> {
+        check("WC-26: equal paid orders credited in the same second get different references", () -> {
             newCard("123456", false);
             mount(SID, INFO);
             exec("DELETE FROM wallet_transactions WHERE student_id = '" + SID + "'");
-            String a = DatabaseManager.topUpCardWallet(SID, 20000, "a", "admin", "ADMIN").txRef;
-            String b = DatabaseManager.topUpCardWallet(SID, 20000, "b", "admin", "ADMIN").txRef;
-            String c = DatabaseManager.topUpCardWallet(SID, 20000, "c", "admin", "ADMIN").txRef;
-            assertTrue("refs differ: " + a + " " + b + " " + c, !a.equals(b) && !b.equals(c) && !a.equals(c));
+            exec("DELETE FROM topup_orders");
+            long now = System.currentTimeMillis() / 1000L;
+            java.util.Set<String> refs = new java.util.HashSet<>();
+            String[] ids = new String[3];
+            for (int i = 0; i < 3; i++) {
+                ids[i] = DatabaseManager.createTopUpOrder(SID, 20000, now).order.orderId;
+                BridgeServer.sandboxPayOrder(ids[i], now);
+            }
+            assertHas(claim("123456"), "200|", ids[0], ids[1], ids[2]);
+            for (String id : ids) refs.add(DatabaseManager.getTopUpOrder(id).txRef);
+            assertEquals("3", String.valueOf(refs.size()));
             // Edge: each ref still follows SID|CREDIT|amount|ts, the formula the app uses for chip entries
             try (Connection conn = DatabaseManager.getConnection();
                  PreparedStatement ps = conn.prepareStatement("SELECT tx_ref, timestamp_seconds FROM wallet_transactions "
@@ -2920,7 +2946,9 @@ public class BridgeRegressionTest {
             assertEquals(BankGateway.vietQr(BANK, 50000, "NAP " + id), new com.google.zxing.qrcode.QRCodeReader().decode(
                     new com.google.zxing.BinaryBitmap(new com.google.zxing.common.HybridBinarizer(
                             new com.google.zxing.RGBLuminanceSource(png.getWidth(), png.getHeight(), png.getRGB(0, 0,
-                                    png.getWidth(), png.getHeight(), null, 0, png.getWidth()))))).getText());
+                                    png.getWidth(), png.getHeight(), null, 0, png.getWidth())))),
+                    // A drawn picture, not a photo: without this ZXing misses about one clean code in three
+                    java.util.Map.of(com.google.zxing.DecodeHintType.PURE_BARCODE, true)).getText());
             assertHas(http("GET", "/bank/pay?order=%3Cscript%3E", null, null), "404|");
             assertTrue("still waiting", BankGateway.poll(BANK, statement(), now));
             // Out of the window of the order: the transfer has already happened, so it still counts
@@ -3552,13 +3580,20 @@ public class BridgeRegressionTest {
         return r.getKey() + "|" + r.getValue();
     }
 
-    private static String topUp(int amount, String walletPin) throws Exception {
-        Method m = BridgeServer.class.getDeclaredMethod("topUpPhysicalCard", String.class, int.class, String.class,
-                String.class, String.class, String.class);
-        m.setAccessible(true);
-        DatabaseManager.TopUpResult r = (DatabaseManager.TopUpResult) m.invoke(null, SID, amount, "", walletPin,
-                "admin", "ADMIN");
-        return r.httpStatus + "|" + (r.ok ? String.valueOf(r.balanceAfter) : r.errorCode);
+    /** A top-up order of SID that the bank has already reported as paid. */
+    private static String paidOrder(int amount) throws Exception {
+        exec("DELETE FROM topup_orders");
+        long now = System.currentTimeMillis() / 1000L;
+        String id = DatabaseManager.createTopUpOrder(SID, amount, now).order.orderId;
+        BridgeServer.sandboxPayOrder(id, now);
+        assertEquals("PAID", orderStatus(id));
+        return id;
+    }
+
+    /** POST /api/wallet/topup-orders/claim for SID. */
+    private static String claim(String walletPin) {
+        java.util.Map.Entry<Integer, String> r = BridgeServer.claimTopUpOrders(SID, walletPin);
+        return r.getKey() + "|" + r.getValue();
     }
 
     /** PC/SC channel to a second card emulator, which can be pulled out at a chosen instruction. */
@@ -3712,15 +3747,15 @@ public class BridgeRegressionTest {
     }
 
     /** POST /api/admin/cards/issue for SID. */
-    private static String issue(String name, String dob, long balance, String photo) throws Exception {
-        return issueTo(pcsc().isAttached() ? "PCSC" : "VIRTUAL", name, dob, balance, photo);
+    private static String issue(String name, String dob, String photo) throws Exception {
+        return issueTo(pcsc().isAttached() ? "PCSC" : "VIRTUAL", name, dob, photo);
     }
 
     /** POST /api/admin/cards/issue for SID with the target the admin chose. */
-    private static String issueTo(String target, String name, String dob, long balance, String photo) throws Exception {
+    private static String issueTo(String target, String name, String dob, String photo) throws Exception {
         return adminCard("issueCard", new Class<?>[]{String.class, String.class, String.class, String.class,
-                String.class, long.class, String.class, String.class, String.class, String.class},
-                SID, name, dob, "CT7C", "Công nghệ thông tin", balance, photo, target, "admin", "ADMIN");
+                String.class, String.class, String.class, String.class, String.class},
+                SID, name, dob, "CT7C", "Công nghệ thông tin", photo, target, "admin", "ADMIN");
     }
 
     /** POST /api/admin/cards/update for SID. */

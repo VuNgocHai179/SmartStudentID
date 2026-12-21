@@ -20,7 +20,7 @@ Báo cáo môn học cần phân biệt rạch ròi hai thuộc tính kỹ thu�
 3. Phân quyền và cô lập (Authorization và Isolation): tường lửa Java Card tách biệt hoàn toàn gói `smartstudent` (`SmartCampusApplet`) và gói `bankwallet` (`BankWalletApplet`) với PIN, PUK và cặp khóa RSA-1024 riêng biệt. Mọi giao dịch tiền trên ví đòi hỏi nhập lại PIN cho từng lệnh (`transactionAuthorized[0]`). Ứng dụng Android không còn vai trò Admin; các lệnh đặc quyền (`INS 0x12`, `0x16`, `0x40`, `0x43`) bị chặn hoàn toàn trên `/api/apdu`; thẻ trắng chưa phát hành bị chặn bằng `403 CARD_NOT_ISSUED`; các endpoint đọc/kiểm tra của sinh viên gắn `requireViewer` kiểm tra `studentToken`; cầu nối không phát header CORS; `/api/load-scr` kiểm tra đường dẫn chuẩn hóa chống path traversal; SQL Explorer bị khóa ở chế độ chỉ đọc `PRAGMA query_only = ON`.
 4. Chống chối bỏ và chống phát lại (Non-repudiation và Anti-replay): `PinCryptoManager.signReceipt` ký RSA-1024 phủ lên `INS || P1 || payload` để biên lai mượn sách (`31 02`) không thể giả mạo biên lai điểm danh (`31 01`) hay trả sách (`32 01`). Biên lai ví ký trên cấu trúc 13 byte `[INS 1B][Số tiền 4B][Số dư mới 4B][Timestamp 4B]`. Nạp tiền trên thẻ vật lý bắt buộc có thử thách ngẫu nhiên 8 byte một lần (`INS 0x43`) được ký bởi khóa bí mật của đơn vị phát hành. Điểm danh kiểm tra QR `HMAC-SHA256` hoặc OTP RFC 4226 xoay vòng theo khung thời gian cùng cửa sổ lệch giờ 300 giây. QR định danh `SSID2` có thời hạn 120 giây và bộ nhớ nonce một lần `consumedIdentityQrNonces`. Biên lai sách kiểm tra cửa sổ 300 giây và mốc thời gian gần nhất (`STALE_RECEIPT`, `REPLAYED_RECEIPT`).
 5. Phòng vệ nền tảng và chống dịch ngược (Platform và Resilience): manifest đặt `allowBackup="false"`, mọi Activity nội bộ và `FileProvider` đặt `android:exported="false"`, `BaseSecureActivity` bật `FLAG_SECURE` mặc định, bản release bật R8 obfuscation kèm rút gọn tài nguyên và lược bỏ `Log.d/v/i`, đồng thời `SecurityEnvironmentChecker.assess` trả về `BLOCK` buộc thoát ứng dụng khi chạy trên máy đã root hoặc có gắn debugger ở bản release.
-6. Truy vết và vòng đời thẻ (Accountability): bảng `admin_audit_logs` ghi người thao tác, vai trò và thẻ đích cho mọi thao tác của quầy: phiên quản trị (`ADMIN_LOGIN`, `ADMIN_LOGOUT`, `CHANGE_ADMIN_PASSWORD`), vòng đời thẻ (`ISSUE_CARD`, `UPDATE_CARD`, `REVOKE_CARD`, `REISSUE_CARD`, `LOCK_BY_PUK`, `UNBLOCK_BY_PUK`), tiền (`ADMIN_TOPUP`), phiên điểm danh (`OPEN_ATT_SESSION`, `CLOSE_ATT_SESSION`) và tra cứu định danh (`VERIFY_IDENTITY_QR`); bảng `card_audit_logs` ghi sự kiện của sinh viên `ATTENDANCE_*`, `WALLET_*`, `BORROW_BOOK`, `RETURN_BOOK`, `STUDENT_PIN_CHANGED` kèm `rsa_signature_hex` (`DatabaseManager.java:1248-2340`, `BridgeServer.java:523-3186`).
+6. Truy vết và vòng đời thẻ (Accountability): bảng `admin_audit_logs` ghi người thao tác, vai trò và thẻ đích cho mọi thao tác của quầy: phiên quản trị (`ADMIN_LOGIN`, `ADMIN_LOGOUT`, `CHANGE_ADMIN_PASSWORD`), vòng đời thẻ (`ISSUE_CARD`, `UPDATE_CARD`, `REVOKE_CARD`, `REISSUE_CARD`, `LOCK_BY_PUK`, `UNBLOCK_BY_PUK`), tiền (`ONLINE_TOPUP_PAID`, `ONLINE_TOPUP_APPLIED`, `BANK_PAYMENT_PAID`), phiên điểm danh (`OPEN_ATT_SESSION`, `CLOSE_ATT_SESSION`) và tra cứu định danh (`VERIFY_IDENTITY_QR`); bảng `card_audit_logs` ghi sự kiện của sinh viên `ATTENDANCE_*`, `WALLET_*`, `BORROW_BOOK`, `RETURN_BOOK`, `STUDENT_PIN_CHANGED` kèm `rsa_signature_hex` (`DatabaseManager.java:1248-2340`, `BridgeServer.java:523-3186`).
 
 ### 1.3. Giả định, phạm vi và ngoài phạm vi
 
@@ -66,7 +66,6 @@ Mỗi chức năng nghiệp vụ được nối với cơ chế bảo vệ đang
 | Sinh viên | QR định danh `SSID2` | Ký RSA, hạn 120 giây, nonce một lần `consumedIdentityQrNonces`, ghi `VERIFY_IDENTITY_QR` | `R11` |
 | Sinh viên | Điểm danh QR / OTP / đầu đọc | QR `HMAC-SHA256`, OTP 6 số theo khung thời gian, `requireViewer`, `CARD_READER` chỉ ở máy Admin, `UNIQUE (session_id, student_id)` | `R02` (đã vá); OTP chưa giới hạn số lần sai |
 | Sinh viên | Tiến độ chuyên cần theo môn | `CourseAttendanceProgress` lấy từ `/api/attendance/active-sessions`, chỉ trả cho phiên của đúng sinh viên | `R01` |
-| Ví | Nạp tiền tại quầy | Chỉ quản trị viên (`COUNTER_ADMIN_ONLY`), thử thách `INS 0x43` ký bằng khóa phát hành, trần 50.000.000 VNĐ, ghi `ADMIN_TOPUP` | `R07`, `R09`, `R11` |
 | Ví | Nạp tiền online (cổng thử nghiệm) | Điện thoại chỉ tạo lệnh và yêu cầu nạp; máy chủ nhận thông báo thanh toán ký `HMAC-SHA256`, chống trùng `gateway_txn_id`, chỉ nạp vào thẻ của chủ lệnh trên đầu đọc sau PIN ví, ký phát hành `INS 0x43`/`0x40`, đối soát `INS 0x33` khi mất phản hồi; ghi `ONLINE_TOPUP_PAID`/`ONLINE_TOPUP_APPLIED` | `R13`, `R01` |
 | Ví | Thanh toán | PIN ví cho từng giao dịch, giao dịch nguyên tử, biên lai 13 byte ký RSA, máy chủ xác minh lại bằng khóa ví trong DB | `R06`, `R08` |
 | Ví | Đổi PIN ví | `INS 0x11` trên `BankWalletApplet`, PUK ví 5 lần, `autoWalletPinSyncBlocked` tránh khóa oan | `R05` |
@@ -82,7 +81,7 @@ Mỗi chức năng nghiệp vụ được nối với cơ chế bảo vệ đang
 | Khóa ảnh | Ngẫu nhiên trên chip | EEPROM, bọc dưới `DEK` | AES-128-CTR, nonce 8 byte mới mỗi lần tải ảnh | Theo vòng đời `DEK` |
 | Cặp RSA-1024 của thẻ | `genKeyPair()` trên chip (`PinCryptoManager.java:463`) | Khóa riêng không rời chip; `public_key_modulus_hex` trong `cards` | Ký thử thách đăng nhập, biên lai, QR `SSID2` | Cấp lại thẻ sinh cặp khóa mới |
 | Cặp RSA-1024 của ví | `genKeyPair()` trên chip (`WalletPinCrypto.java:328`) | Khóa riêng không rời chip; `wallet_public_key_modulus_hex` | Ký biên lai ví 13 byte | Cấp lại thẻ sinh cặp khóa mới |
-| Khóa phát hành RSA-1024 | `KeyPairGenerator` lần đầu chạy máy chủ | `issuer-rsa.properties` dạng rõ (`R07`), không đưa lên git (`.gitignore`) | Ký thử thách nạp tiền `INS 0x43` (nạp tại quầy và nạp online) | Chưa có quy trình xoay vòng; đề xuất KeyStore/HSM và xoay theo năm học |
+| Khóa phát hành RSA-1024 | `KeyPairGenerator` lần đầu chạy máy chủ | `issuer-rsa.properties` dạng rõ (`R07`), không đưa lên git (`.gitignore`) | Ký thử thách nạp tiền `INS 0x43` (nạp online) | Chưa có quy trình xoay vòng; đề xuất KeyStore/HSM và xoay theo năm học |
 | Khóa HMAC cổng thanh toán | `SecureRandom` 32 byte lần đầu dùng | `payment-gateway.properties` dạng rõ (`R13`), không đưa lên git (`.gitignore`) | Ký và kiểm thông báo thanh toán `HMAC-SHA256` | Chưa có quy trình xoay vòng; khi nối cổng thật dùng khóa do cổng cấp, lưu trong KeyStore/HSM |
 | `session_secret` điểm danh | Ngẫu nhiên khi mở phiên | `attendance_sessions` dạng rõ (`R07`) | HMAC cho QR và OTP 6 số | Hết hiệu lực khi đóng phiên |
 | `MasterKey` Android | `AndroidKeyStore` | Phần cứng/TEE của máy | AES-256-GCM/SIV cho `EncryptedSharedPreferences` | Hỏng thì xóa kho và mở lại đúng một lần |
@@ -136,7 +135,7 @@ Mỗi chức năng nghiệp vụ được nối với cơ chế bảo vệ đang
    - Luồng 2: Ghi/đọc hồ sơ AES-CBC với IV ngẫu nhiên, tải ảnh AES-CTR và đổi PIN bọc lại `DEK`.
    - Luồng 3: Tạo và xác minh QR định danh động 30 giây (`SSID2`).
    - Luồng 4: Điểm danh lớp học 5 lớp bảo vệ (`QR_SCAN`, `OTP_CODE`, và chỉ rõ điểm yếu của `CARD_READER`).
-   - Luồng 5: Giao dịch Ví điện tử (Thanh toán `INS 0x41` trên Android, Nạp tiền ký phát hành `INS 0x43`/`0x40` tại quầy quản trị và Nạp online qua cổng thanh toán thử nghiệm có thông báo ký `HMAC-SHA256`).
+   - Luồng 5: Giao dịch Ví điện tử (Thanh toán `INS 0x41` trên Android, Nạp online ký phát hành `INS 0x43`/`0x40` qua cổng thanh toán thử nghiệm có thông báo ký `HMAC-SHA256`).
    - Luồng 6: Đồng bộ thư viện chỉ xem trên Android, Kiosk thư viện và cơ chế chống phát lại biên lai sách.
 
 ### Chương 5: Đánh giá Lỗ hổng tồn đọng, Ma trận Rủi ro và Kiến trúc Khắc phục
@@ -312,7 +311,6 @@ sequenceDiagram
     autonumber
     actor SV as Sinh viên
     participant TAB4 as SecurityOptLabFragment (Android)
-    participant ADM as Web Console (Admin PC)
     participant GW as Cổng thanh toán (sandbox)
     participant BRG as BridgeServer & SQLite
     participant WAL as BankWalletApplet (AID ...07 01)
@@ -327,18 +325,7 @@ sequenceDiagram
     WAL-->>BRG: Chữ ký RSA 128B (90 00)
     TAB4->>BRG: POST /api/wallet (lưu sao kê vào wallet_transactions)
 
-    Note over ADM,WAL: Nhánh 2: Nạp tiền tại quầy Admin trên thẻ vật lý (INS 0x43 + 0x40)
-    ADM->>BRG: POST /api/cards/topup [Bearer adminToken]
-    BRG->>WAL: SELECT Wallet + INS 0x10 PIN ví
-    BRG->>WAL: INS 0x43 GET_CREDIT_CHALLENGE
-    WAL-->>BRG: challenge 8B ngẫu nhiên (dùng 1 lần)
-    BRG->>BRG: Ký RSA bằng issuer-rsa.properties trên (challenge||amount||ts)
-    BRG->>WAL: INS 0x40 [Amount 4B][Ts 4B][IssuerSig 128B]
-    WAL->>WAL: Xác minh chữ ký phát hành -> Cộng tiền (<=50M) -> Ký biên lai 13B
-    WAL-->>BRG: Chữ ký ví 128B (90 00)
-    BRG->>BRG: Xác minh chữ ký ví & cập nhật SQLite
-
-    Note over TAB4,WAL: Nhánh 3: Nạp online qua cổng thanh toán thử nghiệm
+    Note over TAB4,WAL: Nhánh 2: Nạp online qua cổng thanh toán thử nghiệm
     TAB4->>BRG: POST /api/wallet/topup-orders (amount) [Bearer studentToken]
     BRG-->>TAB4: orderId 12 ký tự SecureRandom, hạn 900 giây
     SV->>GW: Thanh toán tại /sandbox-bank/pay?order=ID
@@ -393,7 +380,7 @@ Mức rủi ro = Khả năng xảy ra (K) × Tác động (T), mỗi trục 3 b�
 | R03 | Cao (Đã vá) | Ghi đè hồ sơ sinh viên khác qua `/api/apdu` (`CWE-639`, `MASVS-AUTH`) | `BridgeServer.java:291, 5403-5411`, `CardProfileFragment.java` | Trước khi vá, sinh viên gửi `INS 0x20` kèm mã sinh viên khác làm đổi `activeCardId` trên thẻ ảo và ghi đè SQLite | Đã đưa `0x20`, `0x22`, `0x13 P1=00` vào `isIssuerOnlyApdu` (`403 ISSUER_ONLY`) và gỡ thao tác tự tải ảnh từ Android |
 | R04 | Cao (Đã vá) | Hộp thoại nhập PIN/QR thiếu `FLAG_SECURE` và công tắc tắt không khôi phục (`ATK-03`, `MASVS-PLATFORM`) | `BaseSecureActivity.java`, `LoginPinActivity.java`, `CardProfileFragment.java`, `SecurityOptLabFragment.java`, `DynamicQrFragment.java` | Báo cáo cũ `ATK-03` chụp được khung hình 215 KB khi tắt cờ và bề mặt `Dialog` không thừa kế `FLAG_SECURE` | Đã gắn `FLAG_SECURE` cho mọi `Dialog` PIN/QR/OTP/Ví, khóa không cho tắt ở bản release (`resolveFlagSecure`) và tự bật lại khi đóng hộp thoại QR |
 | R05 | Trung bình (Đã vá phần lớn) | Rò rỉ bản sao PIN dạng `String` trong RAM (`ATK-02`, `CWE-316`, `MASVS-STORAGE`) | `LoginPinActivity.java`, `SecurityOptLabFragment.java`, `ApduClient.java` | Báo cáo cũ `ATK-02` tìm thấy 2 chuỗi PIN khi dump 46,2 MB `.hprof` | Đã thay `StringBuilder` bằng `char[]` xóa `\0`, lắp JSON APDU trực tiếp trên `byte[]`, che `**` trong `CardResponse.rawCommandHex`; còn dư `String` ngắn hạn khi truyền qua `EditText` |
-| R06 | Trung bình (Vá một phần) | `POST /api/wallet` chưa kiểm tra `studentToken`; trả sách không đối chiếu người đang mượn (`CWE-306`, `CWE-639`) | `BridgeServer.java:1300-1360, 1624-1690`, `DatabaseManager.java:2094-2104` | Sinh viên B dùng thẻ của mình ký biên lai trả (`32 01`) cho cuốn sách A đang mượn; `ON CONFLICT(book_code)` ghi đè `student_id` và đánh dấu đã trả | Đã có: `/api/books` gọi `requireViewer`, kiểm tra thẻ `REVOKED/EXPIRED`, chữ ký RSA và `STALE/REPLAYED_RECEIPT`; ví xác minh chữ ký biên lai trên máy chủ, chặn nạp tại quầy ngoài Admin (`COUNTER_ADMIN_ONLY`). Cần thêm `requireViewer` cho `POST /api/wallet` và chỉ nhận biên lai trả khi `book_loans.student_id` trùng người ký |
+| R06 | Trung bình (Vá một phần) | `POST /api/wallet` chưa kiểm tra `studentToken`; trả sách không đối chiếu người đang mượn (`CWE-306`, `CWE-639`) | `BridgeServer.java:1300-1360, 1624-1690`, `DatabaseManager.java:2094-2104` | Sinh viên B dùng thẻ của mình ký biên lai trả (`32 01`) cho cuốn sách A đang mượn; `ON CONFLICT(book_code)` ghi đè `student_id` và đánh dấu đã trả | Đã có: `/api/books` gọi `requireViewer`, kiểm tra thẻ `REVOKED/EXPIRED`, chữ ký RSA và `STALE/REPLAYED_RECEIPT`; ví xác minh chữ ký biên lai trên máy chủ, chặn khoản tự nhận là nạp tại quầy (`COUNTER_ADMIN_ONLY`). Cần thêm `requireViewer` cho `POST /api/wallet` và chỉ nhận biên lai trả khi `book_loans.student_id` trùng người ký |
 | R07 | Trung bình | PUK, PIN mặc định, `session_secret` và `issuer-rsa.properties` lưu rõ trên máy chủ (`CWE-312`, `CWE-522`) | `DatabaseManager.java:68,262`, `BridgeServer.java:2873-2923` | Lộ tệp SQLite hoặc tệp cấu hình máy chủ làm lộ toàn bộ PUK thẻ và khóa phát hành tiền | Mã hóa cột `puk` bằng khóa ứng dụng hoặc chuyển sang quy trình tái phát hành thay vì giữ PUK rõ; đưa khóa phát hành vào Windows KeyStore/HSM |
 | R08 | Trung bình (Vá một phần) | PBKDF2 cục bộ 10.000 vòng, fail-open `pin-status`, ứng dụng xác minh biên lai ví bằng `K_pub` do thẻ tự khai (`MASVS-CRYPTO`, `MASVS-AUTH`) | `CryptoManager.java:23,72`, `LoginPinActivity.java:384-400,517`, `SecurityOptLabFragment.java:721-749`, `BridgeServer.java:1665,5622` | Dễ dò ngoại tuyến PIN 6 số trên cache, bỏ qua ép đổi PIN khi mất mạng; ứng dụng có thể hiển thị biên lai ví giả là hợp lệ. Phía máy chủ đã xác minh lại biên lai bằng khóa ví trong DB (`verifyWalletReceiptOnServer`) nên số liệu lưu trên máy chủ không bị ảnh hưởng | Tăng vòng PBKDF2 lên tối thiểu 120.000, xử lý fail-closed khi lỗi băm, trả về thất bại nếu `pin-status` không xác nhận được; ứng dụng lấy khóa ví từ máy chủ thay vì từ thẻ |
 | R09 | Trung bình | Thẻ ảo lưu rõ `aesKey`, `rsaPriv` và bỏ qua chữ ký phát hành khi nạp tiền (`CWE-312`) | `BridgeServer.java:669-674, 6842-6850` | Đọc tệp `.eeprom.properties` lấy được khóa bí mật RSA và khóa AES của thẻ ảo | Ghi rõ trong báo cáo đây là giới hạn của trình mô phỏng phục vụ lab; khi triển khai thật bắt buộc dùng chip Java Card vật lý |

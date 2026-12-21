@@ -105,6 +105,6 @@ Cách bật: đăng ký SePay (https://my.sepay.vn), liên kết tài khoản ng
 ### Lưu trữ khóa trên máy chủ và khác biệt của thẻ ảo
 
 1. `default_pin` lưu dạng rõ trong bảng `cards` của `smartcard.db`; khóa niêm phong PUK nằm cạnh CSDL trong `card-secret.properties`, nên ai đọc được cả thư mục `bridge-server/data` vẫn mở được PUK, và mất tệp này thì mọi PUK đã lưu không mở được nữa; `session_secret` lưu dạng rõ trong `attendance_sessions`; khóa phát hành lưu dạng tệp `bridge-server/data/issuer-rsa.properties` không qua HSM.
-2. Tệp `.eeprom.properties` của thẻ ảo lưu rõ `campus.aesKey`, `campus.rsaPriv` và `wallet.rsaPriv`; ảnh thẻ ảo không mã hóa AES-CTR; `/api/chip/dump` vẫn xuất bản băm SHA-256 có muối của PIN 6 số và PUK 8 số; lệnh nạp tiền `/api/cards/topup` ở chế độ thẻ ảo bỏ qua `INS 0x43`, `INS 0x40`, chữ ký nhà phát hành và PIN ví.
+2. Tệp `.eeprom.properties` của thẻ ảo lưu rõ `campus.aesKey`, `campus.rsaPriv` và `wallet.rsaPriv`; ảnh thẻ ảo không mã hóa AES-CTR; `/api/chip/dump` vẫn xuất bản băm SHA-256 có muối của PIN 6 số và PUK 8 số.
 3. Không gian PIN 6 chữ số trên chip vật lý cho phép thử ngoại tuyến toàn bộ 1.000.000 khả năng nếu kẻ tấn công đọc được trực tiếp bộ nhớ EEPROM vật lý mà không đi qua applet.
 4. Token phiên sinh viên (`2` giờ) và phiên quản trị (`8` giờ trượt) chỉ lưu trên RAM của `BridgeServer` nên mất khi khởi động lại máy chủ.

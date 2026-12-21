@@ -665,7 +665,7 @@
                     <li>Lưu trữ mật khẩu cán bộ an toàn: bảng <code>admin_accounts</code> lưu chuỗi muối ngẫu nhiên riêng từng tài khoản kết hợp băm <code>SHA-256</code> (<code>hashPassword(password, salt)</code>), không lưu mật khẩu thô.</li>
                     <li>Chống tấn công XSS (HTML/JS Injection): mọi dữ liệu đọc từ thẻ hoặc SQLite trước khi đưa vào DOM trong <code>refreshRoster()</code>, bảng thẻ, bảng sách và bảng Giám sát APDU đều đi qua hàm lọc ký tự <code>escHtml()</code>.</li>
                     <li>Tách biệt khóa công khai thẻ ảo và thẻ vật lý: hàm <code>getVirtualCardPublicKey()</code> tra cứu khóa RSA của thẻ ảo theo đúng MSSV mà không ghi đè cột <code>public_key_modulus_hex</code> của thẻ vật lý trong cơ sở dữ liệu, chống mạo danh bằng cách đổi tên thẻ ảo qua lệnh <code>INS 0x20</code>.</li>
-                    <li>Chặn tự ý nạp tiền qua API ứng dụng: endpoint <code>POST /api/wallet</code> trả về mã <code>403 COUNTER_ADMIN_ONLY</code> nếu nhận yêu cầu nạp tiền trực tiếp, bắt buộc thực hiện tại quầy quản trị qua <code>POST /api/cards/topup</code>.</li>
+                    <li>Chặn tự ý nạp tiền qua API ứng dụng: endpoint <code>POST /api/wallet</code> trả về mã <code>403 COUNTER_ADMIN_ONLY</code> nếu nhận yêu cầu nạp tiền trực tiếp. Không còn nạp tiền tại quầy: tiền chỉ vào ví qua lệnh nạp đã thanh toán bằng chuyển khoản ngân hàng (<code>POST /api/wallet/topup-orders</code> rồi <code>/claim</code>).</li>
                 </ul>
             </div>
 
@@ -745,7 +745,7 @@
 
             <h3 class="sub-title">2.1 Ý tưởng chung và luồng hoạt động tổng thể</h3>
             <p>
-                Bài toán đặt mục tiêu hợp nhất thẻ sinh viên truyền thống thành một thẻ thông minh Java Card duy nhất đảm nhiệm đồng thời hai nhóm nghiệp vụ: định danh học vụ (hồ sơ cá nhân, ảnh chân dung, điểm danh lớp học, mượn trả thư viện) và ví điện tử nội bộ (nạp tiền tại quầy, thanh toán dịch vụ). Dữ liệu nhạy cảm như họ tên, ảnh chân dung, khóa riêng tư RSA-1024 và bộ đếm xác thực PIN đều lưu trực tiếp bên trong EEPROM của chip chứ không tin cậy hoàn toàn vào bộ nhớ điện thoại.
+                Bài toán đặt mục tiêu hợp nhất thẻ sinh viên truyền thống thành một thẻ thông minh Java Card duy nhất đảm nhiệm đồng thời hai nhóm nghiệp vụ: định danh học vụ (hồ sơ cá nhân, ảnh chân dung, điểm danh lớp học, mượn trả thư viện) và ví điện tử nội bộ (nạp tiền qua chuyển khoản ngân hàng, thanh toán dịch vụ). Dữ liệu nhạy cảm như họ tên, ảnh chân dung, khóa riêng tư RSA-1024 và bộ đếm xác thực PIN đều lưu trực tiếp bên trong EEPROM của chip chứ không tin cậy hoàn toàn vào bộ nhớ điện thoại.
             </p>
             <div class="diagram-wrap">
                 <svg viewBox="0 0 980 235" width="960" height="230" role="img" aria-label="Biểu đồ tuần tự phiên làm việc chuẩn">
@@ -808,7 +808,7 @@
                             <td>Quản trị phát hành và trạng thái thẻ</td>
                             <td><code>SUPER_ADMIN</code>, <code>CARD_ADMIN</code></td>
                             <td>Android <code>AdminDashboardActivity</code>; trên PC có tab Thẻ trên đầu đọc (ghi hồ sơ, PIN/PUK) và tab Cơ sở dữ liệu (thu hồi thẻ)</td>
-                            <td>Tạo thẻ mới, cập nhật họ tên/lớp/khoa/ảnh chân dung, cấp khóa PUK admin (<code>0x12</code>), khóa thẻ, thu hồi, cấp lại thẻ và nạp tiền tại quầy.</td>
+                            <td>Tạo thẻ mới, cập nhật họ tên/lớp/khoa/ảnh chân dung, cấp khóa PUK admin (<code>0x12</code>), khóa thẻ, thu hồi và cấp lại thẻ.</td>
                         </tr>
                         <tr>
                             <td>Xác thực thẻ và quản lý PIN/PUK</td>

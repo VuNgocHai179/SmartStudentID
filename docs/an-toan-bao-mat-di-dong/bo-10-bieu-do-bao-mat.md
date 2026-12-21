@@ -349,7 +349,6 @@ Bảo mật: tách biệt hoàn toàn khỏi thẻ sinh viên bằng tường l�
 sequenceDiagram
     autonumber
     actor SV as Sinh viên (Android)
-    actor ADM as Quản trị (Quầy nạp)
     participant GW as Cổng thanh toán (thử nghiệm)
     participant SRV as Máy chủ & CSDL
     participant WAL as Phân hệ Ví điện tử (Chip)
@@ -373,20 +372,9 @@ sequenceDiagram
         end
     end
 
-    Note over ADM,WAL: Luồng 2: Chặn lệnh nạp từ điện thoại và Nạp tại quầy có chữ ký Nhà phát hành
-    alt Điện thoại gửi thẳng lệnh nạp xuống chip
+    Note over SV,WAL: Luồng 2: Chặn lệnh nạp gửi thẳng từ điện thoại
+    opt Điện thoại gửi thẳng lệnh nạp xuống chip
         SRV-->>SV: Chặn tại cổng kiểm soát máy chủ (chỉ nhà phát hành được ghi tiền)
-    else Nạp tiền tại quầy Quản trị trên thẻ vật lý
-        ADM->>WAL: Xác thực PIN ví và xin thử thách ngẫu nhiên một lần
-        WAL-->>ADM: Trả thử thách 8 byte (Tự xóa sau 1 lần kiểm tra)
-        ADM->>SRV: Ký duyệt bằng khóa bí mật nhà phát hành trên thử thách và số tiền
-        SRV-->>ADM: Trả chữ ký duyệt phát hành
-        ADM->>WAL: Nạp tiền kèm chữ ký duyệt xuống chip ví
-        alt Chữ ký duyệt giả hoặc vượt trần 50 triệu
-            WAL-->>ADM: Từ chối và hủy thử thách một lần
-        else Hợp lệ
-            WAL->>WAL: Cộng tiền nguyên tử và ký biên lai nạp tiền lưu CSDL
-        end
     end
 
     Note over SV,WAL: Luồng 3: Nạp online qua cổng thanh toán thử nghiệm

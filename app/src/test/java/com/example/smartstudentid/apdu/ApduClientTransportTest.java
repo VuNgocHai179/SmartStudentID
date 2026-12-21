@@ -226,13 +226,13 @@ public class ApduClientTransportTest {
     }
 
     @Test
-    public void lostTopUpIsSentOnceAndTellsTheCashierToCheck() {
-        dropRequestsContaining = "\"amount\":50000";
+    public void lostTopUpClaimIsSentOnceAndTellsTheStudentToCheck() {
+        dropRequestsContaining = "\"walletPin\":\"123456\"";
 
-        ApduClient.HttpJsonResult res = client.postJsonWithResult("/api/cards/topup", "{\"amount\":50000}");
+        ApduClient.HttpJsonResult res = client.postJsonWithResult("/api/wallet/topup-orders/claim", "{\"walletPin\":\"123456\"}");
 
         assertFalse(res.isOk());
-        assertEquals(1, requestsContaining("\"amount\":50000"));
+        assertEquals(1, requestsContaining("\"walletPin\":\"123456\""));
         assertEquals("fallback was used", false, "fallback".equals(res.extractMessage("fallback")));
     }
 
