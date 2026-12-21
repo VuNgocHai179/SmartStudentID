@@ -27,7 +27,8 @@ function clearStaffUiState(){
   const tb=document.getElementById('tabBadgeApdu'); if(tb)tb.textContent='0';
   const fb=document.getElementById('fabBadgeApdu'); if(fb)fb.textContent='0';
 }
-function roleLabel(r){return r==='ADMIN'?'Quản trị viên':(r==='DEV'?'Kỹ thuật viên':(r||''));}
+const ROLE_LABELS={ADMIN:'Quản trị viên',LECTURER:'Giảng viên',LIBRARIAN:'Thủ thư',FINANCE:'Tài vụ',DEV:'Kỹ thuật viên'};
+function roleLabel(r){return ROLE_LABELS[r]||r||'';}
 const CHIP_FIELDS={chipSid:'studentId',chipName:'fullName',chipDob:'dob',chipClass:'className',chipDept:'department'};
 function clearChipPins(){['chipPin','chipNewPin','chipNewPin2','chipAdminPass'].forEach(id=>{document.getElementById(id).value='';});}
 function showChipAuth(d){

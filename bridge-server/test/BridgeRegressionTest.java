@@ -763,8 +763,7 @@ public class BridgeRegressionTest {
                     "/api/cards/detail", "/api/audit-logs",
                     "/api/admin/change-password", "UNLOCK_WALLET");
             assertHas(html, "if(role==='ADMIN') return ['cards','manage','issue','audit','chip'");
-            for (String gone : new String[]{"SUPER_ADMIN", "CARD_ADMIN", "LECTURER", "LIBRARIAN", "admStaffRole",
-                    "tab-staff", "tab-btn-staff", "admLoadStaff", "admCreateStaff", "/api/admin/accounts", "'staff'"}) {
+            for (String gone : new String[]{"SUPER_ADMIN", "CARD_ADMIN"}) {
                 assertTrue("web console still knows " + gone, !html.contains(gone));
             }
         });
@@ -896,12 +895,12 @@ public class BridgeRegressionTest {
             // Edge: the merchant payment QR stays, and old audit rows still get their label
             assertHas(html, "admOpenMerchantQr()", "VERIFY_IDENTITY_QR:'Xác thực QR định danh'");
         });
-        check("old staff roles become ADMIN or are removed, leaving only the admin and developer roles", () -> {
+        check("a restart keeps every staff account and only renames the two old admin roles", () -> {
             try (java.sql.Connection c = DatabaseManager.getConnection();
                  java.sql.Statement st = c.createStatement()) {
-                st.executeUpdate("DELETE FROM admin_accounts WHERE username IN ('old_sa','old_ca','old_lec','old_lib')");
+                st.executeUpdate("DELETE FROM admin_accounts WHERE username IN ('old_sa','old_ca','thuthu','old_lib','old_fin','old_odd')");
                 for (String[] acc : new String[][]{{"old_sa", "SUPER_ADMIN"}, {"old_ca", "CARD_ADMIN"},
-                        {"old_lec", "LECTURER"}, {"old_lib", "LIBRARIAN"}}) {
+                        {"thuthu", "LECTURER"}, {"old_lib", "LIBRARIAN"}, {"old_fin", "FINANCE"}, {"old_odd", "JANITOR"}}) {
                     st.executeUpdate("INSERT INTO admin_accounts (username, password_hash, salt, full_name, role) VALUES ('"
                             + acc[0] + "', 'x', 'y', 'Old " + acc[1] + "', '" + acc[1] + "')");
                 }
@@ -913,10 +912,11 @@ public class BridgeRegressionTest {
             assertEquals("ADMIN", staffRole("old_ca"));
             assertEquals("ADMIN", staffRole("admin"));
             assertEquals("DEV", staffRole("dev"));
-            assertEquals("", staffRole("old_lec"));
-            assertEquals("", staffRole("old_lib"));
-            String accounts = DatabaseManager.getAllAdminAccountsJson();
-            assertTrue("only admin and developer accounts listed", !accounts.matches("(?s).*\"role\":\"(?!ADMIN\"|DEV\").*"));
+            assertEquals("LECTURER", staffRole("thuthu"));
+            assertEquals("LIBRARIAN", staffRole("old_lib"));
+            assertEquals("FINANCE", staffRole("old_fin"));
+            assertEquals("JANITOR", staffRole("old_odd"));
+            exec("DELETE FROM admin_accounts WHERE username IN ('old_sa','old_ca','thuthu','old_lib','old_fin','old_odd')");
         });
         check("staff accounts can no longer be created from the web console or the API", () -> {
             for (Method m : DatabaseManager.class.getDeclaredMethods()) {
@@ -929,7 +929,7 @@ public class BridgeRegressionTest {
                 assertTrue("sanity: other routes are still visible", pool.contains("/api/admin/change-password"));
             }
         });
-        check("an admin row logs in and a non-admin row cannot", () -> {
+        check("an account of a known staff role logs in and one of an unknown role cannot", () -> {
             try (java.sql.Connection c = DatabaseManager.getConnection();
                  java.sql.Statement st = c.createStatement()) {
                 st.executeUpdate("DELETE FROM admin_accounts WHERE username = 'new_adm'");
@@ -951,7 +951,31 @@ public class BridgeRegressionTest {
                  java.sql.Statement st = c.createStatement()) {
                 st.executeUpdate("UPDATE admin_accounts SET role = 'LECTURER' WHERE username = 'new_adm'");
             }
-            assertTrue("a leftover non-admin role is refused", DatabaseManager.authenticateAdmin("new_adm", "secret1") == null);
+            assertTrue("a lecturer logs in", DatabaseManager.authenticateAdmin("new_adm", "secret1") != null);
+            exec("UPDATE admin_accounts SET role = 'JANITOR' WHERE username = 'new_adm'");
+            assertTrue("an unknown role is refused", DatabaseManager.authenticateAdmin("new_adm", "secret1") == null);
+            exec("DELETE FROM admin_accounts WHERE username = 'new_adm'");
+        });
+        check("lecturer, librarian and finance accounts see no student data outside their job", () -> {
+            String[][] closed = {{"GET", "/api/db-summary"}, {"GET", "/api/audit-logs"}, {"GET", "/api/cards/detail?studentId=" + SID},
+                    {"POST", "/api/cards/write-blank"}, {"POST", "/api/cards/revoke"}, {"POST", "/api/admin/cards/issue"}, {"POST", "/api/reader/card"},
+                    {"GET", "/api/student/email?studentId=" + SID}, {"GET", "/api/attendance"},
+                    {"GET", "/api/attendance/active-sessions?studentId=" + SID}, {"GET", "/api/wallet"},
+                    {"POST", "/api/wallet"}, {"POST", "/api/books"}, {"POST", "/api/attendance/checkin"},
+                    {"POST", "/api/attendance/precheck"}, {"GET", "/api/db/tables"}, {"GET", "/api/apdu/logs"}};
+            newCard("123456", false);
+            mount(SID, INFO);
+            for (String role : new String[]{"LECTURER", "LIBRARIAN", "FINANCE"}) {
+                String token = staffToken(role);
+                assertHas(http("GET", "/api/auth/me", null, token), "200|", "\"role\":\"" + role + "\"");
+                for (String[] c : closed) {
+                    String body = "POST".equals(c[0]) ? "{\"studentId\":\"" + SID + "\",\"sessionId\":1,\"method\":\"CARD_READER\"}" : null;
+                    String res = http(c[0], c[1], body, token);
+                    assertTrue(role + " on " + c[0] + " " + c[1] + ": " + res.substring(0, Math.min(140, res.length())), res.startsWith("403|"));
+                }
+                // Edge: reading the profile of the card on the reader is a card command, not a staff function
+                assertHas(http("POST", "/api/apdu", "{\"apdu\":\"8021000000\"}", token), "403|", "FORBIDDEN");
+            }
         });
         check("two virtual cards with the same PIN and profile have different AES ciphertexts (salted)", () -> {
             newCard("123456", false);
@@ -3680,6 +3704,18 @@ public class BridgeRegressionTest {
                 return rs.next() ? rs.getInt(1) : -1;
             }
         }
+    }
+
+    /** Bearer token of a fresh account of this staff role, named staff_<role>, whose password is Staff-Pass-1. */
+    private static String staffToken(String role) throws Exception {
+        String user = "staff_" + role.toLowerCase(java.util.Locale.ROOT);
+        exec("DELETE FROM admin_accounts WHERE username = '" + user + "'");
+        String salt = DatabaseManager.generateSalt();
+        exec("INSERT INTO admin_accounts (username, password_hash, salt, full_name, role) VALUES ('" + user + "', '"
+                + DatabaseManager.hashPassword("Staff-Pass-1", salt) + "', '" + salt + "', 'Cán bộ thử', '" + role + "')");
+        String login = http("POST", "/api/auth/admin-login", "{\"username\":\"" + user + "\",\"password\":\"Staff-Pass-1\"}", null);
+        assertHas(login, "200|");
+        return "Bearer " + between(login, "\"token\":\"", "\"");
     }
 
     /** Bearer token of a fresh ADMIN account puk_adm whose password is Puk-Admin-1. */

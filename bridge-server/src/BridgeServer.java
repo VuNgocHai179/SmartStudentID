@@ -309,7 +309,7 @@ public class BridgeServer {
                     isCardOnReader(),
                     escapeJson(readerName()),
                     escapeJson(readerStudentId()),
-                    escapeJson(hasValidAdminSession(exchange) ? readerStudentInfo() : publicReaderStudentInfo(readerStudentInfo())),
+                    escapeJson(hasStaffSession(exchange, DatabaseManager.ADMIN_ROLE, DatabaseManager.DEV_ROLE) ? readerStudentInfo() : publicReaderStudentInfo(readerStudentInfo())),
                     isVirtualCardOnReader() ? virtualCard.pinTriesRemaining : -1,
                     tapEventId,
                     libraryEventId,
@@ -385,7 +385,8 @@ public class BridgeServer {
             }
             // Before login only the card challenge may be run; every other command needs the session of the
             // student whose card is on the reader (or an admin session)
-            if (!isPreLoginApdu(cmdBytes) && !hasValidAdminSession(exchange)) {
+            if (!isPreLoginApdu(cmdBytes)
+                    && !hasStaffSession(exchange, DatabaseManager.ADMIN_ROLE, DatabaseManager.DEV_ROLE)) {
                 String owner = readerStudentId();
                 // A blank or unregistered card has no owner to match, so only the admin console may write to it
                 if (owner.isEmpty()) {
@@ -2077,7 +2078,7 @@ public class BridgeServer {
                 sendJson(exchange, 405, "{\"error\":\"Method Not Allowed\"}");
                 return;
             }
-            AdminSession staff = requireStaff(exchange, DatabaseManager.ADMIN_ROLE, DatabaseManager.DEV_ROLE);
+            AdminSession staff = requireStaff(exchange, DatabaseManager.STAFF_ROLES.toArray(new String[0]));
             if (staff == null) return;
             String resp = String.format(
                     "{\"authenticated\":true,\"username\":\"%s\",\"fullName\":\"%s\",\"role\":\"%s\",\"expiresAt\":%d,\"mustChangePassword\":%b}",
@@ -2090,7 +2091,7 @@ public class BridgeServer {
         // 11b. Endpoint: Change authenticated staff member's own password
         server.createContext("/api/admin/change-password", exchange -> {
             if (handleCorsAndPreflight(exchange)) return;
-            AdminSession staff = requireStaff(exchange, DatabaseManager.ADMIN_ROLE, DatabaseManager.DEV_ROLE);
+            AdminSession staff = requireStaff(exchange, DatabaseManager.STAFF_ROLES.toArray(new String[0]));
             if (staff == null) return;
             if (!"POST".equalsIgnoreCase(exchange.getRequestMethod())) {
                 sendJson(exchange, 405, "{\"error\":\"Method Not Allowed\"}");
@@ -4619,8 +4620,17 @@ public class BridgeServer {
         }
     }
 
-    static String requireViewer(HttpExchange exchange, String requestedStudentId) throws IOException {
-        if (hasValidAdminSession(exchange)) return "";
+    /**
+     * Whose data the caller may see: "" for the admin (everyone), the student's own ID for a card session, or null
+     * after the refusal is sent. staffRoles are the other staff roles whose job needs this endpoint.
+     */
+    static String requireViewer(HttpExchange exchange, String requestedStudentId, String... staffRoles) throws IOException {
+        String staffToken = extractBearerToken(exchange);
+        if (staffToken != null && activeAdminSessions.containsKey(staffToken)) {
+            String[] allowed = Arrays.copyOf(staffRoles, staffRoles.length + 1);
+            allowed[staffRoles.length] = DatabaseManager.ADMIN_ROLE;
+            return requireStaff(exchange, allowed) == null ? null : "";
+        }
         long now = System.currentTimeMillis();
         studentSessions.entrySet().removeIf(e -> now > e.getValue().getValue());
         String token = extractBearerToken(exchange);
@@ -4691,12 +4701,18 @@ public class BridgeServer {
     }
 
     private static boolean hasValidAdminSession(HttpExchange exchange) {
+        return hasStaffSession(exchange, DatabaseManager.ADMIN_ROLE);
+    }
+
+    /** Like requireStaff, for endpoints that also answer callers without a staff session: nothing is sent. */
+    private static boolean hasStaffSession(HttpExchange exchange, String... roles) {
         long now = System.currentTimeMillis();
         activeAdminSessions.entrySet().removeIf(e -> now > e.getValue().expiresAtMs);
         String token = extractBearerToken(exchange);
         if (token == null || token.isEmpty()) return false;
         AdminSession session = activeAdminSessions.get(token);
-        return session != null && now <= session.expiresAtMs && !session.mustChangePassword;
+        return session != null && now <= session.expiresAtMs && !session.mustChangePassword
+                && Arrays.asList(roles).contains(session.role);
     }
 
     static final int ADMIN_LOGIN_MAX_FAILURES = 5;

@@ -34,6 +34,14 @@ public class DatabaseManager {
     public static final String ADMIN_ROLE = "ADMIN";
     /** Staff role of the development team: opens only the technical tools (APDU monitor, chip memory, JCIDE, SQLite). */
     public static final String DEV_ROLE = "DEV";
+    /** Runs the attendance sessions of the courses assigned to them. */
+    public static final String LECTURER_ROLE = "LECTURER";
+    /** Lends and takes back books at the library counter. */
+    public static final String LIBRARIAN_ROLE = "LIBRARIAN";
+    /** Handles bank transfers, refunds and the payment QR codes. */
+    public static final String FINANCE_ROLE = "FINANCE";
+    /** Every role that may log in to the web console; an account of any other role cannot. */
+    static final List<String> STAFF_ROLES = List.of(ADMIN_ROLE, LECTURER_ROLE, LIBRARIAN_ROLE, FINANCE_ROLE, DEV_ROLE);
 
     private static final File DB_FILE = new File("bridge-server/data/smartcard.db");
     private static final String JDBC_URL = "jdbc:sqlite:" + DB_FILE.getPath();
@@ -713,13 +721,10 @@ public class DatabaseManager {
     }
 
     private static void ensureStaffAccountsSeeded(Connection conn) throws SQLException {
-        // Temporarily keep only the primary admin account; remove previously-seeded role demo accounts.
+        // Two old admin roles are plain ADMIN now. Nothing is deleted here: accounts are staff's own, and one whose role
+        // is not in STAFF_ROLES cannot log in
         try (Statement st = conn.createStatement()) {
-            st.executeUpdate("DELETE FROM admin_accounts WHERE LOWER(username) IN ('daotao', 'giangvien', 'thuthu')");
-            // Staff accounts are ADMIN (card office) or DEV (technical tools); students use the app.
-            // Former admin roles become ADMIN; lecturer and librarian accounts have no role left.
             st.executeUpdate("UPDATE admin_accounts SET role = 'ADMIN' WHERE UPPER(role) IN ('SUPER_ADMIN', 'CARD_ADMIN', 'ADMIN')");
-            st.executeUpdate("DELETE FROM admin_accounts WHERE role IS NULL OR role NOT IN ('ADMIN', 'DEV')");
         }
         String sql = "INSERT OR IGNORE INTO admin_accounts (username, password_hash, salt, full_name, role) "
                 + "VALUES (?, ?, ?, ?, ?)";
@@ -3694,12 +3699,12 @@ public class DatabaseManager {
 
     public static synchronized AdminUser authenticateAdmin(String username, String password) {
         if (username == null || password == null) return null;
-        String sql = "SELECT id, username, password_hash, salt, full_name, role, last_login FROM admin_accounts WHERE LOWER(username) = LOWER(?) AND role IN ('" + ADMIN_ROLE + "', '" + DEV_ROLE + "')";
+        String sql = "SELECT id, username, password_hash, salt, full_name, role, last_login FROM admin_accounts WHERE LOWER(username) = LOWER(?)";
         try (Connection conn = getConnection();
              PreparedStatement ps = conn.prepareStatement(sql)) {
             ps.setString(1, username.trim());
             try (ResultSet rs = ps.executeQuery()) {
-                if (rs.next()) {
+                if (rs.next() && STAFF_ROLES.contains(rs.getString("role"))) {
                     String storedHash = rs.getString("password_hash");
                     String salt = rs.getString("salt");
                     if (passwordMatches(storedHash, password, salt)) {
