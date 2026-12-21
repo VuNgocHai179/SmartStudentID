@@ -2185,7 +2185,7 @@ public class BridgeRegressionTest {
             // The forgotten-PIN flow needs the PIN-locked card to sign; login is refused by the card status
             assertSw("9000", apdu(challenge));
             assertTrue("card is PIN_LOCKED", row().endsWith("|PIN_LOCKED"));
-            assertHas(http("POST", "/api/auth/challenge", "{\"studentId\":\"" + SID + "\"}", null), "403|", "CARD_PIN_LOCKED");
+            assertHas(cardLogin(SID), "403|", "CARD_PIN_LOCKED");
             assertSw("6983", apdu("8010000006313233343536"));
             // Edge: a card the counter locked refuses to sign at all
             assertHas(puk(cardPuk(), "LOCK"), "200|");
@@ -2368,6 +2368,42 @@ public class BridgeRegressionTest {
             assertHas(list, "Đơn vị không có trong danh mục");
             assertTrue("no invented name or reference", !list.contains("Ngân hàng giả") && !list.contains("FT-FAKE"));
             assertEquals("2", count("wallet_transactions"));
+        });
+        check("the login challenge does not tell which student ids have a card, and one address cannot ask without limit", () -> {
+            newCard("123456", false);
+            mount(SID, INFO);
+            loginChallenges().clear();
+            String known = http("POST", "/api/auth/challenge", "{\"studentId\":\"" + SID.toLowerCase() + "\"}", null);
+            String unknown = http("POST", "/api/auth/challenge", "{\"studentId\":\"zz999999\"}", null);
+            exec("UPDATE cards SET card_status = 'REVOKED' WHERE student_id = '" + SID + "'");
+            String revoked = http("POST", "/api/auth/challenge", "{\"studentId\":\"" + SID.toLowerCase() + "\"}", null);
+            assertHas(known, "200|");
+            assertEquals(challengeShape(known, SID.toLowerCase()), challengeShape(unknown, "zz999999"));
+            assertEquals(challengeShape(known, SID.toLowerCase()), challengeShape(revoked, SID.toLowerCase()));
+            // A wrong signature gets one answer for all three, and an unknown id leaves no audit row
+            String bad = "0".repeat(256);
+            String before = query("SELECT COUNT(*) FROM card_audit_logs");
+            String refused = answerChallenge(unknown, "zz999999", bad);
+            assertHas(refused, "403|", "INVALID_RSA_SIGNATURE");
+            assertEquals(before, query("SELECT COUNT(*) FROM card_audit_logs"));
+            assertEquals(refused, answerChallenge(known, SID, bad));
+            assertEquals(refused, answerChallenge(revoked, SID, bad));
+            // Edge: the owner of a revoked card proves it and is told why; an active card still logs in
+            assertHas(cardLogin(SID), "403|", "CARD_REVOKED");
+            exec("UPDATE cards SET card_status = 'ACTIVE' WHERE student_id = '" + SID + "'");
+            assertHas(cardLogin(SID), "200|", "\"studentId\":\"" + SID + "\"", "studentToken");
+            loginChallenges().clear();
+            for (int i = 0; i < 30; i++) {
+                assertHas(http("POST", "/api/auth/challenge", "{\"studentId\":\"" + SID + "\"}", null), "200|");
+            }
+            assertHas(http("POST", "/api/auth/challenge", "{\"studentId\":\"" + SID + "\"}", null), "429|", "TOO_MANY_REQUESTS");
+            // Edge: another address is not affected, and the first may ask again after the minute
+            long t = 1_000_000L;
+            for (int i = 0; i < 30; i++) assertEquals("0", String.valueOf(BridgeServer.challengeRetryAfterMs("10.0.0.1", t)));
+            assertTrue("31st refused", BridgeServer.challengeRetryAfterMs("10.0.0.1", t + 59_000) == 1000);
+            assertEquals("0", String.valueOf(BridgeServer.challengeRetryAfterMs("10.0.0.2", t)));
+            assertEquals("0", String.valueOf(BridgeServer.challengeRetryAfterMs("10.0.0.1", t + 60_000)));
+            loginChallenges().clear();
         });
         check("a student asks for several books on the phone and the counter lends them after a card tap", () -> {
             newCard("123456", false);
@@ -3311,6 +3347,31 @@ public class BridgeRegressionTest {
         return (config, from, page) -> "{\"status\":\"success\",\"data\":[" + String.join(",", transfers)
                 + "],\"meta\":{\"pagination\":{\"total\":1,\"per_page\":100,\"current_page\":" + page
                 + ",\"last_page\":1,\"has_more\":false}}}";
+    }
+
+    @SuppressWarnings("unchecked")
+    private static java.util.Map<String, long[]> loginChallenges() throws Exception {
+        return (java.util.Map<String, long[]>) field("challengeRequests").get(null);
+    }
+
+    /** The answer to a challenge request without its random parts and the id that was asked for. */
+    private static String challengeShape(String answer, String asked) {
+        return answer.replaceAll("[0-9A-F]{32}", "#").replace("\"" + asked + "\"", "ID");
+    }
+
+    private static String answerChallenge(String challenge, String sid, String signatureHex) throws Exception {
+        return http("POST", "/api/auth/verify-challenge", "{\"challengeId\":\"" + between(challenge, "\"challengeId\":\"", "\"")
+                + "\",\"studentId\":\"" + sid + "\",\"signatureHex\":\"" + signatureHex + "\"}", null);
+    }
+
+    /** The login of the phone: challenge, signature of the card on the reader, verification. */
+    private static String cardLogin(String sid) throws Exception {
+        String challenge = http("POST", "/api/auth/challenge", "{\"studentId\":\"" + sid + "\"}", null);
+        assertHas(challenge, "200|");
+        assertSw("9000", apdu(SELECT_CAMPUS));
+        String signed = apdu("8014000010" + between(challenge, "\"challengeHex\":\"", "\""));
+        assertSw("9000", signed);
+        return answerChallenge(challenge, sid, signed.substring(0, signed.length() - 4));
     }
 
     private static String orderStatus(String orderId) {

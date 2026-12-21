@@ -2080,6 +2080,14 @@ public class BridgeServer {
                 sendJson(exchange, 405, "{\"error\":\"Method Not Allowed\"}");
                 return;
             }
+            long retryAfterMs = challengeRetryAfterMs(clientIp(exchange), System.currentTimeMillis());
+            if (retryAfterMs > 0) {
+                long retrySec = (retryAfterMs + 999) / 1000;
+                exchange.getResponseHeaders().set("Retry-After", String.valueOf(retrySec));
+                sendJson(exchange, 429, "{\"ok\":false,\"errorCode\":\"TOO_MANY_REQUESTS\",\"message\":\"Đăng nhập quá nhiều lần. Thử lại sau "
+                        + retrySec + " giây.\"}");
+                return;
+            }
             String body = readBody(exchange);
             String studentId = extractJsonString(body, "studentId").trim();
             if (studentId.isEmpty()) {
@@ -2089,34 +2097,25 @@ public class BridgeServer {
                 sendJson(exchange, 400, "{\"ok\":false,\"errorCode\":\"MISSING_STUDENT_ID\",\"message\":\"Thiếu mã sinh viên để khởi tạo thử thách xác thực.\"}");
                 return;
             }
-            String cardStatus = DatabaseManager.getCardStatus(studentId);
-            if (cardStatus == null) {
-                sendJson(exchange, 404, "{\"ok\":false,\"errorCode\":\"CARD_NOT_FOUND\",\"message\":\"Không tìm thấy thẻ " + escapeJson(studentId) + " trên hệ thống.\"}");
-                return;
-            }
-            if ("REVOKED".equals(cardStatus) || "EXPIRED".equals(cardStatus) || "PIN_LOCKED".equals(cardStatus)) {
-                sendJson(exchange, 403, "{\"ok\":false,\"errorCode\":\"CARD_" + cardStatus
-                        + "\",\"message\":\"Thẻ " + escapeJson(studentId) + " đang ở trạng thái " + cardStatus + ", từ chối cấp thử thách đăng nhập.\"}");
-                return;
-            }
-            String canonicalStudentId = DatabaseManager.resolveCanonicalStudentId(studentId);
-            if (canonicalStudentId == null || canonicalStudentId.isEmpty()) {
-                canonicalStudentId = studentId;
-            }
-
+            // The same answer for every id: whether it has a card, and in which state, is told only to whoever
+            // signs this challenge with that card (see verify-challenge)
             long nowMs = System.currentTimeMillis();
             pendingAuthChallenges.entrySet().removeIf(e -> nowMs > e.getValue().expiresAtMs);
+            if (pendingAuthChallenges.size() >= MAX_PENDING_CHALLENGES) {
+                sendJson(exchange, 503, "{\"ok\":false,\"errorCode\":\"SERVER_BUSY\",\"message\":\"Máy chủ đang bận. Vui lòng thử lại sau một phút.\"}");
+                return;
+            }
 
             byte[] idBytes = new byte[16];
             byte[] challengeBytes = new byte[16];
             SECURE_RANDOM.nextBytes(idBytes);
             SECURE_RANDOM.nextBytes(challengeBytes);
             String challengeId = bytesToHex(idBytes);
-            pendingAuthChallenges.put(challengeId, new AuthChallenge(canonicalStudentId, challengeBytes, nowMs + 60_000L));
+            pendingAuthChallenges.put(challengeId, new AuthChallenge(studentId, challengeBytes, nowMs + 60_000L));
 
             sendJson(exchange, 200, String.format(
                     "{\"ok\":true,\"challengeId\":\"%s\",\"studentId\":\"%s\",\"challengeHex\":\"%s\",\"expiresInSeconds\":60}",
-                    escapeJson(challengeId), escapeJson(canonicalStudentId), bytesToHex(challengeBytes)));
+                    escapeJson(challengeId), escapeJson(studentId), bytesToHex(challengeBytes)));
         });
 
         server.createContext("/api/auth/verify-challenge", exchange -> {
@@ -2147,30 +2146,33 @@ public class BridgeServer {
                 sendJson(exchange, 400, "{\"verified\":false,\"errorCode\":\"INVALID_SIGNATURE_FORMAT\",\"message\":\"Thẻ trả lời không đúng. Vui lòng đặt lại thẻ và thử lại.\"}");
                 return;
             }
+            byte[] sigBytes = hexToBytes(sigHex);
+            boolean sigValid = verifyCardSignature(ch.studentId, ch.challengeBytes, sigBytes);
             String cardStatus = DatabaseManager.getCardStatus(ch.studentId);
+            if (!sigValid) {
+                if (cardStatus != null) {
+                    DatabaseManager.recordApduTransaction(ch.studentId, "RSA_AUTH_FAILED", 0x0014,
+                            "Đăng nhập bằng thẻ thất bại: thẻ không khớp với thẻ đã đăng ký", sigHex);
+                }
+                sendJson(exchange, 403, "{\"verified\":false,\"errorCode\":\"INVALID_RSA_SIGNATURE\",\"message\":\"Thẻ trên đầu đọc không khớp với thẻ đã đăng ký.\"}");
+                return;
+            }
+
             if ("REVOKED".equals(cardStatus) || "EXPIRED".equals(cardStatus) || "PIN_LOCKED".equals(cardStatus)) {
                 sendJson(exchange, 403, "{\"verified\":false,\"errorCode\":\"CARD_" + cardStatus
                         + "\",\"message\":\"" + blockedCardMessage(cardStatus) + "\"}");
                 return;
             }
-
-            byte[] sigBytes = hexToBytes(sigHex);
-            boolean sigValid = verifyCardSignature(ch.studentId, ch.challengeBytes, sigBytes);
-            if (!sigValid) {
-                DatabaseManager.recordApduTransaction(ch.studentId, "RSA_AUTH_FAILED", 0x0014,
-                        "Đăng nhập bằng thẻ thất bại: thẻ không khớp với thẻ đã đăng ký", sigHex);
-                sendJson(exchange, 403, "{\"verified\":false,\"errorCode\":\"INVALID_RSA_SIGNATURE\",\"message\":\"Thẻ trên đầu đọc không khớp với thẻ đã đăng ký.\"}");
-                return;
-            }
-
-            DatabaseManager.CardPublicKeyRecord dbKey = getReaderCardPublicKey(ch.studentId);
+            String canonicalId = DatabaseManager.resolveCanonicalStudentId(ch.studentId);
+            if (canonicalId == null || canonicalId.isEmpty()) canonicalId = ch.studentId;
+            DatabaseManager.CardPublicKeyRecord dbKey = getReaderCardPublicKey(canonicalId);
             String modHex = dbKey != null && dbKey.modulusHex != null ? dbKey.modulusHex : "";
 
             sendJson(exchange, 200, String.format(
                     "{\"verified\":true,\"authMode\":\"SERVER_ID_DB\",\"studentId\":\"%s\","
                             + "\"publicKeyModulusHex\":\"%s\",\"studentToken\":\"%s\","
                             + "\"message\":\"Xác thực thẻ thành công!\"}",
-                    escapeJson(ch.studentId), escapeJson(modHex), newStudentSession(ch.studentId)));
+                    escapeJson(canonicalId), escapeJson(modHex), newStudentSession(canonicalId)));
         });
 
         // 14. Flow 3: Asymmetric RSA-1024 Public-Key Encryption (Side A encrypts with K_pub from ID DB)
@@ -4571,12 +4573,28 @@ public class BridgeServer {
     private static final Map<String, long[]> adminLoginFailures = new java.util.concurrent.ConcurrentHashMap<>();
 
     static String adminLoginThrottleKey(HttpExchange exchange, String username) {
-        String ip = "";
+        return (username == null ? "" : username.trim().toLowerCase(Locale.ROOT)) + "|" + clientIp(exchange);
+    }
+
+    private static String clientIp(HttpExchange exchange) {
         try {
-            ip = exchange.getRemoteAddress().getAddress().getHostAddress();
-        } catch (Exception ignored) {
+            return exchange.getRemoteAddress().getAddress().getHostAddress();
+        } catch (Exception e) {
+            return "";
         }
-        return (username == null ? "" : username.trim().toLowerCase(Locale.ROOT)) + "|" + ip;
+    }
+
+    private static final int CHALLENGES_PER_MINUTE = 30;
+    private static final int MAX_PENDING_CHALLENGES = 2000;
+    /** Login challenges asked by each address: {start of its minute, requests in it}. */
+    private static final ConcurrentHashMap<String, long[]> challengeRequests = new ConcurrentHashMap<>();
+
+    /** Counts a login challenge request of this address; how long it must wait when over the limit, otherwise 0. */
+    static long challengeRetryAfterMs(String ip, long nowMs) {
+        challengeRequests.values().removeIf(w -> nowMs - w[0] >= 60_000L);
+        long[] window = challengeRequests.compute(ip, (k, w) ->
+                w == null ? new long[]{nowMs, 1} : new long[]{w[0], w[1] + 1});
+        return window[1] <= CHALLENGES_PER_MINUTE ? 0 : window[0] + 60_000L - nowMs;
     }
 
     /** How long this key must still wait before its next admin login, 0 when it may try now. */
