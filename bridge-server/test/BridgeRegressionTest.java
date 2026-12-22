@@ -1216,6 +1216,141 @@ public class BridgeRegressionTest {
                 }
             }
         });
+        check("only finance and admin staff can put a charge on the POS, and only from the server's merchants and limits", () -> {
+            resetPos();
+            walletCard(500000);
+            assertHas(http("POST", "/api/wallet/pos-charge", posStartBody("CANTEEN_A", 25000), null), "401|");
+            for (String role : new String[]{"LIBRARIAN", "LECTURER"}) {
+                assertHas(http("POST", "/api/wallet/pos-charge", posStartBody("CANTEEN_A", 25000), staffToken(role)), "403|");
+                assertHas(http("GET", "/api/wallet/pos-charge", null, staffToken(role)), "403|");
+            }
+            assertHas(http("POST", "/api/wallet/pos-charge", posStartBody("CANTEEN_A", 25000), devToken()), "403|");
+            String officer = staffToken("FINANCE");
+            assertHas(http("POST", "/api/wallet/pos-charge", posStartBody("MY_SHOP", 25000), officer), "400|", "INVALID_MERCHANT");
+            assertHas(http("POST", "/api/wallet/pos-charge", posStartBody("CANTEEN_A", 0), officer), "400|", "INVALID_AMOUNT");
+            assertHas(http("POST", "/api/wallet/pos-charge", posStartBody("CANTEEN_A", -5000), officer), "400|", "INVALID_AMOUNT");
+            assertHas(http("POST", "/api/wallet/pos-charge", posStartBody("CANTEEN_A", 25500), officer), "400|", "INVALID_AMOUNT");
+            assertHas(http("POST", "/api/wallet/pos-charge", posStartBody("CANTEEN_A", 10_001_000), officer), "400|", "INVALID_AMOUNT");
+            assertHas(http("POST", "/api/wallet/pos-charge", "{\"action\":\"JUMP\"}", officer), "400|", "BAD_ACTION");
+            String started = http("POST", "/api/wallet/pos-charge",
+                    "{\"action\":\"START\",\"merchantCode\":\"CANTEEN_A\",\"amount\":25000,\"note\":\"Cơm <b>trưa</b>\"}", officer);
+            assertHas(started, "200|", "\"status\":\"WAITING\"", "\"amount\":25000", "\"note\":\"Cơm  b trưa /b\"");
+            // Edge: one charge at a time; the admin cannot stack a second one either
+            assertHas(http("POST", "/api/wallet/pos-charge", posStartBody("PARKING", 5000), pukAdminToken()), "409|", "POS_BUSY");
+            assertHas(http("GET", "/api/simulator/cards", null, null), "\"pos\":{\"id\":\"", "\"waits\":{\"POS\":");
+            assertEquals("1", query("SELECT COUNT(*) FROM admin_audit_logs WHERE action_type = 'POS_CHARGE_STARTED'"));
+            // Only a charge opens a wait on the POS, never the phone app
+            assertHas(http("POST", "/api/card-wait", "{\"slot\":\"POS\",\"action\":\"START\",\"purpose\":\"Thu\"}", null), "403|", "POS_WAIT_BY_CHARGE");
+            String id = between(started, "\"id\":\"", "\"");
+            assertHas(http("POST", "/api/wallet/pos-charge", "{\"action\":\"CANCEL\",\"chargeId\":\"" + id + "\"}", officer),
+                    "200|", "\"status\":\"CANCELLED\"");
+            assertHas(http("POST", "/api/wallet/pos-charge", "{\"action\":\"CANCEL\",\"chargeId\":\"" + id + "\"}", officer), "409|", "POS_CHARGE_CLOSED");
+            assertHas(posPayHttp(id, "123456"), "409|", "NO_POS_CHARGE");
+        });
+        check("a card on the POS pays the charge with its wallet PIN and a receipt signed by its own wallet key", () -> {
+            resetPos();
+            walletCard(500000);
+            mount(SID, INFO);
+            http("POST", "/api/simulator/remove", "{}", null);
+            String officer = staffToken("FINANCE");
+            String id = posStart(officer, "CANTEEN_A", 25000);
+            // No card yet, or the card on the phone instead of the POS: nothing is charged
+            assertHas(posPayHttp(id, "123456"), "409|", "CARD_NOT_ON_POS");
+            assertHas(http("POST", "/api/simulator/tap", "{\"studentId\":\"" + SID + "\",\"slot\":\"PHONE\"}", null), "200|");
+            assertHas(posPayHttp(id, "123456"), "409|", "CARD_NOT_ON_POS");
+            assertHas(http("POST", "/api/simulator/tap", "{\"studentId\":\"" + SID + "\",\"slot\":\"POS\"}", null), "200|", "\"slot\":\"POS\"");
+            // The PIN goes with the charge it was typed for
+            assertHas(posPayHttp("000000000000", "123456"), "409|", "CHARGE_CHANGED");
+            assertHas(posPayHttp(id, "12345"), "400|", "WALLET_PIN_REQUIRED");
+            assertEquals("500000", String.valueOf(card.walletBalance));
+            String paid = posPayHttp(id, "123456");
+            assertHas(paid, "200|", "Thanh toán thành công", "\"status\":\"PAID\"");
+            assertTrue("the POS shows no balance or PIN", !paid.contains("balanceAfter") && !paid.contains("123456"));
+            assertEquals("475000", String.valueOf(card.walletBalance));
+            assertEquals("475000", balance());
+            assertEquals("DEBIT|25000|500000|475000|Căng-tin Học viện Khu A", query("SELECT tx_type || '|' || amount || '|' || balance_before || '|' || balance_after || '|' || counterparty "
+                    + "FROM wallet_transactions WHERE student_id = '" + SID + "'"));
+            assertEquals("1", query("SELECT verified_by_server FROM wallet_transactions WHERE student_id = '" + SID + "'"));
+            assertEquals("1", query("SELECT COUNT(*) FROM admin_audit_logs WHERE action_type = 'POS_CHARGE_PAID' AND target_student_id = '" + SID + "'"));
+            assertHas(http("GET", "/api/wallet/pos-charge", null, officer), "200|", "\"status\":\"PAID\"",
+                    "\"studentId\":\"" + SID + "\"", "\"balanceAfter\":475000");
+            // The card left the POS: the same PIN cannot pay again, nor pay a new charge without a new tap
+            assertEquals("", (String) call("readerStudentId"));
+            assertHas(posPayHttp(id, "123456"), "409|", "NO_POS_CHARGE");
+            String next = posStart(officer, "PARKING", 5000);
+            assertHas(posPayHttp(next, "123456"), "409|", "CARD_NOT_ON_POS");
+            assertEquals("475000", String.valueOf(card.walletBalance));
+            assertTrue("the wallet page still carries no balances", !http("GET", "/api/simulator/cards", null, null).contains("walletBalance"));
+        });
+        check("a wrong wallet PIN or a short balance on the POS takes no money, and three wrong PINs close the charge", () -> {
+            resetPos();
+            walletCard(20000);
+            mount(SID, INFO);
+            String officer = staffToken("FINANCE");
+            String id = posStart(officer, "CANTEEN_A", 25000);
+            http("POST", "/api/simulator/tap", "{\"studentId\":\"" + SID + "\",\"slot\":\"POS\"}", null);
+            assertHas(posPayHttp(id, "123456"), "409|", "INSUFFICIENT_FUNDS");
+            assertHas(http("GET", "/api/wallet/pos-charge", null, officer), "\"status\":\"WAITING\"");
+            http("POST", "/api/wallet/pos-charge", "{\"action\":\"CANCEL\",\"chargeId\":\"" + id + "\"}", officer);
+            id = posStart(officer, "CANTEEN_A", 5000);
+            http("POST", "/api/simulator/tap", "{\"studentId\":\"" + SID + "\",\"slot\":\"POS\"}", null);
+            assertHas(posPayHttp(id, "000000"), "403|", "WALLET_PIN_WRONG");
+            assertHas(posPayHttp(id, "000000"), "403|", "WALLET_PIN_WRONG");
+            // Edge: the third wrong PIN locks the wallet on the card, and the charge is closed with it
+            assertHas(posPayHttp(id, "000000"), "403|");
+            assertHas(http("GET", "/api/wallet/pos-charge", null, officer), "\"status\":\"REJECTED\"");
+            assertHas(posPayHttp(id, "123456"), "409|", "NO_POS_CHARGE");
+            assertEquals("20000", String.valueOf(card.walletBalance));
+            assertEquals("20000", balance());
+            assertEquals("0", count("wallet_transactions"));
+            assertEquals("1", query("SELECT COUNT(*) FROM admin_audit_logs WHERE action_type = 'POS_CHARGE_REJECTED' AND target_student_id = '" + SID + "'"));
+        });
+        check("an expired POS charge or a revoked card pays nothing", () -> {
+            resetPos();
+            walletCard(500000);
+            mount(SID, INFO);
+            String officer = staffToken("FINANCE");
+            String id = posStart(officer, "CANTEEN_A", 25000);
+            http("POST", "/api/simulator/tap", "{\"studentId\":\"" + SID + "\",\"slot\":\"POS\"}", null);
+            Object charge = field("posCharge").get(null);
+            Field expires = charge.getClass().getDeclaredField("expiresMs");
+            expires.setAccessible(true);
+            expires.setLong(charge, System.currentTimeMillis() - 1);
+            assertHas(posPayHttp(id, "123456"), "409|", "NO_POS_CHARGE");
+            assertHas(http("GET", "/api/wallet/pos-charge", null, officer), "\"status\":\"EXPIRED\"");
+            id = posStart(officer, "CANTEEN_A", 25000);
+            http("POST", "/api/simulator/tap", "{\"studentId\":\"" + SID + "\",\"slot\":\"POS\"}", null);
+            exec("UPDATE cards SET card_status = 'REVOKED' WHERE student_id = '" + SID + "'");
+            assertHas(posPayHttp(id, "123456"), "403|", "CARD_NOT_ACTIVE");
+            assertEquals("500000", String.valueOf(card.walletBalance));
+            assertEquals("0", count("wallet_transactions"));
+        });
+        check("a POS receipt that does not match the student's registered wallet key is not counted", () -> {
+            resetPos();
+            FakeReader reader = insertChip(200000);
+            DatabaseManager.updateWalletPublicKey(SID, ((RSAPublicKey) newKey().getPublic()).getModulus().toString(16), "010001");
+            String officer = staffToken("FINANCE");
+            String id = posStart(officer, "CANTEEN_A", 25000);
+            assertHas(posPayHttp(id, "123456"), "403|", "INVALID_RSA_SIGNATURE");
+            assertEquals("500000", balance());
+            assertEquals("0", count("wallet_transactions"));
+            assertHas(http("GET", "/api/wallet/pos-charge", null, officer), "\"status\":\"REJECTED\"");
+            assertEquals("1", query("SELECT COUNT(*) FROM admin_audit_logs WHERE action_type = 'POS_RECEIPT_INVALID'"));
+        });
+        check("a POS debit whose answer is lost is left unknown and never counted from the unsigned wallet log", () -> {
+            resetPos();
+            FakeReader reader = insertChip(200000);
+            String officer = staffToken("FINANCE");
+            String id = posStart(officer, "CANTEEN_A", 25000);
+            reader.failAtIns = 0x41;
+            assertHas(posPayHttp(id, "123456"), "502|", "RESULT_UNKNOWN");
+            assertEquals("500000", balance());
+            assertEquals("0", count("wallet_transactions"));
+            assertHas(http("GET", "/api/wallet/pos-charge", null, officer), "\"status\":\"UNKNOWN\"");
+            assertEquals("1", query("SELECT COUNT(*) FROM admin_audit_logs WHERE action_type = 'POS_CHARGE_UNKNOWN'"));
+            // Edge: an unknown charge is closed, so the same PIN cannot be used to charge it twice
+            assertHas(posPayHttp(id, "123456"), "409|", "NO_POS_CHARGE");
+        });
         check("the wallet asks for its PIN again for each top-up and payment", () -> {
             walletCard(500000);
             mount(SID, INFO);
@@ -3821,6 +3956,29 @@ public class BridgeRegressionTest {
     private static String bookBody(int bookCode, long ts, String sig, boolean borrowed) {
         return "{\"studentId\":\"" + SID + "\",\"bookCode\":" + bookCode + ",\"bookTitle\":\"T\",\"author\":\"A\","
                 + "\"timestampSeconds\":" + ts + ",\"rsaSignatureHex\":\"" + sig + "\",\"borrowed\":" + borrowed + "}";
+    }
+
+    /** Clears the POS and its audit rows, so each check starts with an idle terminal. */
+    private static void resetPos() throws Exception {
+        field("posCharge").set(null, null);
+        ((java.util.Map<?, ?>) field("cardWaits").get(null)).clear();
+        exec("DELETE FROM admin_audit_logs WHERE action_type LIKE 'POS_%'");
+    }
+
+    private static String posStartBody(String merchant, int amount) {
+        return "{\"action\":\"START\",\"merchantCode\":\"" + merchant + "\",\"amount\":" + amount + "}";
+    }
+
+    /** Puts a charge on the POS and gives back its id. */
+    private static String posStart(String token, String merchant, int amount) throws Exception {
+        String r = http("POST", "/api/wallet/pos-charge", posStartBody(merchant, amount), token);
+        assertHas(r, "200|", "\"status\":\"WAITING\"");
+        return between(r, "\"id\":\"", "\"");
+    }
+
+    /** The PIN typed on the POS keypad of the wallet page. */
+    private static String posPayHttp(String chargeId, String pin) throws Exception {
+        return http("POST", "/api/simulator/pos-pay", "{\"chargeId\":\"" + chargeId + "\",\"pin\":\"" + pin + "\"}", null);
     }
 
     private static String between(String text, String start, String end) {

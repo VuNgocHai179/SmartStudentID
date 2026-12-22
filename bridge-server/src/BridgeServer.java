@@ -79,6 +79,8 @@ public class BridgeServer {
     /** Where the virtual card was tapped: the phone, the library counter, or nowhere. The card itself is shared. */
     static final String SLOT_PHONE = "PHONE";
     static final String SLOT_COUNTER = "COUNTER";
+    /** The POS at the service counter: staff put a charge on it and the student types the wallet PIN on it. */
+    static final String SLOT_POS = "POS";
     private static volatile String virtualCardSlot = "";
     /** Who waits for a card on each side, so the wallet page can show it: slot -> {purpose, since ms}. */
     private static final Map<String, String[]> cardWaits = new java.util.concurrent.ConcurrentHashMap<>();
@@ -263,7 +265,8 @@ public class BridgeServer {
                 else sendJson(exchange, 405, "{\"error\":\"Method Not Allowed\"}");
                 return;
             }
-            if (!"/api/simulator/tap".equals(path) && !"/api/simulator/remove".equals(path)) {
+            if (!"/api/simulator/tap".equals(path) && !"/api/simulator/remove".equals(path)
+                    && !"/api/simulator/pos-pay".equals(path)) {
                 sendJson(exchange, 404, "{\"error\":\"Endpoint not found\"}");
                 return;
             }
@@ -278,6 +281,12 @@ public class BridgeServer {
                 return;
             }
             String body = readBody(exchange);
+            if ("/api/simulator/pos-pay".equals(path)) {
+                // The student types the wallet PIN on the POS for the charge it shows; the PIN never reaches staff pages
+                Map.Entry<Integer, String> paid = posPay(extractJsonString(body, "chargeId"), extractJsonString(body, "pin"));
+                sendJson(exchange, paid.getKey(), paid.getValue());
+                return;
+            }
             Map.Entry<Integer, String> result = "/api/simulator/tap".equals(path)
                     ? simulatorTap(extractJsonString(body, "studentId"), extractJsonString(body, "slot"))
                     : Map.entry(200, simulatorRemove());
@@ -294,6 +303,11 @@ public class BridgeServer {
             String body = readBody(exchange);
             String slot = normalizeSlot(extractJsonString(body, "slot"));
             if (SLOT_COUNTER.equals(slot) && requireStaff(exchange, DatabaseManager.ADMIN_ROLE, DatabaseManager.LIBRARIAN_ROLE) == null) return;
+            // Only the charge on the POS opens a wait there, so nobody makes the POS look like it asks for a card
+            if (SLOT_POS.equals(slot)) {
+                sendJson(exchange, 403, "{\"errorCode\":\"POS_WAIT_BY_CHARGE\",\"message\":\"Máy POS chỉ chờ thẻ khi có khoản cần thu.\"}");
+                return;
+            }
             Map.Entry<Integer, String> result = cardWait(extractJsonString(body, "slot"),
                     extractJsonString(body, "action"), extractJsonString(body, "purpose"));
             sendJson(exchange, result.getKey(), result.getValue());
@@ -1120,6 +1134,35 @@ public class BridgeServer {
             }
             sendJson(exchange, 200, "{\"ok\":true,\"payload\":\"" + escapeJson(payload)
                     + "\",\"svg\":\"" + escapeJson(renderQrSvg(payload, 280)) + "\"}");
+        });
+
+        // 6e5. POS at the service counter (finance staff). GET: the charge on the POS. POST START puts one charge on it,
+        // CANCEL takes it off. The student pays it on the POS with the wallet PIN (/api/simulator/pos-pay).
+        server.createContext("/api/wallet/pos-charge", exchange -> {
+            if (handleCorsAndPreflight(exchange)) return;
+            if (!"/api/wallet/pos-charge".equals(exchange.getRequestURI().getPath())) {
+                sendJson(exchange, 404, "{\"error\":\"Endpoint not found\"}");
+                return;
+            }
+            AdminSession staff = requireStaff(exchange, DatabaseManager.ADMIN_ROLE, DatabaseManager.FINANCE_ROLE);
+            if (staff == null) return;
+            if ("GET".equalsIgnoreCase(exchange.getRequestMethod())) {
+                sendJson(exchange, 200, posStatusJson());
+                return;
+            }
+            if (!"POST".equalsIgnoreCase(exchange.getRequestMethod())) {
+                sendJson(exchange, 405, "{\"error\":\"Method Not Allowed\"}");
+                return;
+            }
+            String body = readBody(exchange);
+            String action = extractJsonString(body, "action").trim().toUpperCase(Locale.ROOT);
+            Map.Entry<Integer, String> result = "START".equals(action)
+                    ? startPosCharge(staff.username, staff.role, extractJsonString(body, "merchantCode").trim(),
+                            extractJsonInt(body, "amount", 0), extractJsonString(body, "note"))
+                    : "CANCEL".equals(action)
+                    ? cancelPosCharge(staff.username, staff.role, extractJsonString(body, "chargeId").trim())
+                    : Map.entry(400, "{\"ok\":false,\"errorCode\":\"BAD_ACTION\",\"message\":\"Hành động phải là START hoặc CANCEL.\"}");
+            sendJson(exchange, result.getKey(), result.getValue());
         });
 
         // 6f. Endpoint: Student active open sessions filtered by `enrollments`
@@ -2472,6 +2515,7 @@ public class BridgeServer {
         String current = isVirtualCardOnReader() && virtualCard.activeCardId != null ? virtualCard.activeCardId.trim() : "";
         return "{\"physicalReader\":" + cardReader.isAttached() + ",\"currentStudentId\":\"" + escapeJson(current)
                 + "\",\"slot\":\"" + (current.isEmpty() ? "" : virtualCardSlot) + "\",\"waits\":" + cardWaitsJson()
+                + ",\"pos\":" + posTerminalJson()
                 + ",\"cards\":" + DatabaseManager.getWalletCardsJson() + "}";
     }
 
@@ -2483,14 +2527,14 @@ public class BridgeServer {
 
     private static String normalizeSlot(String slot) {
         String s = slot == null ? "" : slot.trim().toUpperCase(Locale.ROOT);
-        return SLOT_PHONE.equals(s) || SLOT_COUNTER.equals(s) ? s : null;
+        return SLOT_PHONE.equals(s) || SLOT_COUNTER.equals(s) || SLOT_POS.equals(s) ? s : null;
     }
 
     private static String cardWaitsJson() {
         long now = System.currentTimeMillis();
         cardWaits.entrySet().removeIf(e -> now - Long.parseLong(e.getValue()[1]) > CARD_WAIT_TTL_MS);
         StringBuilder sb = new StringBuilder("{");
-        for (String slot : new String[]{SLOT_PHONE, SLOT_COUNTER}) {
+        for (String slot : new String[]{SLOT_PHONE, SLOT_COUNTER, SLOT_POS}) {
             String[] w = cardWaits.get(slot);
             if (w == null) continue;
             if (sb.length() > 1) sb.append(',');
@@ -2506,7 +2550,7 @@ public class BridgeServer {
      */
     static synchronized Map.Entry<Integer, String> cardWait(String slotText, String actionText, String purposeText) {
         String slot = normalizeSlot(slotText);
-        if (slot == null) return Map.entry(400, "{\"errorCode\":\"BAD_SLOT\",\"message\":\"Chỉ có khe PHONE hoặc COUNTER.\"}");
+        if (slot == null) return Map.entry(400, "{\"errorCode\":\"BAD_SLOT\",\"message\":\"Chỉ có khe PHONE, COUNTER hoặc POS.\"}");
         String action = actionText == null ? "" : actionText.trim().toUpperCase(Locale.ROOT);
         if ("START".equals(action)) {
             takeVirtualCardFrom(slot);
@@ -2540,7 +2584,7 @@ public class BridgeServer {
     /** Taps one card of the wallet on the phone; the card tapped before it is taken away. */
     private static synchronized Map.Entry<Integer, String> simulatorTap(String studentId, String slotText) {
         String slot = slotText == null || slotText.trim().isEmpty() ? SLOT_PHONE : normalizeSlot(slotText);
-        if (slot == null) return mountError(400, "BAD_SLOT", "Chỉ chạm được vào điện thoại hoặc đầu đọc quầy thư viện.");
+        if (slot == null) return mountError(400, "BAD_SLOT", "Chỉ chạm được vào điện thoại, đầu đọc quầy thư viện hoặc máy POS.");
         String sid = studentId == null ? "" : studentId.trim();
         if (sid.isEmpty()) return mountError(400, "STUDENT_ID_REQUIRED", "Hãy chọn một thẻ trong ví.");
         if (cardReader.isAttached()) {
@@ -2909,6 +2953,256 @@ public class BridgeServer {
         return Map.entry(status, "{\"ok\":" + errorCode.isEmpty() + ",\"errorCode\":\"" + escapeJson(errorCode)
                 + "\",\"message\":\"" + escapeJson(message) + "\",\"applied\":[" + String.join(",", applied)
                 + "],\"balanceAfter\":" + balance + "," + topUpPendingFields(sid) + "}");
+    }
+
+    // ---- POS at the service counter. Staff put one charge on it; the student puts the card on the POS and types the
+    // wallet PIN there. The chip takes the money off and signs a receipt that only the registered key may verify. ----
+
+    /** One charge on the POS. Its amount and payee never change; a new amount is a new charge. */
+    static final class PosCharge {
+        final String id;
+        final String merchantName;
+        final int amount;
+        final String note;
+        final String staff;
+        final String staffRole;
+        volatile long expiresMs;
+        /** WAITING, PAID, CANCELLED, EXPIRED, REJECTED (too many wrong PINs or a forged receipt), UNKNOWN */
+        volatile String status = "WAITING";
+        volatile String message = "";
+        volatile String studentId = "";
+        volatile int balanceAfter = -1;
+        volatile String txRef = "";
+        volatile int wrongPins = 0;
+
+        PosCharge(String id, String merchantName, int amount, String note, String staff, String staffRole, long expiresMs) {
+            this.id = id;
+            this.merchantName = merchantName;
+            this.amount = amount;
+            this.note = note;
+            this.staff = staff;
+            this.staffRole = staffRole;
+            this.expiresMs = expiresMs;
+        }
+    }
+
+    static final long POS_CHARGE_TTL_MS = 120_000L;
+    static final int POS_MAX_WRONG_PINS = 3;
+    private static PosCharge posCharge = null;
+
+    private static Map.Entry<Integer, String> posError(int status, String code, String message) {
+        return Map.entry(status, "{\"ok\":false,\"errorCode\":\"" + code + "\",\"message\":\"" + escapeJson(message) + "\"}");
+    }
+
+    /** A waiting charge past its time is over: the POS stops asking for a card. */
+    private static void expirePosChargeIfDue() {
+        PosCharge c = posCharge;
+        if (c != null && "WAITING".equals(c.status) && System.currentTimeMillis() > c.expiresMs) {
+            c.status = "EXPIRED";
+            c.message = "Hết thời gian chờ thẻ, khoản thu đã hủy. Chưa trừ tiền.";
+            cardWaits.remove(SLOT_POS);
+        }
+    }
+
+    private static String posChargeJson(PosCharge c, boolean forStaff) {
+        long left = Math.max(0L, (c.expiresMs - System.currentTimeMillis() + 999L) / 1000L);
+        StringBuilder sb = new StringBuilder("{\"id\":\"").append(c.id)
+                .append("\",\"merchantName\":\"").append(escapeJson(c.merchantName))
+                .append("\",\"amount\":").append(c.amount)
+                .append(",\"note\":\"").append(escapeJson(c.note))
+                .append("\",\"status\":\"").append(c.status)
+                .append("\",\"message\":\"").append(escapeJson(c.message))
+                .append("\",\"expiresInSeconds\":").append("WAITING".equals(c.status) ? left : 0);
+        if (forStaff) {
+            sb.append(",\"createdBy\":\"").append(escapeJson(c.staff))
+                    .append("\",\"studentId\":\"").append(escapeJson(c.studentId))
+                    .append("\",\"balanceAfter\":").append(c.balanceAfter)
+                    .append(",\"txRef\":\"").append(escapeJson(c.txRef)).append('"');
+        }
+        return sb.append('}').toString();
+    }
+
+    /** What staff see: the charge with its result, and which side the card is on. No PIN is ever part of it. */
+    static synchronized String posStatusJson() {
+        expirePosChargeIfDue();
+        PosCharge c = posCharge;
+        return "{\"ok\":true,\"charge\":" + (c == null ? "null" : posChargeJson(c, true))
+                + ",\"cardSlot\":\"" + currentCardSlot() + "\"}";
+    }
+
+    /** What the POS shows the student: the charge, without the balance or the staff names. */
+    private static synchronized String posTerminalJson() {
+        expirePosChargeIfDue();
+        PosCharge c = posCharge;
+        return c == null ? "null" : posChargeJson(c, false);
+    }
+
+    static synchronized Map.Entry<Integer, String> startPosCharge(String staff, String staffRole, String merchantCode,
+                                                                 int amount, String noteText) {
+        expirePosChargeIfDue();
+        if (posCharge != null && "WAITING".equals(posCharge.status)) {
+            return posError(409, "POS_BUSY", "Máy POS đang chờ thu khoản " + DatabaseManager.formatVnd(posCharge.amount)
+                    + ". Hủy khoản đó trước khi đặt khoản mới.");
+        }
+        String name = merchantName(merchantCode);
+        if (name == null) return posError(400, "INVALID_MERCHANT", "Đơn vị thu không có trong danh mục.");
+        if (amount < 1_000 || amount > 10_000_000 || amount % 1_000 != 0) {
+            return posError(400, "INVALID_AMOUNT", "Số tiền phải là bội số 1.000 đ trong khoảng 1.000 - 10.000.000 đ.");
+        }
+        String note = (noteText == null ? "" : noteText).replaceAll("[\\p{Cntrl}<>\"'&\\\\]", " ").trim();
+        if (note.length() > 120) note = note.substring(0, 120).trim();
+        byte[] idBytes = new byte[6];
+        SECURE_RANDOM.nextBytes(idBytes);
+        PosCharge c = new PosCharge(bytesToHex(idBytes).toUpperCase(Locale.ROOT), name, amount, note, staff, staffRole,
+                System.currentTimeMillis() + POS_CHARGE_TTL_MS);
+        posCharge = c;
+        // A card left on the POS by the last payment is not charged again: only a new tap pays the new charge
+        takeVirtualCardFrom(SLOT_POS);
+        cardWaits.put(SLOT_POS, new String[]{"Thu " + DatabaseManager.formatVnd(amount), String.valueOf(System.currentTimeMillis())});
+        DatabaseManager.insertAdminAuditLog(staff, staffRole, "POS_CHARGE_STARTED", "",
+                "Đặt khoản thu " + DatabaseManager.formatVnd(amount) + " lên máy POS (" + name + ", mã " + c.id + ")");
+        return Map.entry(200, "{\"ok\":true,\"charge\":" + posChargeJson(c, true) + "}");
+    }
+
+    static synchronized Map.Entry<Integer, String> cancelPosCharge(String staff, String staffRole, String chargeId) {
+        expirePosChargeIfDue();
+        PosCharge c = posCharge;
+        if (c == null || !c.id.equals(chargeId)) return posError(404, "NO_POS_CHARGE", "Không có khoản thu này trên máy POS.");
+        if (!"WAITING".equals(c.status)) return posError(409, "POS_CHARGE_CLOSED", "Khoản thu đã kết thúc, không hủy được.");
+        c.status = "CANCELLED";
+        c.message = "Nhân viên đã hủy khoản thu. Chưa trừ tiền.";
+        cardWaits.remove(SLOT_POS);
+        takeVirtualCardFrom(SLOT_POS);
+        DatabaseManager.insertAdminAuditLog(staff, staffRole, "POS_CHARGE_CANCELLED", "",
+                "Hủy khoản thu " + DatabaseManager.formatVnd(c.amount) + " trên máy POS (mã " + c.id + ")");
+        return Map.entry(200, "{\"ok\":true,\"charge\":" + posChargeJson(c, true) + "}");
+    }
+
+    /** Records a paid charge, takes it off the POS and gives back the answer for the POS. */
+    private static Map.Entry<Integer, String> posPaid(PosCharge c, String sid, int before, int after, long chipTs,
+                                                      String sigHex) {
+        String txRef = DatabaseManager.generateBankTxRef(sid, false, chipTs, c.amount);
+        String description = "Thanh toán tại máy POS" + (c.note.isEmpty() ? "" : ": " + c.note);
+        DatabaseManager.recordWalletTransaction(sid, "DEBIT", c.amount, after, description, chipTs, sigHex, true,
+                txRef, before, c.merchantName);
+        DatabaseManager.updateCardWalletBalance(sid, after);
+        c.status = "PAID";
+        c.studentId = sid;
+        c.balanceAfter = after;
+        c.txRef = txRef;
+        c.message = "Đã thu " + DatabaseManager.formatVnd(c.amount) + " từ thẻ " + sid + ".";
+        cardWaits.remove(SLOT_POS);
+        DatabaseManager.insertAdminAuditLog(sid, "STUDENT", "POS_CHARGE_PAID", sid,
+                "Trả " + DatabaseManager.formatVnd(c.amount) + " cho " + c.merchantName + " tại máy POS (mã " + c.id
+                        + ", " + txRef + ", nhân viên " + c.staff + ")");
+        return Map.entry(200, "{\"ok\":true,\"message\":\"" + escapeJson("Thanh toán thành công " + DatabaseManager.formatVnd(c.amount)
+                + ". Số dư còn " + DatabaseManager.formatVnd(after) + ".") + "\",\"charge\":" + posChargeJson(c, false) + "}");
+    }
+
+    /**
+     * The student pays the charge on the POS with the wallet PIN. chargeId is the charge the POS showed, so a charge
+     * swapped while the PIN is typed is not paid. The chip takes the money off; the payment counts only with a
+     * receipt that the registered wallet key of that student verifies.
+     */
+    static synchronized Map.Entry<Integer, String> posPay(String chargeId, String pinText) {
+        expirePosChargeIfDue();
+        PosCharge c = posCharge;
+        if (c == null || !"WAITING".equals(c.status)) return posError(409, "NO_POS_CHARGE", "Máy POS chưa có khoản nào cần thu.");
+        if (chargeId == null || !c.id.equals(chargeId.trim())) {
+            return posError(409, "CHARGE_CHANGED", "Khoản cần thu vừa thay đổi. Hãy xem lại số tiền rồi nhập PIN.");
+        }
+        String slot = currentCardSlot();
+        if (!"PHYSICAL".equals(slot) && !SLOT_POS.equals(slot)) {
+            return posError(409, "CARD_NOT_ON_POS", "Hãy đặt thẻ sinh viên lên máy POS rồi nhập PIN Ví.");
+        }
+        String sid = readerStudentId();
+        if (sid.isEmpty()) return posError(403, "CARD_NOT_ISSUED", "Thẻ trên máy POS chưa được phát hành cho sinh viên nào.");
+        String cardStatus = DatabaseManager.getCardStatus(sid);
+        if (cardStatus == null) return posError(404, "CARD_NOT_FOUND", "Không tìm thấy thẻ sinh viên.");
+        if ("REVOKED".equals(cardStatus) || "EXPIRED".equals(cardStatus)) {
+            return posError(403, "CARD_NOT_ACTIVE", "Thẻ đã bị thu hồi hoặc hết hạn, không thanh toán được.");
+        }
+        if (pinText == null || !pinText.matches(CARD_PIN_PATTERN)) {
+            return posError(400, "WALLET_PIN_REQUIRED", "Nhập PIN Ví gồm 6 chữ số.");
+        }
+        byte[] pin = pinText.getBytes(StandardCharsets.UTF_8);
+        long chipTs = -1L;
+        int balance = -1;
+        boolean paid = false;
+        try {
+            if (extractSw(transmitApdu(hexToBytes(SELECT_WALLET_HEX))) != 0x9000) {
+                return posError(502, "WALLET_NOT_AVAILABLE", "Không đọc được ví trên thẻ.");
+            }
+            int pinSw = verifyWalletPinOnCard(pin);
+            if (pinSw != 0x9000 && (pinSw & 0xFFF0) != 0x63C0 || pinSw == 0x63C0) {
+                // The wallet is locked (or just got locked): no later PIN can pay this charge
+                c.status = "REJECTED";
+                c.message = "Ví trên thẻ đã bị khóa do nhập sai PIN, khoản thu đã hủy. Chưa trừ tiền.";
+                cardWaits.remove(SLOT_POS);
+                DatabaseManager.insertAdminAuditLog(sid, "STUDENT", "POS_CHARGE_REJECTED", sid,
+                        "Ví trên thẻ bị khóa khi trả tại máy POS, hủy khoản thu mã " + c.id);
+                return posError(403, "WALLET_LOCKED", c.message);
+            }
+            if ((pinSw & 0xFFF0) == 0x63C0) {
+                c.wrongPins++;
+                if (c.wrongPins >= POS_MAX_WRONG_PINS) {
+                    c.status = "REJECTED";
+                    c.message = "Sai PIN Ví " + c.wrongPins + " lần, khoản thu đã hủy. Chưa trừ tiền.";
+                    cardWaits.remove(SLOT_POS);
+                    DatabaseManager.insertAdminAuditLog(sid, "STUDENT", "POS_CHARGE_REJECTED", sid,
+                            "Sai PIN Ví " + c.wrongPins + " lần tại máy POS, hủy khoản thu mã " + c.id);
+                    return posError(403, "POS_CHARGE_REJECTED", c.message);
+                }
+                return posError(403, "WALLET_PIN_WRONG", "PIN Ví không đúng, thẻ còn " + (pinSw & 0x0F) + " lần thử.");
+            }
+            byte[] bal = transmitApdu(hexToBytes("8042000000"));
+            if (extractSw(bal) != 0x9000 || bal.length < 6) {
+                return posError(502, "WALLET_NOT_AVAILABLE", "Không đọc được số dư trên thẻ.");
+            }
+            balance = ByteBuffer.wrap(bal).getInt();
+            if (balance < c.amount) {
+                return posError(409, "INSUFFICIENT_FUNDS", "Số dư ví trên thẻ không đủ để trả "
+                        + DatabaseManager.formatVnd(c.amount) + ".");
+            }
+            long ts = nextCreditTs();
+            byte[] data = ByteBuffer.allocate(8).putInt(c.amount).putInt((int) ts).array();
+            chipTs = ts;
+            byte[] resp = transmitApdu(new CommandAPDU(0x80, 0x41, 0, 0, data, 256).getBytes());
+            int sw = extractSw(resp);
+            if (sw == 0x6F00) throw new IllegalStateException("answer lost");
+            if (sw == 0x6985) {
+                return posError(409, "INSUFFICIENT_FUNDS", "Thẻ từ chối trừ tiền: số dư không đủ. Chưa trừ tiền.");
+            }
+            if (sw != 0x9000) return posError(502, "CHIP_REFUSED", "Thẻ từ chối trừ tiền, số dư không đổi. " + readerSwMessage(sw));
+            String sigHex = bytesToHex(stripSw(resp));
+            int after = balance - c.amount;
+            if (!verifyWalletReceiptOnServer(sid, false, c.amount, after, ts, sigHex)) {
+                // Not a receipt of the registered card of this student: the payment is not counted
+                c.status = "REJECTED";
+                c.message = "Thẻ không trả biên lai hợp lệ, thanh toán không được ghi nhận.";
+                cardWaits.remove(SLOT_POS);
+                DatabaseManager.insertAdminAuditLog(sid, "STUDENT", "POS_RECEIPT_INVALID", sid,
+                        "Biên lai trừ tiền " + DatabaseManager.formatVnd(c.amount) + " không khớp khóa ví đã đăng ký (mã " + c.id + ")");
+                return posError(403, "INVALID_RSA_SIGNATURE", c.message);
+            }
+            paid = true;
+            return posPaid(c, sid, balance, after, ts, sigHex);
+        } catch (Exception e) {
+            if (chipTs < 0) return posError(502, "WALLET_NOT_AVAILABLE", "Lỗi khi đọc thẻ, chưa trừ tiền.");
+            // The debit was sent and no signed answer came back. The wallet log carries no signature, so a card
+            // could fake it: the payment is never counted from it. Finance checks it from the audit log.
+            c.status = "UNKNOWN";
+            c.message = "Mất kết nối thẻ khi đang trừ tiền, chưa biết kết quả. Chưa ghi nhận thanh toán; kiểm tra lịch sử ví của sinh viên trước khi thu lại.";
+            cardWaits.remove(SLOT_POS);
+            DatabaseManager.insertAdminAuditLog(sid, "STUDENT", "POS_CHARGE_UNKNOWN", sid,
+                    "Mất kết nối khi trừ " + DatabaseManager.formatVnd(c.amount) + " tại máy POS (mã " + c.id + ", giờ chip " + chipTs + ")");
+            return posError(502, "RESULT_UNKNOWN", c.message);
+        } finally {
+            Arrays.fill(pin, (byte) 0);
+            if (isCardOnReader()) transmitApdu(hexToBytes(SELECT_CAMPUS_HEX));
+            // The card leaves the POS once it has paid, so it cannot pay the next charge without a new tap
+            if (paid) takeVirtualCardFrom(SLOT_POS);
+        }
     }
 
     private static int verifyWalletPinOnCard(byte[] pin) {
