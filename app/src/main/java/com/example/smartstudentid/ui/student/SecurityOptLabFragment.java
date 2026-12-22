@@ -435,10 +435,8 @@ public class SecurityOptLabFragment extends Fragment {
                 .infoRow("Hạn thanh toán", expires, false)
                 .message("Thanh toán xong, bấm \"Nạp vào thẻ\" rồi áp thẻ sinh viên vào điện thoại.");
         if (order.canOpenPaymentPage()) {
-            d.note(order.isRealBank()
-                            ? "Đây là chuyển tiền THẬT. Giữ nguyên số tiền và nội dung chuyển khoản."
-                            : "Cổng thanh toán THỬ NGHIỆM, không chuyển tiền thật.")
-                    .secondary("Đóng", null)
+            if (!order.isRealBank()) d.note("Cổng thanh toán THỬ NGHIỆM, không chuyển tiền thật.");
+            d.secondary("Đóng", null)
                     .primary(order.isRealBank() ? "Mở mã chuyển khoản" : "Mở cổng thanh toán", x -> {
                         openPaymentPage(order);
                         return true;

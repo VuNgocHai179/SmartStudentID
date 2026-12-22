@@ -3454,9 +3454,7 @@ public class BridgeServer {
             if (row[1].isEmpty()) continue;
             sb.append("<dt>").append(row[0]).append("</dt><dd>").append(htmlEscape(row[1])).append("</dd>");
         }
-        return sb.append("</dl><div class='note'>Đây là <b>chuyển tiền thật</b>. Quét mã bằng ứng dụng ngân hàng (hoặc nhấn giữ "
-                + "để lưu ảnh rồi chọn ảnh QR trong ứng dụng), giữ nguyên số tiền và nội dung. Trang tự cập nhật khi tiền về."
-                + "</div></div></body></html>").toString();
+        return sb.append("</dl></div></body></html>").toString();
     }
 
     private static String qrPngBase64(String content) {
