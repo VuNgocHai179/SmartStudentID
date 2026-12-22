@@ -403,16 +403,7 @@ public class LoginPinActivity extends BaseSecureActivity {
                             ? cachedRec.getStudentId()
                             : pinSessionManager.getActiveStudentId();
                     boolean challengeOk = !needChallenge;
-                    if (needChallenge) {
-                        RsaCardVerifier.VerificationResult vr = rsaCardVerifier.performChallengeResponse(sid);
-                        challengeOk = vr.isVerified();
-                        if (!vr.isServerVerified()) {
-                            return LoginAttemptOutcome.cardNotReached(vr.getMessage());
-                        }
-                        if (!challengeOk) {
-                            return new LoginAttemptOutcome(false, null, null, false, null, vr.getMessage(), false);
-                        }
-                    }
+                    // The PIN first: the bridge lets the card sign the login challenge only after it
                     CardResponse pinResp = client.selectCampusApplet();
                     if (pinResp.isSuccess()) {
                         pinResp = client.sendApdu(
@@ -428,6 +419,16 @@ public class LoginPinActivity extends BaseSecureActivity {
                     }
                     if (!pinResp.isSuccess()) {
                         return new LoginAttemptOutcome(false, pinResp, null, false, null, null, challengeOk);
+                    }
+                    if (needChallenge) {
+                        RsaCardVerifier.VerificationResult vr = rsaCardVerifier.performChallengeResponse(sid);
+                        challengeOk = vr.isVerified();
+                        if (!vr.isServerVerified()) {
+                            return LoginAttemptOutcome.cardNotReached(vr.getMessage());
+                        }
+                        if (!challengeOk) {
+                            return new LoginAttemptOutcome(false, null, null, false, null, vr.getMessage(), false);
+                        }
                     }
                     PinStatusCheck status = PinStatusCheck.of(client.fetchCardPinStatus(
                             sid != null && !sid.isEmpty() ? sid : client.fetchActiveReaderStudentId()), pin);
@@ -509,6 +510,23 @@ public class LoginPinActivity extends BaseSecureActivity {
         ApduThreadPool.getInstance().execute(() -> {
             ApduClient client = ApduClient.getInstance();
             boolean challengeOk = !needChallenge;
+            // The PIN first: the bridge lets the card sign the login challenge only after it
+            CardResponse pinResp = client.selectCampusApplet();
+            if (pinResp.isSuccess()) {
+                pinResp = client.sendApdu(
+                        ApduCommands.CLA_SMART_STUDENT,
+                        ApduCommands.INS_VERIFY_PIN,
+                        (byte) 0x00,
+                        (byte) 0x00,
+                        pin.getBytes(StandardCharsets.UTF_8)
+                );
+            }
+            if (pinResp.connectionError() != null) {
+                return LoginAttemptOutcome.cardNotReached(pinResp.connectionError());
+            }
+            if (!pinResp.isSuccess()) {
+                return new LoginAttemptOutcome(false, pinResp, null, false, null, null, challengeOk);
+            }
             if (needChallenge) {
                 String targetSid = client.fetchActiveReaderStudentId();
                 RsaCardVerifier.VerificationResult vr = rsaCardVerifier.performChallengeResponse(targetSid);
@@ -519,19 +537,6 @@ public class LoginPinActivity extends BaseSecureActivity {
                 if (!challengeOk) {
                     return new LoginAttemptOutcome(false, null, null, false, null, vr.getMessage(), false);
                 }
-            }
-            CardResponse pinResp = client.sendApdu(
-                    ApduCommands.CLA_SMART_STUDENT,
-                    ApduCommands.INS_VERIFY_PIN,
-                    (byte) 0x00,
-                    (byte) 0x00,
-                    pin.getBytes(StandardCharsets.UTF_8)
-            );
-            if (pinResp.connectionError() != null) {
-                return LoginAttemptOutcome.cardNotReached(pinResp.connectionError());
-            }
-            if (!pinResp.isSuccess()) {
-                return new LoginAttemptOutcome(false, pinResp, null, false, null, null, challengeOk);
             }
             LocalCacheManager.ProfileLoadResult loadResult = localCacheManager.fetchStudentProfileFromCard(pin);
             if (loadResult.getCardError() != null) {

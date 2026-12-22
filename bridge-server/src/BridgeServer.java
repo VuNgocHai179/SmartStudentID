@@ -401,17 +401,32 @@ public class BridgeServer {
                 sendJson(exchange, 400, "{\"errorCode\":\"WEAK_PIN\",\"message\":\"" + DEFAULT_PIN_REFUSED + "\"}");
                 return;
             }
-            // Before login only the card challenge may be run; every other command needs the session of the
-            // student whose card is on the reader (or an admin session)
-            if (!isPreLoginApdu(cmdBytes)
-                    && !hasStaffSession(exchange, DatabaseManager.ADMIN_ROLE, DatabaseManager.DEV_ROLE)) {
+            boolean staff = hasStaffSession(exchange, DatabaseManager.ADMIN_ROLE, DatabaseManager.DEV_ROLE);
+            boolean signs = (cmdBytes[0] & 0xFF) == 0x80 && cmdBytes[1] == 0x14;
+            if (signs && !staff) {
+                // The card signs whatever it is given, so a phone may only have it sign a 16-byte login challenge,
+                // and only after the card's own PIN: holding the card is not enough to log in as its student.
+                if (!isPreLoginApdu(cmdBytes)) {
+                    sendJson(exchange, 403, "{\"errorCode\":\"SIGN_REFUSED\",\"message\":\"Thẻ chỉ ký thử thách đăng nhập.\"}");
+                    return;
+                }
+                if (!campusPinVerifiedOnReader()) {
+                    sendJson(exchange, 403, "{\"errorCode\":\"PIN_REQUIRED\",\"message\":\"Hãy nhập đúng PIN thẻ trước khi xác thực thẻ.\"}");
+                    return;
+                }
+            }
+            // Before login only the card challenge and the campus PIN may be run; every other command needs the
+            // session of the student whose card is on the reader (or an admin session)
+            boolean campusPinVerify = (cmdBytes[0] & 0xFF) == 0x80 && cmdBytes[1] == 0x10 && campusSelectedOnReader();
+            if (!isPreLoginApdu(cmdBytes) && !staff) {
                 String owner = readerStudentId();
                 // A blank or unregistered card has no owner to match, so only the admin console may write to it
                 if (owner.isEmpty()) {
                     sendJson(exchange, 403, "{\"errorCode\":\"CARD_NOT_ISSUED\",\"message\":\"Thẻ trên đầu đọc chưa được phát hành cho sinh viên nào.\"}");
                     return;
                 }
-                if (requireViewer(exchange, owner) == null) return;
+                // The campus PIN is the first step of the login itself, so it runs before there is a session
+                if (!campusPinVerify && requireViewer(exchange, owner) == null) return;
             }
 
             boolean changedCampusPin = (cmdBytes[0] & 0xFF) == 0x80 && cmdBytes[1] == 0x11 && campusSelectedOnReader();
@@ -2757,8 +2772,10 @@ public class BridgeServer {
     }
 
     // What the bridge saw of the card's session. Every command to the card, from the phone, the console or the
-    // bridge itself, goes through transmitApdu, so this follows the card's selected applet.
+    // bridge itself, goes through transmitApdu, so this follows the card: a SELECT ends the PIN session on the chip.
     private static boolean campusSelected;
+    private static boolean campusPinVerified;
+    private static long campusPinVerifiedTap = -1L;
 
     private static void trackCardSession(byte[] cmd, byte[] response) {
         if (cmd == null || cmd.length < 2) return;
@@ -2767,7 +2784,12 @@ public class BridgeServer {
             byte[] campus = hexToBytes(SELECT_CAMPUS_HEX);
             campusSelected = ok && cmd.length >= campus.length
                     && Arrays.equals(Arrays.copyOf(cmd, campus.length), campus);
+            campusPinVerified = false;
             return;
+        }
+        if (campusSelected && cmd[0] == (byte) 0x80 && cmd[1] == 0x10) {
+            campusPinVerified = ok;
+            campusPinVerifiedTap = tapEventId;
         }
     }
 
@@ -2784,6 +2806,11 @@ public class BridgeServer {
         } catch (IllegalArgumentException e) {
             return false;
         }
+    }
+
+    /** True while the campus PIN of the card now on the reader is verified, since its last SELECT. */
+    static synchronized boolean campusPinVerifiedOnReader() {
+        return campusSelected && campusPinVerified && campusPinVerifiedTap == tapEventId;
     }
 
     private static byte[] transmitToCard(byte[] cmdBytes) {

@@ -38,13 +38,10 @@ public class RsaCardVerifier {
      * card signs it, and BridgeServer verifies the signature against the card's registered K_pub in SQLite.
      * When the card or the server cannot be reached, nothing is verified and
      * {@link VerificationResult#isServerVerified()} is false.
+     * <p>Call it right after the campus PIN was verified, with no SELECT in between: the bridge has the card sign a
+     * login challenge only inside that PIN session, and a SELECT ends it.
      */
     public VerificationResult performChallengeResponse(String explicitStudentId) {
-        CardResponse selected = apduClient.selectCampusApplet();
-        if (!selected.isSuccess()) {
-            return notVerified(selected.failureMessage("Không đọc được thẻ. Vui lòng thử lại."),
-                    selected.connectionError() == null);
-        }
         String sid = (explicitStudentId != null && !explicitStudentId.trim().isEmpty())
                 ? explicitStudentId.trim()
                 : apduClient.fetchActiveReaderStudentId();
@@ -53,6 +50,10 @@ public class RsaCardVerifier {
         }
 
         ApduClient.HttpJsonResult chRes = apduClient.requestServerAuthChallenge(sid);
+        if (chRes.isNetworkError()) {
+            // The bridge is also the card reader, so losing it is reported like every other card command does
+            return notVerified(CardResponse.NO_READER_MESSAGE, false);
+        }
         if (!chRes.isOk()) {
             return notVerified(chRes.extractMessage("Máy chủ từ chối xác thực thẻ này"), !chRes.isNetworkError());
         }

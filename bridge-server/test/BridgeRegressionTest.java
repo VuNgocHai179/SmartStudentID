@@ -2567,16 +2567,37 @@ public class BridgeRegressionTest {
             newCard("123456", false);
             mount(SID, INFO);
             assertHas(http("POST", "/api/apdu", "{\"apdu\":\"" + SELECT_CAMPUS + "\"}", null), "200|", "9000");
-            assertHas(http("POST", "/api/apdu", "{\"apdu\":\"8010000006313233343536\"}", null), "401|");
+            // The campus PIN is the login's first step and runs without a session; reading the card does not
+            assertHas(http("POST", "/api/apdu", "{\"apdu\":\"8021000000\"}", null), "401|");
             String victim = BridgeServer.newStudentSession("VICTIM");
-            assertHas(http("POST", "/api/apdu", "{\"apdu\":\"8010000006313233343536\"}", "Bearer " + victim), "403|");
+            assertHas(http("POST", "/api/apdu", "{\"apdu\":\"8021000000\"}", "Bearer " + victim), "403|");
             String own = BridgeServer.newStudentSession(SID);
             assertHas(http("POST", "/api/apdu", "{\"apdu\":\"8010000006313233343536\"}", "Bearer " + own), "200|", "9000");
-            assertHas(http("POST", "/api/apdu", "{\"apdu\":\"80140000100011223344556677889900AABBCCDDEEFF\"}", null), "200|");
+            // A login challenge is signed only inside the card's PIN session (see the check below); a SELECT ends it
+            assertHas(http("POST", "/api/apdu", "{\"apdu\":\"" + SELECT_CAMPUS + "\"}", null), "200|", "9000");
+            assertHas(http("POST", "/api/apdu", "{\"apdu\":\"80140000100011223344556677889900AABBCCDDEEFF\"}", null), "403|", "PIN_REQUIRED");
             // Edge: only an exact 16-byte challenge is open; a longer one would be a signature of chosen data
-            assertHas(http("POST", "/api/apdu", "{\"apdu\":\"8014000011001122334455667788990011AABBCCDDEEFF\"}", null), "401|");
+            assertHas(http("POST", "/api/apdu", "{\"apdu\":\"8014000011001122334455667788990011AABBCCDDEEFF\"}", null), "403|", "SIGN_REFUSED");
             assertTrue("0x13 P1=00 generates a key", !BridgeServer.isPreLoginApdu(bytes("8013000000")));
             assertTrue("0x13 P1=01 reads the key", BridgeServer.isPreLoginApdu(bytes("8013010000")));
+        });
+        check("a phone has the card sign a login challenge only after the card's PIN", () -> {
+            newCard("123456", false);
+            mount(SID, INFO);
+            String select = "{\"apdu\":\"" + SELECT_CAMPUS + "\"}";
+            String sign = "{\"apdu\":\"80140000100011223344556677889900AABBCCDDEEFF\"}";
+            assertHas(http("POST", "/api/apdu", select, null), "200|", "9000");
+            assertHas(http("POST", "/api/apdu", sign, null), "403|", "PIN_REQUIRED");
+            assertHas(http("POST", "/api/apdu", "{\"apdu\":\"8010000006303030303030\"}", null), "200|", "\"sw\":\"63C2\"");
+            assertHas(http("POST", "/api/apdu", sign, null), "403|", "PIN_REQUIRED");
+            assertHas(http("POST", "/api/apdu", "{\"apdu\":\"8010000006313233343536\"}", null), "200|", "\"sw\":\"9000\"");
+            assertHas(http("POST", "/api/apdu", sign, null), "200|", "\"sw\":\"9000\"");
+            // Edge: a SELECT ends the PIN session on the chip, so the next challenge needs the PIN again
+            assertHas(http("POST", "/api/apdu", select, null), "200|", "9000");
+            assertHas(http("POST", "/api/apdu", sign, null), "403|", "PIN_REQUIRED");
+            // Edge: before login the wallet PIN cannot be tried, only the campus PIN of the login
+            assertHas(http("POST", "/api/apdu", "{\"apdu\":\"" + SELECT_WALLET + "\"}", null), "200|", "9000");
+            assertHas(http("POST", "/api/apdu", "{\"apdu\":\"8010000006313233343536\"}", null), "401|");
         });
         check("the bridge clears a forced PIN change only from the chip's answer to a new PIN", () -> {
             newCard("123456", false);
@@ -2585,6 +2606,10 @@ public class BridgeRegressionTest {
             String changed = "{\"studentId\":\"" + SID + "\"}";
             assertHas(http("POST", "/api/apdu", "{\"apdu\":\"" + SELECT_CAMPUS + "\"}", own), "200|", "9000");
             assertHas(http("POST", "/api/apdu", "{\"apdu\":\"8010000006313233343536\"}", own), "200|", "\"sw\":\"9000\"");
+            // The card signs any data inside its PIN session, so a phone never gets a signed "PIN changed" claim
+            String claim = hex(("PIN_CHANGED|" + SID + "|" + (System.currentTimeMillis() / 1000L)).getBytes(StandardCharsets.UTF_8));
+            assertHas(http("POST", "/api/apdu", "{\"apdu\":\"80140000" + String.format("%02X", claim.length() / 2) + claim + "\"}", own),
+                    "403|", "SIGN_REFUSED");
             assertHas(http("POST", "/api/cards/pin-changed", changed, own), "409|", "PIN_CHANGE_NOT_SEEN");
             assertHas(DatabaseManager.getCardPinStatusJson(SID), "\"mustChangePin\":true");
             // Edge: trailing bytes after the command cannot slip the default PIN past the weak-PIN filter
