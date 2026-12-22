@@ -790,7 +790,7 @@ public class BridgeRegressionTest {
             assertSw("9000", phone(SELECT_CAMPUS));
             assertHas(http("GET", "/simulator", null, null), "200|", "Ví thẻ ảo", "/api/simulator/tap", "Chạm thẻ", "Rút thẻ",
                     "class='idcard", "<use href='#i-chip'/>", "c.department", "quầy thư viện",
-                    "id='zone-PHONE'", "id='zone-COUNTER'", "draggable='true'", "Áp vào điện thoại", "Đặt lên đầu đọc quầy", "Đang chờ thẻ");
+                    "id='zone-PHONE'", "id='zone-COUNTER'", "id='zone-POS'", "/api/simulator/pos-pay", "draggable='true'", "Áp vào điện thoại", "Đặt lên đầu đọc quầy", "Đang chờ thẻ");
         });
         check("cards are tapped into the phone or the library counter, and each side waits for its own card", () -> {
             newCard("123456", false);

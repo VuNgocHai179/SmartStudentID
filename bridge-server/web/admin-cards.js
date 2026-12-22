@@ -1,7 +1,7 @@
 const ADM_DEPTS=['An toàn thông tin','Công nghệ thông tin','Điện tử viễn thông','Kỹ thuật phần mềm','Khoa học máy tính'];
 const ADM_REASONS=['Mất thẻ','Hỏng chip vật lý','Thôi học / Tốt nghiệp','Nghi ngờ giả mạo / Khác'];
 const ADM_STATUS={ACTIVE:['Hoạt động','adm-st-ok'],PIN_LOCKED:['Khóa PIN','adm-st-warn'],REVOKED:['Thu hồi','adm-st-bad'],EXPIRED:['Hết hạn','adm-st-wait']};
-const ADM_ACTIONS={ADMIN_LOGIN:'Đăng nhập quản trị',ADMIN_LOGOUT:'Đăng xuất quản trị',CHANGE_ADMIN_PASSWORD:'Đổi mật khẩu quản trị',CREATE_ADMIN_ACCOUNT:'Tạo tài khoản cán bộ',ASSIGN_COURSE:'Phân công học phần',STAFF_LOCK:'Khóa tài khoản cán bộ',STAFF_UNLOCK:'Mở khóa tài khoản cán bộ',STAFF_SET_ROLE:'Đổi vai trò cán bộ',STAFF_RESET_PASSWORD:'Đặt lại mật khẩu cán bộ',ISSUE_CARD:'Phát hành thẻ',UPDATE_CARD:'Cập nhật thông tin thẻ',UPSERT_CARD:'Cập nhật thông tin thẻ',RSA_AUTH_FAILED:'Đăng nhập thẻ thất bại',REISSUE_CARD:'Cấp lại thẻ',REISSUE:'Cấp lại thẻ',REVOKE_CARD:'Thu hồi thẻ',LOCK_BY_PUK:'Khóa thẻ bằng PUK',ADMIN_REAUTH_FAILED:'Xác nhận mật khẩu quản trị thất bại',UNBLOCK_BY_PUK:'Mở khóa bằng PUK',STUDENT_PIN_CHANGED:'Sinh viên đổi PIN',VERIFY_IDENTITY_QR:'Xác thực QR định danh',ADMIN_TOPUP:'Nạp tiền tại quầy',WALLET_CREDIT:'Nạp tiền vào ví',WALLET_DEBIT:'Thanh toán bằng ví',BORROW_BOOK:'Mượn sách',RETURN_BOOK:'Trả sách',OPEN_ATT_SESSION:'Mở phiên điểm danh',CLOSE_ATT_SESSION:'Đóng phiên điểm danh',PIN_RESET_OTP_SENT:'Gửi mã OTP đặt lại PIN',PIN_RESET_BY_OTP:'Sinh viên đặt lại PIN Thẻ SV (OTP)',WALLET_PIN_RESET_BY_OTP:'Sinh viên đặt lại PIN Ví (OTP)',EMAIL_CHANGE_OTP_SENT:'Gửi mã xác minh email mới',EMAIL_CHANGED:'Sinh viên đổi email nhận mã',ONLINE_TOPUP_PAID:'Đã nhận tiền nạp online',ONLINE_TOPUP_APPLIED:'Nạp online vào thẻ',ONLINE_TOPUP_RECONCILED:'Đối soát nạp online',TOPUP_REFUND_STARTED:'Bắt đầu hoàn tiền nạp',TOPUP_REFUNDED:'Đã hoàn tiền nạp',TOPUP_REFUND_CANCELLED:'Hủy hoàn tiền nạp',BANK_PAYMENT_PAID:'Đã nhận chuyển khoản thanh toán',BANK_TRANSFER_REVIEW:'Chuyển khoản cần xử lý thủ công',BANK_TRANSFER_HANDLED:'Đã xử lý khoản chuyển lệch'};
+const ADM_ACTIONS={ADMIN_LOGIN:'Đăng nhập quản trị',ADMIN_LOGOUT:'Đăng xuất quản trị',CHANGE_ADMIN_PASSWORD:'Đổi mật khẩu quản trị',CREATE_ADMIN_ACCOUNT:'Tạo tài khoản cán bộ',ASSIGN_COURSE:'Phân công học phần',STAFF_LOCK:'Khóa tài khoản cán bộ',STAFF_UNLOCK:'Mở khóa tài khoản cán bộ',STAFF_SET_ROLE:'Đổi vai trò cán bộ',STAFF_RESET_PASSWORD:'Đặt lại mật khẩu cán bộ',ISSUE_CARD:'Phát hành thẻ',UPDATE_CARD:'Cập nhật thông tin thẻ',UPSERT_CARD:'Cập nhật thông tin thẻ',RSA_AUTH_FAILED:'Đăng nhập thẻ thất bại',REISSUE_CARD:'Cấp lại thẻ',REISSUE:'Cấp lại thẻ',REVOKE_CARD:'Thu hồi thẻ',LOCK_BY_PUK:'Khóa thẻ bằng PUK',ADMIN_REAUTH_FAILED:'Xác nhận mật khẩu quản trị thất bại',UNBLOCK_BY_PUK:'Mở khóa bằng PUK',STUDENT_PIN_CHANGED:'Sinh viên đổi PIN',VERIFY_IDENTITY_QR:'Xác thực QR định danh',ADMIN_TOPUP:'Nạp tiền tại quầy',WALLET_CREDIT:'Nạp tiền vào ví',WALLET_DEBIT:'Thanh toán bằng ví',BORROW_BOOK:'Mượn sách',RETURN_BOOK:'Trả sách',OPEN_ATT_SESSION:'Mở phiên điểm danh',CLOSE_ATT_SESSION:'Đóng phiên điểm danh',PIN_RESET_OTP_SENT:'Gửi mã OTP đặt lại PIN',PIN_RESET_BY_OTP:'Sinh viên đặt lại PIN Thẻ SV (OTP)',WALLET_PIN_RESET_BY_OTP:'Sinh viên đặt lại PIN Ví (OTP)',EMAIL_CHANGE_OTP_SENT:'Gửi mã xác minh email mới',EMAIL_CHANGED:'Sinh viên đổi email nhận mã',ONLINE_TOPUP_PAID:'Đã nhận tiền nạp online',ONLINE_TOPUP_APPLIED:'Nạp online vào thẻ',ONLINE_TOPUP_RECONCILED:'Đối soát nạp online',TOPUP_REFUND_STARTED:'Bắt đầu hoàn tiền nạp',TOPUP_REFUNDED:'Đã hoàn tiền nạp',TOPUP_REFUND_CANCELLED:'Hủy hoàn tiền nạp',BANK_PAYMENT_PAID:'Đã nhận chuyển khoản thanh toán',BANK_TRANSFER_REVIEW:'Chuyển khoản cần xử lý thủ công',BANK_TRANSFER_HANDLED:'Đã xử lý khoản chuyển lệch',POS_CHARGE_STARTED:'Đặt khoản thu lên máy POS',POS_CHARGE_CANCELLED:'Hủy khoản thu trên máy POS',POS_CHARGE_PAID:'Thanh toán tại máy POS',POS_CHARGE_REJECTED:'Từ chối khoản thu POS (sai PIN)',POS_RECEIPT_INVALID:'Biên lai POS không hợp lệ',POS_CHARGE_UNKNOWN:'Khoản thu POS chưa rõ kết quả'};
 let admCards=[]; let admDetail=null; let admIssueAvatarB64=''; let admIssueHasPhoto=false; let admEditAvatarB64='';
 function admMoney(n){return Number(n||0).toLocaleString('vi-VN')+' đ';}
 function admTime(s){if(!s||s<=0)return '--';const d=new Date(s*1000);const p=n=>String(n).padStart(2,'0');return p(d.getDate())+'/'+p(d.getMonth()+1)+'/'+d.getFullYear()+' '+p(d.getHours())+':'+p(d.getMinutes());}
@@ -183,6 +183,60 @@ async function admDoMerchantQr(btn){
   const d=res.data||{};
   if(!res.ok||!d.svg){out.innerHTML=admNote(admMsg(res,'Không tạo được mã QR.'),'bad');return;}
   out.innerHTML=`<div style='display:flex;justify-content:center;margin-top:12px;'>${d.svg}</div><div class='panel-sub' style='word-break:break-all;text-align:center;'>${escHtml(d.payload)}</div>`;
+}
+
+/* ---------- Máy POS ---------- */
+const ADM_POS_ST={WAITING:['Đang chờ thẻ','adm-st-wait'],PAID:['Đã thu','adm-st-ok'],CANCELLED:['Đã hủy','adm-st-warn'],EXPIRED:['Hết hạn','adm-st-warn'],REJECTED:['Bị từ chối','adm-st-bad'],UNKNOWN:['Chưa rõ kết quả','adm-st-bad']};
+let admPosTimer=null;
+/* Staff put one charge on the POS. The student places the card on it and types the wallet PIN there; staff never see the PIN. */
+async function admOpenPos(){
+  admOpenModal('Thu bằng thẻ (máy POS)',`<div class='panel-sub'>Đặt số tiền cần thu lên máy POS. Sinh viên đặt thẻ lên máy POS và tự nhập PIN Ví trên máy; tiền trừ trên chip, máy chủ chỉ ghi nhận khi biên lai ký bằng khóa ví đã đăng ký của thẻ. Mỗi khoản thu dùng một lần và hết hạn sau 2 phút.</div><div id='admPosForm'>${admNote('Đang tải danh mục đơn vị thu...','ok')}</div><div id='admPosBox'></div>`);
+  const res=await admJson('/api/wallet/merchant-qr');
+  const list=admList(res.data,'merchants');const form=document.getElementById('admPosForm');
+  if(!form)return;
+  if(!res.ok||!list.length){form.innerHTML=admNote(admMsg(res,'Không tải được danh mục đơn vị thu.'),'bad');return;}
+  form.innerHTML=`<div class='adm-grid' style='margin-top:10px;'><label class='field'>Đơn vị thu<select id='admPosCode' class='ctl'>${list.map(m=>`<option value='${escHtml(m.code)}'>${escHtml(m.name)}</option>`).join('')}</select></label>
+  <label class='field'>Số tiền (đ)<input id='admPosAmount' class='ctl' type='number' min='1000' max='10000000' step='1000'/></label>
+  <label class='field full'>Nội dung<input id='admPosNote' class='ctl' maxlength='120'/></label></div>
+  <div class='adm-act-row'><button class='btn-primary' id='admPosStartBtn' onclick='admPosStart(this)'>Đặt lên máy POS</button></div>`;
+  await admPosRefresh();
+  clearInterval(admPosTimer);
+  admPosTimer=setInterval(()=>{const m=document.getElementById('admModal');
+    if(!document.getElementById('admPosBox')||!m||m.style.display==='none'){clearInterval(admPosTimer);admPosTimer=null;return;}
+    admPosRefresh();},1500);
+}
+function admPosRender(c,cardSlot){
+  const box=document.getElementById('admPosBox');if(!box)return;
+  const btn=document.getElementById('admPosStartBtn');if(btn)btn.disabled=!!c&&c.status==='WAITING';
+  if(!c){box.innerHTML=admNote('Máy POS đang trống.','ok');return;}
+  const st=ADM_POS_ST[c.status]||[c.status,'adm-st-wait'];
+  const where=c.status!=='WAITING'?'':cardSlot==='POS'||cardSlot==='PHYSICAL'?'Thẻ đã đặt lên máy, chờ sinh viên nhập PIN Ví.':'Chờ sinh viên đặt thẻ lên máy POS.';
+  let rows=`<tr><td>Mã khoản thu</td><td>${escHtml(c.id)}</td></tr><tr><td>Đơn vị thu</td><td>${escHtml(c.merchantName)}</td></tr>
+    <tr><td>Số tiền</td><td><b>${admMoney(c.amount)}</b></td></tr>${c.note?`<tr><td>Nội dung</td><td>${escHtml(c.note)}</td></tr>`:''}
+    <tr><td>Trạng thái</td><td><span class='adm-st ${st[1]}'>${escHtml(st[0])}</span>${c.status==='WAITING'?' · còn '+escHtml(c.expiresInSeconds)+' giây':''}</td></tr>
+    <tr><td>Người đặt</td><td>${escHtml(c.createdBy)}</td></tr>`;
+  if(c.status==='PAID')rows+=`<tr><td>Sinh viên</td><td>${escHtml(c.studentId)}</td></tr><tr><td>Mã giao dịch</td><td>${escHtml(c.txRef)}</td></tr>`;
+  box.innerHTML=`<table style='margin-top:12px;'><tbody>${rows}</tbody></table>`
+    +(where?admNote(where,'ok'):'')+(c.message?admNote(c.message,c.status==='PAID'?'ok':'bad'):'')
+    +(c.status==='WAITING'?`<div class='adm-act-row'><button class='btn-soft' onclick="admPosCancel(this,'${escHtml(c.id)}')">Hủy khoản thu</button></div>`:'');
+}
+async function admPosRefresh(){
+  const res=await admJson('/api/wallet/pos-charge');
+  const box=document.getElementById('admPosBox');if(!box)return;
+  if(!res.ok){box.innerHTML=admNote(admMsg(res,'Không đọc được máy POS.'),'bad');return;}
+  admPosRender(res.data.charge,res.data.cardSlot);
+}
+async function admPosStart(btn){
+  const amount=Number(admVal('admPosAmount'));
+  if(!Number.isInteger(amount)||amount<1000||amount>10000000||amount%1000){admToast('Số tiền phải là bội số 1.000 đ trong khoảng 1.000 - 10.000.000 đ.',false);return;}
+  const res=await admBusy(btn,()=>admPost('/api/wallet/pos-charge',{action:'START',merchantCode:admVal('admPosCode'),amount,note:admVal('admPosNote')}));
+  admToast(admMsg(res,'Đã đặt khoản thu lên máy POS.'),admSucceeded(res));
+  if(res.ok)admPosRender(res.data.charge,'');else await admPosRefresh();
+}
+async function admPosCancel(btn,id){
+  const res=await admBusy(btn,()=>admPost('/api/wallet/pos-charge',{action:'CANCEL',chargeId:id}));
+  admToast(admMsg(res,'Đã hủy khoản thu.'),admSucceeded(res));
+  await admPosRefresh();
 }
 
 /* ---------- Phát hành thẻ ---------- */

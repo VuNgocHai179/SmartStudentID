@@ -30,7 +30,7 @@ button:disabled{opacity:.5;cursor:default;}
 .idcard button.dim{opacity:.55;}
 .idcard[draggable=true]{cursor:grab;}.idcard.drag{opacity:.45;}
 .empty{color:#64748b;}
-.zones{display:grid;grid-template-columns:1fr 1fr;gap:16px;margin-bottom:16px;}
+.zones{display:grid;grid-template-columns:repeat(3,1fr);gap:16px;margin-bottom:16px;}
 .zone{border:2px dashed #cbd5e1;border-radius:18px;background:#f8fafc;padding:16px 18px;min-height:150px;display:flex;flex-direction:column;gap:12px;transition:border-color .15s,background .15s,box-shadow .15s;}
 .zhead{display:flex;align-items:center;gap:12px;}.zico{font-size:28px;line-height:1;}
 .zhead b{font-size:16px;}.zst{font-size:13px;color:#64748b;margin-top:2px;}
@@ -45,22 +45,39 @@ button:disabled{opacity:.5;cursor:default;}
 .mini b{display:block;font-size:15px;}.mini span{font-family:Consolas,monospace;font-size:13px;letter-spacing:.1em;color:rgba(255,255,255,.85);}
 .mini button{background:rgba(255,255,255,.18);border:1px solid rgba(255,255,255,.45);}
 .zone.off{opacity:.55;}
+.pos{width:100%;display:flex;flex-direction:column;gap:10px;color:#0f172a;text-align:left;}
+.pos .screen{background:#0f172a;color:#e2e8f0;border-radius:12px;padding:12px 14px;font-family:Consolas,monospace;}
+.pos .screen .amt{font-size:24px;font-weight:700;color:#fff;letter-spacing:.02em;}
+.pos .screen .who{font-size:12.5px;color:#94a3b8;margin-top:2px;}
+.pos .screen .ttl{font-size:12px;color:#fbbf24;margin-top:6px;}
+.pos .dots{font-size:22px;letter-spacing:.4em;text-align:center;min-height:30px;color:#0f172a;}
+.pos .keys{display:grid;grid-template-columns:repeat(3,1fr);gap:6px;}
+.pos .keys button{background:#e2e8f0;color:#0f172a;padding:10px 0;font-size:16px;}
+.pos .keys button.ok{background:#059669;color:#fff;}.pos .keys button.del{background:#cbd5e1;}
+.pos .res{border-radius:12px;padding:10px 12px;font-size:13.5px;}
+.pos .res.PAID{background:#ecfdf5;color:#047857;}.pos .res.bad{background:#fef2f2;color:#b91c1c;}
+@media (max-width:1000px){.zones{grid-template-columns:1fr 1fr;}}
 @media (max-width:720px){.zones{grid-template-columns:1fr;}}
 </style></head><body><main>
 <svg width='0' height='0' style='position:absolute'><symbol id='i-chip' viewBox='0 0 34 26'><rect x='.5' y='.5' width='33' height='25' rx='5' fill='#fcd34d' stroke='currentColor' stroke-opacity='.45'/><path d='M0 9h11v8H0M34 9H23v8h11M11 0v26M23 0v26' fill='none' stroke='currentColor' stroke-opacity='.45'/></symbol></svg>
 <div class='eyebrow'>Smart Student ID</div>
 <h1>Ví thẻ ảo</h1>
-<p class='sub'>Giả lập việc áp thẻ sinh viên. Khi ứng dụng điện thoại cần thẻ (đăng nhập, điểm danh, ví) hoặc thủ thư bấm Mượn/Trả ở quầy, ô tương ứng bên dưới sẽ sáng lên. Chạm thẻ bằng cách kéo một thẻ thả vào ô đó, hoặc bấm nút trên thẻ. Thẻ tự được rút ra khi bên kia làm xong. Mỗi lần chỉ có một thẻ được chạm.</p>
+<p class='sub'>Giả lập việc áp thẻ sinh viên. Khi ứng dụng điện thoại cần thẻ (đăng nhập, điểm danh, ví) hoặc thủ thư bấm Mượn/Trả ở quầy, hoặc nhân viên Tài vụ đặt một khoản thu lên máy POS, ô tương ứng bên dưới sẽ sáng lên. Chạm thẻ bằng cách kéo một thẻ thả vào ô đó, hoặc bấm nút trên thẻ. Thẻ tự được rút ra khi bên kia làm xong. Mỗi lần chỉ có một thẻ được chạm.</p>
 <div id='warn' class='warn'>Đầu đọc PC/SC đang có thẻ thật nên hệ thống đang dùng thẻ đó. Rút thẻ thật ra để dùng thẻ ảo.</div>
 <div class='zones'>
   <div id='zone-PHONE' class='zone' data-slot='PHONE'><div class='zhead'><span class='zico' aria-hidden='true'>📱</span><div><b>Điện thoại</b><div class='zst'>Không chờ thẻ</div></div></div><div class='zbody'>Kéo thẻ vào đây để áp vào mặt sau điện thoại</div></div>
   <div id='zone-COUNTER' class='zone' data-slot='COUNTER'><div class='zhead'><span class='zico' aria-hidden='true'>🖥️</span><div><b>Đầu đọc quầy thư viện</b><div class='zst'>Không chờ thẻ</div></div></div><div class='zbody'>Kéo thẻ vào đây để đặt lên đầu đọc ở quầy</div></div>
+  <div id='zone-POS' class='zone' data-slot='POS'><div class='zhead'><span class='zico' aria-hidden='true'>💳</span><div><b>Máy POS</b><div class='zst'>Không có khoản thu</div></div></div><div class='zbody'>Nhân viên Tài vụ đặt khoản thu trên trang quản trị</div></div>
 </div>
 <div id='msg' class='msg' role='status'></div>
 <div id='cards' class='grid'></div>
 </main><script>
 let state=null;let busy=false;let dragging=false;
-const SLOTS={PHONE:{name:'điện thoại',btn:'Áp vào điện thoại'},COUNTER:{name:'quầy thư viện',btn:'Đặt lên đầu đọc quầy'}};
+const SLOTS={PHONE:{name:'điện thoại',btn:'Áp vào điện thoại'},COUNTER:{name:'quầy thư viện',btn:'Đặt lên đầu đọc quầy'},POS:{name:'máy POS',btn:'Đặt lên máy POS'}};
+const IDLE={PHONE:'Kéo thẻ vào đây để áp vào mặt sau điện thoại',COUNTER:'Kéo thẻ vào đây để đặt lên đầu đọc ở quầy',POS:'Nhân viên Tài vụ đặt khoản thu trên trang quản trị'};
+// The PIN lives only in this page until it is sent with the charge it was typed for, then it is wiped
+let pin='';let pinFor='';let posResult=null;
+const vnd=n=>Number(n||0).toLocaleString('vi-VN')+' đ';
 const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 function status(c){const st=String(c.cardStatus||'ACTIVE').toUpperCase();
   if(st==='REVOKED')return {off:true,html:"<span class='pill bad'>Đã thu hồi</span>"};
@@ -70,15 +87,63 @@ function status(c){const st=String(c.cardStatus||'ACTIVE').toUpperCase();
 function show(text,ok){const m=document.getElementById('msg');m.className='msg '+(ok?'ok':'err');m.textContent=text||'';}
 function renderZones(cur,curCard){
   for(const slot of Object.keys(SLOTS)){
+    if(slot==='POS'){renderPos(cur,curCard);continue;}
     const z=document.getElementById('zone-'+slot);const w=(state.waits||{})[slot];const has=!!cur&&state.slot===slot;
     z.classList.toggle('wait',!!w&&!has);z.classList.toggle('has',has);z.classList.toggle('off',!!state.physicalReader);
     z.querySelector('.zst').textContent=state.physicalReader?'Đang dùng thẻ thật trên đầu đọc PC/SC'
       :has?'Đang có thẻ':w?('Đang chờ thẻ'+(w.purpose?' · '+w.purpose:'')):'Không chờ thẻ';
     z.querySelector('.zbody').innerHTML=has
       ?"<div class='mini'><div><b>"+esc(curCard?curCard.fullName:cur)+"</b><span>"+esc(cur)+"</span></div><button onclick='removeCard()'"+(busy?' disabled':'')+">Rút thẻ</button></div>"
-      :esc(w?'Thả thẻ vào đây để chạm':(slot==='PHONE'?'Kéo thẻ vào đây để áp vào mặt sau điện thoại':'Kéo thẻ vào đây để đặt lên đầu đọc ở quầy'));
+      :esc(w?'Thả thẻ vào đây để chạm':IDLE[slot]);
   }
 }
+function posCanPay(cur){const p=state.pos;return !!p&&p.status==='WAITING'&&!!cur&&(state.slot==='POS'||state.physicalReader);}
+function renderPos(cur,curCard){
+  const z=document.getElementById('zone-POS');const p=state.pos;const has=!!cur&&state.slot==='POS';
+  const waiting=!!p&&p.status==='WAITING';
+  if(!waiting||pinFor!==p.id){pin='';if(pinFor!==(waiting?p.id:''))posResult=null;pinFor=waiting?p.id:'';}
+  if(!posCanPay(cur))pin='';
+  z.classList.toggle('wait',waiting&&!has);z.classList.toggle('has',has);z.classList.toggle('off',!!state.physicalReader&&!waiting);
+  z.querySelector('.zst').textContent=has?'Đang có thẻ':waiting?'Chờ thẻ · thu '+vnd(p.amount):'Không có khoản thu';
+  let html='';
+  if(p){
+    html+="<div class='screen'><div class='amt'>"+esc(vnd(p.amount))+"</div><div class='who'>"+esc(p.merchantName)+(p.note?' · '+esc(p.note):'')+"</div>"
+      +(waiting?"<div class='ttl'>Còn "+esc(p.expiresInSeconds)+" giây</div>":'')+"</div>";
+  }
+  if(waiting&&posCanPay(cur)){
+    html+="<div class='dots' aria-label='Đã nhập "+pin.length+" số'>"+('●'.repeat(pin.length)+'○'.repeat(6-pin.length))+"</div><div class='keys'>"
+      +[1,2,3,4,5,6,7,8,9].map(d=>"<button onclick='posKey("+d+")'"+(busy?' disabled':'')+">"+d+"</button>").join('')
+      +"<button class='del' onclick='posDel()'"+(busy?' disabled':'')+">Xóa</button><button onclick='posKey(0)'"+(busy?' disabled':'')+">0</button>"
+      +"<button class='ok' onclick='posPay()'"+(busy||pin.length!==6?' disabled':'')+">OK</button></div>";
+    if(has)html+="<div class='mini'><div><b>"+esc(curCard?curCard.fullName:cur)+"</b><span>"+esc(cur)+"</span></div><button onclick='removeCard()'"+(busy?' disabled':'')+">Rút thẻ</button></div>";
+  }else if(waiting){
+    html+="<div>"+esc(state.physicalReader?'Đặt thẻ thật lên đầu đọc PC/SC rồi nhập PIN Ví.':'Thả thẻ vào đây rồi nhập PIN Ví trên bàn phím.')+"</div>";
+  }else if(p&&p.message){
+    html+="<div class='res "+(p.status==='PAID'?'PAID':'bad')+"'>"+esc(p.message)+"</div>";
+  }
+  if(posResult&&!(p&&p.status!=='WAITING')){html+="<div class='res bad'>"+esc(posResult)+"</div>";}
+  if(!html)html=esc(IDLE.POS);
+  const body=z.querySelector('.zbody');
+  const next="<div class='pos'>"+html+"</div>";
+  if(body.dataset.html!==next){body.innerHTML=next;body.dataset.html=next;}
+}
+function posKey(d){if(busy||pin.length>=6||!state||!posCanPay(state.currentStudentId))return;pin+=String(d);posResult=null;render();}
+function posDel(){pin=pin.slice(0,-1);render();}
+async function posPay(){
+  const p=state&&state.pos;if(busy||!p||pin.length!==6)return;
+  const body={chargeId:p.id,pin};pin='';busy=true;render();
+  try{const r=await fetch('/api/simulator/pos-pay',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});const d=await r.json();
+    body.pin='';
+    if(r.ok){posResult=null;show(d.message||'Thanh toán thành công.',true);}else{posResult=d.message||'Không thanh toán được.';show(posResult,false);}}
+  catch(e){show('Không kết nối được BridgeServer.',false);}
+  finally{body.pin='';busy=false;await load();}
+}
+document.addEventListener('keydown',e=>{
+  if(!state||!posCanPay(state.currentStudentId)||e.target.closest&&e.target.closest('input,textarea'))return;
+  if(/^[0-9]$/.test(e.key)){posKey(e.key);e.preventDefault();}
+  else if(e.key==='Backspace'){posDel();e.preventDefault();}
+  else if(e.key==='Enter'&&pin.length===6){posPay();e.preventDefault();}
+});
 function render(){
   if(dragging)return;
   const cur=state.currentStudentId||'';const curCard=state.cards.find(c=>c.studentId===cur);
