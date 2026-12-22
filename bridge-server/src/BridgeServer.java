@@ -5213,10 +5213,27 @@ public class BridgeServer {
         return session;
     }
 
-    private static String readBody(HttpExchange exchange) throws IOException {
-        try (InputStream is = exchange.getRequestBody()) {
-            return new String(is.readAllBytes(), StandardCharsets.UTF_8);
+    /** Largest request body an endpoint reads. The biggest real one is a card form with its 8 KB photo. */
+    static final int MAX_BODY_BYTES = 64 * 1024;
+
+    /** Thrown after a 413 answer, so the handler stops without reading a body of any size into memory. */
+    static final class BodyTooLargeException extends IOException {
+        BodyTooLargeException() {
+            super("request body too large");
         }
+    }
+
+    private static String readBody(HttpExchange exchange) throws IOException {
+        return readBody(exchange, MAX_BODY_BYTES);
+    }
+
+    private static String readBody(HttpExchange exchange, int maxBytes) throws IOException {
+        String body = readBodyLimited(exchange, maxBytes);
+        if (body == null) {
+            sendJson(exchange, 413, "{\"errorCode\":\"BODY_TOO_LARGE\",\"message\":\"Dữ liệu gửi lên quá lớn.\"}");
+            throw new BodyTooLargeException();
+        }
+        return body;
     }
 
     private static void sendJson(HttpExchange exchange, int status, String json) throws IOException {

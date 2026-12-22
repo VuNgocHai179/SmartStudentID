@@ -2578,6 +2578,16 @@ public class BridgeRegressionTest {
             assertTrue("0x13 P1=00 generates a key", !BridgeServer.isPreLoginApdu(bytes("8013000000")));
             assertTrue("0x13 P1=01 reads the key", BridgeServer.isPreLoginApdu(bytes("8013010000")));
         });
+        check("the bridge refuses a request body over 64 KB without reading it all", () -> {
+            newCard("123456", false);
+            mount(SID, INFO);
+            String pad = "A".repeat(70 * 1024);
+            assertHas(http("POST", "/api/apdu", "{\"apdu\":\"" + SELECT_CAMPUS + "\",\"pad\":\"" + pad + "\"}", null),
+                    "413|", "BODY_TOO_LARGE");
+            // Edge: a body just under the limit is still read and answered
+            assertHas(http("POST", "/api/apdu", "{\"apdu\":\"" + SELECT_CAMPUS + "\",\"pad\":\"" + pad.substring(0, 60 * 1024) + "\"}", null),
+                    "200|", "9000");
+        });
         check("attendance sessions and precheck need the student's own card session", () -> {
             newCard("123456", false);
             mount(SID, INFO);
