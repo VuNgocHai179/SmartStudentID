@@ -27,3 +27,6 @@ local.properties
 /bridge-server/data/bank.properties
 # Key and certificate of the bridge's HTTPS; the app build puts the certificate in the app
 /bridge-server/data/bridge-tls.p12
+
+# Gradle output of the bridge-server test build
+bridge-server/build/
