@@ -9,6 +9,7 @@ import com.example.smartstudentid.model.LibraryTitleRecord;
 import com.example.smartstudentid.model.CourseAttendanceProgress;
 import com.example.smartstudentid.model.StudentCardRecord;
 import com.example.smartstudentid.model.WalletTransactionRecord;
+import com.example.smartstudentid.wallet.WalletServerState;
 import com.google.gson.Gson;
 import com.google.gson.JsonArray;
 import com.google.gson.JsonElement;
@@ -872,6 +873,12 @@ public class ApduClient {
     public boolean syncWalletTransactionToServerDb(WalletTransactionRecord tx) {
         if (tx == null) return false;
         return postJsonWithResult("/api/wallet", gson.toJson(tx)).isOk();
+    }
+
+    /** The wallet balance and newest transaction the bridge holds for the student, or null when it cannot be read. */
+    public WalletServerState fetchWalletState(String studentId) {
+        if (studentId == null || studentId.trim().isEmpty()) return null;
+        return WalletServerState.parse(getJsonSilently("/api/wallet/state?studentId=" + studentId.trim()));
     }
 
     public List<WalletTransactionRecord> fetchWalletTransactionsByStudent(String studentId) {

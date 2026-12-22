@@ -11,6 +11,8 @@ import android.graphics.Color;
 import android.graphics.Typeface;
 import android.graphics.drawable.ColorDrawable;
 import android.os.Bundle;
+import android.os.Handler;
+import android.os.Looper;
 import android.view.Gravity;
 import android.view.LayoutInflater;
 import android.view.View;
@@ -47,6 +49,7 @@ import com.example.smartstudentid.wallet.WalletHistoryGroups;
 import com.example.smartstudentid.wallet.WalletMonthlySummary;
 import com.example.smartstudentid.wallet.WalletPendingStore;
 import com.example.smartstudentid.wallet.WalletRules;
+import com.example.smartstudentid.wallet.WalletServerState;
 import com.example.smartstudentid.wallet.WalletTxRef;
 import com.google.android.material.button.MaterialButton;
 import com.google.android.material.card.MaterialCardView;
@@ -139,6 +142,17 @@ public class SecurityOptLabFragment extends Fragment {
     private WalletTransactionRecord lastCompletedTx = null;
     private boolean isProcessing = false;
 
+    /** How often the visible wallet screen asks the bridge whether the card paid somewhere else (the POS). */
+    private static final long WALLET_POLL_MS = 2000L;
+    private final Handler walletPollHandler = new Handler(Looper.getMainLooper());
+    private final Runnable walletPollTask = this::pollWalletState;
+    private boolean walletPolling;
+    private boolean walletPollInFlight;
+    /** Newest transaction id the screen has shown, -1 before the first answer. */
+    private long lastSeenWalletTxId = -1L;
+    /** Bumped whenever the card itself gave the balance, so an answer asked for before that is dropped. */
+    private int localBalanceGen;
+
     @Override
     public void onCreate(@Nullable Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
@@ -190,6 +204,92 @@ public class SecurityOptLabFragment extends Fragment {
             loadWalletTransactions();
             // Coming back from the payment page: show whether the gateway confirmed the payment
             loadTopUpOrders(false);
+            startWalletPolling();
+        }
+    }
+
+    @Override
+    public void onPause() {
+        stopWalletPolling();
+        super.onPause();
+    }
+
+    // ---------------------------------------------------------------- live balance (payments away from the phone)
+
+    private void startWalletPolling() {
+        if (walletPolling) return;
+        walletPolling = true;
+        lastSeenWalletTxId = -1L;
+        walletPollHandler.post(walletPollTask);
+    }
+
+    private void stopWalletPolling() {
+        walletPolling = false;
+        walletPollHandler.removeCallbacks(walletPollTask);
+    }
+
+    /**
+     * A POS payment is made by the bridge with the card on the POS, so the phone hears of it only from the bridge,
+     * which has already checked the card's signed receipt. Ask for the balance and newest transaction and show any
+     * change right away. Skipped while this screen has the card itself, which reads the balance from the chip.
+     */
+    private void pollWalletState() {
+        if (!walletPolling || !isAdded()) return;
+        String studentId = getCurrentStudentId();
+        if (walletPollInFlight || isProcessing || cardOpInFlight || studentId.isEmpty()) {
+            walletPollHandler.postDelayed(walletPollTask, WALLET_POLL_MS);
+            return;
+        }
+        walletPollInFlight = true;
+        final int gen = localBalanceGen;
+        // Always off the main thread: this is network I/O, whatever the optimisation mode
+        ApduThreadPool.getInstance().executeAsyncOnPool(
+                () -> ApduClient.getInstance().fetchWalletState(studentId),
+                new ApduThreadPool.TaskCallback<WalletServerState>() {
+                    @Override
+                    public void onComplete(WalletServerState state, long mainBlockedMs, long totalMs) {
+                        walletPollInFlight = false;
+                        if (walletPolling && isAdded()) {
+                            applyWalletState(state, studentId, gen);
+                            walletPollHandler.postDelayed(walletPollTask, WALLET_POLL_MS);
+                        }
+                    }
+
+                    @Override
+                    public void onError(Exception e) {
+                        walletPollInFlight = false;
+                        if (walletPolling && isAdded()) walletPollHandler.postDelayed(walletPollTask, WALLET_POLL_MS);
+                    }
+                });
+    }
+
+    private void applyWalletState(@Nullable WalletServerState state, String studentId, int gen) {
+        if (state == null || !studentId.equals(getCurrentStudentId())) return;
+        // The card gave a balance while this answer was on its way, or the screen has the card now
+        if (gen != localBalanceGen || isProcessing || cardOpInFlight) return;
+        WalletServerState.Decision d = state.decide(studentId, lastSeenWalletTxId,
+                currentLiveBalance, pendingStore.forStudent(studentId).size());
+        boolean firstAnswer = lastSeenWalletTxId < 0;
+        lastSeenWalletTxId = state.lastTxId;
+        if (d.adoptBalance) {
+            int before = currentLiveBalance;
+            currentLiveBalance = state.balance;
+            StudentCardRecord cached = encryptedCacheManager.getStudentProfile();
+            if (cached != null) {
+                cached.setWalletBalance(state.balance);
+                encryptedCacheManager.saveStudentProfile(cached);
+            }
+            renderBalanceText();
+            tvWalletSyncBadge.setText("● Đã cập nhật theo giao dịch mới nhất");
+            if (!firstAnswer && d.reloadHistory) {
+                int diff = state.balance - before;
+                Toast.makeText(requireContext(), "Số dư ví vừa thay đổi " + (diff < 0 ? "-" : "+")
+                        + formatVnd(Math.abs(diff)) + ", còn " + formatVnd(state.balance) + ".",
+                        Toast.LENGTH_SHORT).show();
+            }
+        }
+        if (d.reloadHistory) {
+            loadWalletTransactions();
         }
     }
 
@@ -541,6 +641,7 @@ public class SecurityOptLabFragment extends Fragment {
                     if (r != null && !r.applied.isEmpty()) {
                         if (r.balanceAfter >= 0) {
                             currentLiveBalance = (int) r.balanceAfter;
+                            localBalanceGen++;
                             CardSnapshot.saveBalance(requireContext(), currentLiveBalance);
                             renderBalanceText();
                         }
@@ -900,6 +1001,7 @@ public class SecurityOptLabFragment extends Fragment {
         setProcessingState(true, null);
 
         ApduThreadPool.getInstance().execute(() -> {
+          try {
             long startMs = System.currentTimeMillis();
             ApduClient client = ApduClient.getInstance();
 
@@ -1018,6 +1120,10 @@ public class SecurityOptLabFragment extends Fragment {
 
             long elapsedMs = System.currentTimeMillis() - startMs;
             return WalletOpResult.success(tx, balanceAfter, rsaVerified, opResp.getSwHex(), elapsedMs, serverSynced);
+          } catch (RuntimeException e) {
+            // Without an answer here the screen would stay busy; the failure path reads the balance from the card again
+            return WalletOpResult.failure("Có lỗi khi giao dịch. Số dư được đọc lại từ thẻ, hãy kiểm tra trước khi thử lại.");
+          }
         }, (result, mainBlockedMs, totalMs) -> {
             if (submitting != null && submitting.length > 0) {
                 submitting[0] = false;
@@ -1041,9 +1147,10 @@ public class SecurityOptLabFragment extends Fragment {
             cardOpInFlight = false;
 
             if (result == null) {
-                CardTapPrompt.release();
                 tvWalletStatus.setVisibility(View.GONE);
                 Toast.makeText(requireContext(), "Giao dịch thất bại, vui lòng thử lại.", Toast.LENGTH_SHORT).show();
+                // Read what the card holds now; this also takes the card off the phone
+                syncBalanceFromCard(false, true);
                 return;
             }
             if (!result.success) {
@@ -1055,6 +1162,7 @@ public class SecurityOptLabFragment extends Fragment {
             }
 
             currentLiveBalance = result.newBalance;
+            localBalanceGen++;
             CardSnapshot.saveBalance(requireContext(), currentLiveBalance);
             CardTapPrompt.release();
             renderBalanceText();
@@ -1234,6 +1342,7 @@ public class SecurityOptLabFragment extends Fragment {
             if (!isAdded()) return;
             if (balance != null) {
                 currentLiveBalance = balance;
+                localBalanceGen++;
                 renderBalanceText();
                 tvWalletSyncBadge.setText("● Đang hoạt động");
                 tvWalletStatus.setVisibility(View.GONE);
