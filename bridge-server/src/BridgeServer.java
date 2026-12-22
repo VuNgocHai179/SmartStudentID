@@ -5073,7 +5073,8 @@ public class BridgeServer {
             File base = dir.getCanonicalFile();
             File f = new File(base, fileName).getCanonicalFile();
             return f.toPath().startsWith(base.toPath()) && !f.equals(base) ? f : null;
-        } catch (IOException e) {
+        } catch (IOException | java.nio.file.InvalidPathException e) {
+            // A drive path joined onto the folder ("scripts\C:\...") is no name inside it
             return null;
         }
     }

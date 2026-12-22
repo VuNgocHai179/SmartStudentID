@@ -3128,6 +3128,13 @@ public class BridgeRegressionTest {
             assertTrue("../ escapes", BridgeServer.scriptFileIn(dir, "../secret.txt") == null);
             assertTrue("deep ../ escapes", BridgeServer.scriptFileIn(dir, "sub/../../x.scr") == null);
             assertTrue("absolute path escapes", BridgeServer.scriptFileIn(dir, new File(work, "x.scr").getAbsolutePath()) == null);
+            // A drive path that Windows cannot join onto the folder is refused, not thrown at the handler
+            assertTrue("drive path escapes", BridgeServer.scriptFileIn(dir, "C:/Windows/win.ini") == null);
+            // Edge: with the scripts folder missing, Windows joins a drive path into an illegal name
+            File missing = new File(work, "no-scripts");
+            assertTrue("drive path, folder missing", BridgeServer.scriptFileIn(missing, "C:/Windows/win.ini") == null);
+            assertTrue("absolute path, folder missing",
+                    BridgeServer.scriptFileIn(missing, new File(work, "x.scr").getAbsolutePath()) == null);
             // Edge: a script in a subfolder is allowed
             assertTrue("subfolder script", BridgeServer.scriptFileIn(dir, "sub/a.scr") != null);
             assertTrue("plain script", BridgeServer.scriptFileIn(dir, "a.scr") != null);
