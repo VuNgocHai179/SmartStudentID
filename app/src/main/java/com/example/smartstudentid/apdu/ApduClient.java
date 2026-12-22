@@ -499,24 +499,13 @@ public class ApduClient {
         return getJsonWithResult("/api/cards/pin-status?studentId=" + enc);
     }
 
+    /**
+     * Asks the bridge whether it saw the card take the new PIN. The bridge relays the CHANGE PIN command itself, so
+     * it clears the forced change from the chip's answer; nothing the phone signs can claim it.
+     */
     public HttpJsonResult notifyPinChangedOnServer(String studentId) {
-        String sid = studentId != null ? studentId.trim() : "";
-        long tsSec = System.currentTimeMillis() / 1000L;
-        String canonical = "PIN_CHANGED|" + sid + "|" + tsSec;
-        CardResponse sigResp = sendApdu(
-                ApduCommands.CLA_SMART_STUDENT,
-                ApduCommands.INS_SIGN_CHALLENGE,
-                (byte) 0x00,
-                (byte) 0x00,
-                canonical.getBytes(StandardCharsets.UTF_8)
-        );
-        String sigHex = (sigResp != null && sigResp.isSuccess() && sigResp.getData() != null)
-                ? ApduCommands.bytesToHexCompact(sigResp.getData())
-                : "";
         JsonObject obj = new JsonObject();
-        obj.addProperty("studentId", sid);
-        obj.addProperty("timestampSeconds", tsSec);
-        obj.addProperty("rsaSignatureHex", sigHex);
+        obj.addProperty("studentId", studentId != null ? studentId.trim() : "");
         return postJsonWithResult("/api/cards/pin-changed", obj.toString());
     }
 

@@ -2578,6 +2578,25 @@ public class BridgeRegressionTest {
             assertTrue("0x13 P1=00 generates a key", !BridgeServer.isPreLoginApdu(bytes("8013000000")));
             assertTrue("0x13 P1=01 reads the key", BridgeServer.isPreLoginApdu(bytes("8013010000")));
         });
+        check("the bridge clears a forced PIN change only from the chip's answer to a new PIN", () -> {
+            newCard("123456", false);
+            mount(SID, INFO);
+            String own = "Bearer " + BridgeServer.newStudentSession(SID);
+            String changed = "{\"studentId\":\"" + SID + "\"}";
+            assertHas(http("POST", "/api/apdu", "{\"apdu\":\"" + SELECT_CAMPUS + "\"}", own), "200|", "9000");
+            assertHas(http("POST", "/api/apdu", "{\"apdu\":\"8010000006313233343536\"}", own), "200|", "\"sw\":\"9000\"");
+            assertHas(http("POST", "/api/cards/pin-changed", changed, own), "409|", "PIN_CHANGE_NOT_SEEN");
+            assertHas(DatabaseManager.getCardPinStatusJson(SID), "\"mustChangePin\":true");
+            // Edge: trailing bytes after the command cannot slip the default PIN past the weak-PIN filter
+            assertHas(http("POST", "/api/apdu", "{\"apdu\":\"801100000E06313233343536063132333435360000\"}", own), "400|", "BAD_APDU");
+            assertHas(DatabaseManager.getCardPinStatusJson(SID), "\"mustChangePin\":true");
+            assertHas(http("POST", "/api/apdu", "{\"apdu\":\"801100000E0631323334353606363534333231\"}", own), "200|", "\"sw\":\"9000\"");
+            assertHas(DatabaseManager.getCardPinStatusJson(SID), "\"mustChangePin\":false");
+            assertHas(http("POST", "/api/cards/pin-changed", changed, own), "200|", "\"updated\":true");
+            // Edge: another student cannot ask about this card, and no session gets nothing
+            assertHas(http("POST", "/api/cards/pin-changed", changed, "Bearer " + BridgeServer.newStudentSession("OTHER01")), "403|");
+            assertHas(http("POST", "/api/cards/pin-changed", changed, null), "401|");
+        });
         check("the bridge refuses a request body over 64 KB without reading it all", () -> {
             newCard("123456", false);
             mount(SID, INFO);

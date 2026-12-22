@@ -97,7 +97,6 @@ public class BridgeServer {
     /** Bearer token of a student whose card passed the RSA challenge of /api/auth/verify-challenge -> student id and expiry. */
     private static final long STUDENT_SESSION_TTL_MS = 2L * 3600L * 1000L;
     private static final ConcurrentHashMap<String, Map.Entry<String, Long>> studentSessions = new ConcurrentHashMap<>();
-    private static final ConcurrentHashMap<String, Long> consumedPinChangeProofs = new ConcurrentHashMap<>();
     private static final ConcurrentHashMap<String, AuthChallenge> pendingAuthChallenges = new ConcurrentHashMap<>();
     static final SecureRandom SECURE_RANDOM = new SecureRandom();
     static final int CARD_PIN_LENGTH = 6;
@@ -389,6 +388,11 @@ public class BridgeServer {
             String body = readBody(exchange);
             String cmdHex = extractJsonString(body, "apdu");
             byte[] cmdBytes = hexToBytes(cmdHex);
+            if (!isWellFormedApdu(cmdBytes)) {
+                // Trailing bytes the card might ignore would slip past the checks below
+                sendJson(exchange, 400, "{\"errorCode\":\"BAD_APDU\",\"message\":\"Lệnh gửi tới thẻ không hợp lệ.\"}");
+                return;
+            }
             if (isIssuerOnlyApdu(cmdBytes)) {
                 sendJson(exchange, 403, "{\"errorCode\":\"ISSUER_ONLY\",\"message\":\"Lệnh này chỉ máy chủ phát hành thẻ được gửi.\"}");
                 return;
@@ -410,6 +414,7 @@ public class BridgeServer {
                 if (requireViewer(exchange, owner) == null) return;
             }
 
+            boolean changedCampusPin = (cmdBytes[0] & 0xFF) == 0x80 && cmdBytes[1] == 0x11 && campusSelectedOnReader();
             long startNs = System.nanoTime();
             byte[] fullResp = transmitForPhone(cmdBytes);
             long elapsedMs = (System.nanoTime() - startNs) / 1_000_000;
@@ -426,6 +431,11 @@ public class BridgeServer {
             }
 
             recordApduTrace("PHONE", cmdBytes, dataBytes, sw, elapsedMs);
+            if (sw == 0x9000 && changedCampusPin) {
+                // The bridge saw the chip accept a new PIN that is not the default one, so the student changed it
+                String owner = readerStudentId();
+                if (!owner.isEmpty()) DatabaseManager.markPinChanged(owner);
+            }
             String respJson = String.format(
                     "{\"command\":\"%s\",\"data\":\"%s\",\"sw\":\"%04X\",\"timeMs\":%d,\"reader\":\"%s\"}",
                     traceCommandHex(cmdBytes).replace(" ", ""), bytesToHex(dataBytes), sw, elapsedMs, escapeJson(readerName())
@@ -797,38 +807,23 @@ public class BridgeServer {
                 return;
             }
             String body = readBody(exchange);
-            String studentId = extractJsonString(body, "studentId").trim();
-            long tsSec = extractJsonLong(body, "timestampSeconds", 0L);
-            String sigHex = extractJsonString(body, "rsaSignatureHex").replaceAll("[^0-9A-Fa-f]", "");
-            if (studentId.isEmpty() || tsSec <= 0L || sigHex.length() != 256) {
-                sendJson(exchange, 400, "{\"updated\":false,\"errorCode\":\"MISSING_CARD_PROOF\",\"message\":\"Thiếu xác nhận đổi PIN từ thẻ. Vui lòng thử lại.\"}");
+            String requested = extractJsonString(body, "studentId").trim();
+            if (requested.isEmpty()) {
+                sendJson(exchange, 400, "{\"updated\":false,\"errorCode\":\"MISSING_STUDENT_ID\",\"message\":\"Thiếu mã sinh viên.\"}");
                 return;
             }
-            long nowSec = System.currentTimeMillis() / 1000L;
-            if (tsSec > nowSec + 15L || (nowSec - tsSec) > 120L) {
-                sendJson(exchange, 400, "{\"updated\":false,\"errorCode\":\"TIMESTAMP_EXPIRED\",\"message\":\"Xác nhận đổi PIN từ thẻ đã hết hiệu lực. Vui lòng thử lại.\"}");
-                return;
-            }
-            String st = DatabaseManager.getCardStatus(studentId);
-            if ("REVOKED".equals(st) || "EXPIRED".equals(st) || "PIN_LOCKED".equals(st)) {
-                sendJson(exchange, 403, "{\"updated\":false,\"errorCode\":\"CARD_" + st + "\",\"message\":\"" + blockedCardMessage(st) + "\"}");
-                return;
-            }
-            byte[] sigBytes = hexToBytes(sigHex);
-            byte[] proofPayload = ("PIN_CHANGED|" + studentId + "|" + tsSec).getBytes(StandardCharsets.UTF_8);
-            if (!verifyCardSignature(studentId, proofPayload, sigBytes)) {
-                sendJson(exchange, 403, "{\"updated\":false,\"errorCode\":\"INVALID_RSA_SIGNATURE\",\"message\":\"Không xác nhận được thẻ khi đổi PIN.\"}");
-                return;
-            }
-            consumedPinChangeProofs.entrySet().removeIf(e -> e.getValue() < nowSec);
-            String proofKey = studentId.toUpperCase(Locale.ROOT) + "|" + sigHex;
-            if (consumedPinChangeProofs.putIfAbsent(proofKey, tsSec + 120L) != null) {
-                sendJson(exchange, 409, "{\"updated\":false,\"errorCode\":\"PIN_PROOF_REPLAYED\",\"message\":\"Chứng từ xác nhận đổi PIN này đã được sử dụng.\"}");
-                return;
-            }
-            boolean updated = DatabaseManager.markPinChanged(studentId, sigHex);
-            if (!updated) {
+            String viewer = requireViewer(exchange, requested);
+            if (viewer == null) return;
+            String studentId = viewer.isEmpty() ? requested : viewer;
+            // The bridge marks the PIN changed itself when it relays the chip's answer to a new PIN (see /api/apdu).
+            // A signature from the card proves nothing here: the card signs any data once its PIN is entered.
+            String pinStatus = DatabaseManager.getCardPinStatusJson(studentId);
+            if (pinStatus == null || pinStatus.isEmpty()) {
                 sendJson(exchange, 404, "{\"updated\":false,\"message\":\"Không tìm thấy thẻ sinh viên.\"}");
+                return;
+            }
+            if (pinStatus.contains("\"mustChangePin\":true")) {
+                sendJson(exchange, 409, "{\"updated\":false,\"errorCode\":\"PIN_CHANGE_NOT_SEEN\",\"message\":\"Máy chủ chưa thấy thẻ nhận mã PIN mới. Hãy đổi PIN lại.\"}");
                 return;
             }
             sendJson(exchange, 200, "{\"updated\":true,\"mustChangePin\":false,\"studentId\":\""
@@ -2756,6 +2751,42 @@ public class BridgeServer {
      * virtual card.
      */
     private static synchronized byte[] transmitApdu(byte[] cmdBytes) {
+        byte[] response = transmitToCard(cmdBytes);
+        trackCardSession(cmdBytes, response);
+        return response;
+    }
+
+    // What the bridge saw of the card's session. Every command to the card, from the phone, the console or the
+    // bridge itself, goes through transmitApdu, so this follows the card's selected applet.
+    private static boolean campusSelected;
+
+    private static void trackCardSession(byte[] cmd, byte[] response) {
+        if (cmd == null || cmd.length < 2) return;
+        boolean ok = extractSw(response) == 0x9000;
+        if (cmd[0] == 0x00 && cmd[1] == (byte) 0xA4) {
+            byte[] campus = hexToBytes(SELECT_CAMPUS_HEX);
+            campusSelected = ok && cmd.length >= campus.length
+                    && Arrays.equals(Arrays.copyOf(cmd, campus.length), campus);
+            return;
+        }
+    }
+
+    static synchronized boolean campusSelectedOnReader() {
+        return campusSelected;
+    }
+
+    /** True for a command javax.smartcardio reads as one whole APDU, with no bytes left over. */
+    static boolean isWellFormedApdu(byte[] cmd) {
+        if (cmd == null || cmd.length < 4) return false;
+        try {
+            new CommandAPDU(cmd);
+            return true;
+        } catch (IllegalArgumentException e) {
+            return false;
+        }
+    }
+
+    private static byte[] transmitToCard(byte[] cmdBytes) {
         if (isVirtualCardOnReader()) return virtualCard.processApdu(cmdBytes);
         CommandAPDU command;
         try {
