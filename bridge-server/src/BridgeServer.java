@@ -1802,6 +1802,26 @@ public class BridgeServer {
             }
         });
 
+        // 7a. Wallet state for the app to poll: a payment the card made elsewhere (the POS) shows on the phone at once
+        server.createContext("/api/wallet/state", exchange -> {
+            if (handleCorsAndPreflight(exchange)) return;
+            if (!"GET".equalsIgnoreCase(exchange.getRequestMethod())) {
+                sendJson(exchange, 405, "{\"error\":\"Method Not Allowed\"}");
+                return;
+            }
+            String query = exchange.getRequestURI().getQuery();
+            String requested = query != null && query.startsWith("studentId=") ? query.substring("studentId=".length()) : "";
+            String viewer = requireViewer(exchange, requested);
+            if (viewer == null) return;
+            String sid = viewer.isEmpty() ? requested : viewer;
+            String state = DatabaseManager.getWalletStateJson(sid);
+            if (state == null) {
+                sendJson(exchange, 404, "{\"errorCode\":\"CARD_NOT_FOUND\",\"message\":\"Không tìm thấy thẻ sinh viên.\"}");
+                return;
+            }
+            sendJson(exchange, 200, state);
+        });
+
         // 7b. Online top-up: orders of the student, the real bank transfer page, the signed gateway notice and the
         // sandbox bank pages.
         server.createContext("/api/wallet/topup-orders", exchange -> {

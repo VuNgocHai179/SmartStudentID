@@ -2609,6 +2609,29 @@ public class DatabaseManager {
     /**
      * Queries E-Wallet transactions from `wallet_transactions` (optionally filtered by student_id).
      */
+    /**
+     * The student's wallet in a few bytes: the balance the bridge last confirmed from the card and the newest
+     * transaction. The app asks for it every few seconds to see a payment made away from the phone, such as on the POS.
+     */
+    public static synchronized String getWalletStateJson(String studentId) {
+        if (studentId == null || studentId.trim().isEmpty()) return null;
+        String sql = "SELECT c.student_id, COALESCE(c.wallet_balance, 0) AS balance, "
+                + "(SELECT COALESCE(MAX(t.id), 0) FROM wallet_transactions t WHERE t.student_id = c.student_id) AS last_tx_id "
+                + "FROM cards c WHERE LOWER(c.student_id) = LOWER(?) LIMIT 1";
+        try (Connection conn = getConnection();
+             PreparedStatement ps = conn.prepareStatement(sql)) {
+            ps.setString(1, studentId.trim());
+            try (ResultSet rs = ps.executeQuery()) {
+                if (!rs.next()) return null;
+                return "{\"studentId\":\"" + esc(rs.getString("student_id")) + "\",\"balance\":" + rs.getInt("balance")
+                        + ",\"lastTxId\":" + rs.getLong("last_tx_id") + "}";
+            }
+        } catch (Exception e) {
+            System.err.println("[SQLite DB] Error reading wallet state: " + e.getMessage());
+            return null;
+        }
+    }
+
     public static synchronized String getWalletTransactionsJsonByStudent(String studentIdFilter) {
         StringBuilder sb = new StringBuilder("[");
         boolean hasFilter = studentIdFilter != null && !studentIdFilter.trim().isEmpty();

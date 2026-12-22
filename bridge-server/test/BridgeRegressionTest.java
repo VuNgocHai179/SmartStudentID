@@ -1282,6 +1282,30 @@ public class BridgeRegressionTest {
             assertEquals("475000", String.valueOf(card.walletBalance));
             assertTrue("the wallet page still carries no balances", !http("GET", "/api/simulator/cards", null, null).contains("walletBalance"));
         });
+        check("the wallet state the app polls shows a POS payment at once, only to the card's own student", () -> {
+            resetPos();
+            walletCard(500000);
+            mount(SID, INFO);
+            http("POST", "/api/simulator/remove", "{}", null);
+            String own = "Bearer " + BridgeServer.newStudentSession(SID);
+            String path = "/api/wallet/state?studentId=" + SID;
+            String before = http("GET", path, null, own);
+            assertHas(before, "200|", "\"studentId\":\"" + SID + "\"", "\"balance\":500000");
+            String lastBefore = between(before, "\"lastTxId\":", "}");
+            String id = posStart(staffToken("FINANCE"), "CANTEEN_A", 25000);
+            assertHas(http("POST", "/api/simulator/tap", "{\"studentId\":\"" + SID + "\",\"slot\":\"POS\"}", null), "200|");
+            assertHas(posPayHttp(id, "123456"), "200|", "\"status\":\"PAID\"");
+            String after = http("GET", path, null, own);
+            assertHas(after, "200|", "\"balance\":475000");
+            String lastAfter = between(after, "\"lastTxId\":", "}");
+            assertTrue("the newest transaction id moves on: " + lastBefore + " -> " + lastAfter,
+                    Long.parseLong(lastAfter) > Long.parseLong(lastBefore));
+            // Edge: the state is the student's own; another session, or none, gets nothing
+            assertHas(http("GET", path, null, "Bearer " + BridgeServer.newStudentSession("OTHER01")), "403|", "FORBIDDEN");
+            assertHas(http("GET", path, null, null), "401|");
+            assertHas(http("GET", "/api/wallet/state?studentId=NOSUCH1", null, pukAdminToken()), "404|", "CARD_NOT_FOUND");
+            assertHas(http("POST", path, "{}", own), "405|");
+        });
         check("a wrong wallet PIN or a short balance on the POS takes no money, and three wrong PINs close the charge", () -> {
             resetPos();
             walletCard(20000);
