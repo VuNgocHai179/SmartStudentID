@@ -86,6 +86,20 @@ Cách bật: đăng ký SePay (https://my.sepay.vn), liên kết tài khoản ng
 10. Khóa bí mật HMAC nằm trong `bridge-server/data/payment-gateway.properties` (sinh ngẫu nhiên 32 byte lần đầu dùng) và đã được đưa vào `.gitignore` cùng `issuer-rsa.properties` và `bank.properties`.
 11. Thanh toán QR đơn vị có thêm lựa chọn chuyển khoản (`POST /api/wallet/bank-payments`): tiền đi thẳng từ ngân hàng của sinh viên tới tài khoản đã cấu hình, không qua ví trên thẻ. Tên đơn vị lấy từ danh mục của máy chủ, không lấy từ mã QR.
 
+### Thanh toán bằng thẻ tại máy POS
+
+Cán bộ Tài vụ hoặc Quản trị đặt một khoản thu lên máy POS trên Web Console ("Thu bằng thẻ (POS)"). Sinh viên đặt thẻ lên máy POS (ô "Máy POS" trên trang ví thẻ ảo, hoặc đầu đọc PC/SC) rồi tự nhập PIN Ví trên bàn phím của máy.
+
+1. Chỉ cán bộ `ADMIN` và `FINANCE` đặt hoặc hủy được khoản thu (`/api/wallet/pos-charge`); không có phiên thì `401`, Thủ thư, Giảng viên và DEV thì `403`. Đơn vị thu lấy từ danh mục của máy chủ (`400 INVALID_MERCHANT`), số tiền 1.000 – 10.000.000 đ theo bước 1.000 đ (`400 INVALID_AMOUNT`), nội dung bị bỏ ký tự điều khiển và ký tự HTML, tối đa 120 ký tự.
+2. Mỗi lúc máy POS chỉ có một khoản thu (`409 POS_BUSY`). Khoản thu có mã ngẫu nhiên 12 ký tự hex (`SecureRandom`), dùng một lần và hết hạn sau 2 phút. Ứng dụng điện thoại không mở được lượt chờ thẻ ở máy POS (`403 POS_WAIT_BY_CHARGE`).
+3. PIN Ví chỉ đi qua `POST /api/simulator/pos-pay`: chỉ nhận từ máy chủ (loopback), chỉ nhận thân `application/json` nên trang web khác không gửi thay được. PIN đi kèm mã khoản thu đang hiện trên máy; khoản thu vừa đổi thì bị từ chối (`409 CHARGE_CHANGED`). Trang của cán bộ không bao giờ thấy PIN; trang máy POS không thấy số dư. Mảng byte PIN được xóa sau mỗi lần dùng, trang máy POS cũng xóa PIN đã gõ khi gửi, khi đổi khoản thu hoặc khi thẻ rời máy.
+4. Thẻ phải đang nằm trên máy POS (`409 CARD_NOT_ON_POS`); thẻ áp vào điện thoại không trả được. Thẻ bị thu hồi hoặc hết hạn bị từ chối (`403 CARD_NOT_ACTIVE`).
+5. Máy chủ tự trừ tiền trên chip: chọn applet ví, xác thực PIN Ví trên thẻ, đọc số dư (`409 INSUFFICIENT_FUNDS` nếu không đủ), gửi `INS 0x41` với thời điểm chip tăng dần, và chỉ ghi nhận khi biên lai RSA 13 byte khớp khóa ví đã đăng ký của chính sinh viên. Biên lai sai khóa thì khoản thu bị từ chối, không ghi giao dịch, ghi nhật ký `POS_RECEIPT_INVALID`.
+6. Sai PIN Ví 3 lần, hoặc ví trên thẻ bị khóa, thì khoản thu đóng lại (`REJECTED`) và không thử tiếp được.
+7. Trả xong, thẻ được rút khỏi máy POS: cùng một lần đặt thẻ không trả được khoản thu sau, và gửi lại yêu cầu cũ thì bị từ chối (`409 NO_POS_CHARGE`).
+8. Mất phản hồi sau khi đã gửi lệnh trừ tiền: khoản thu chuyển sang `UNKNOWN`, không ghi nhận thanh toán và không cho trả lại. Máy chủ cố ý không đối soát qua nhật ký chip (`INS 0x33`) vì nhật ký không có chữ ký, thẻ giả có thể dựng ra để được tính là "đã trả".
+9. Nhật ký kiểm toán: `POS_CHARGE_STARTED`, `POS_CHARGE_CANCELLED`, `POS_CHARGE_PAID`, `POS_CHARGE_REJECTED`, `POS_RECEIPT_INVALID`, `POS_CHARGE_UNKNOWN`. Sao kê ví ghi đối tác là tên đơn vị thu và mã giao dịch.
+
 ## Giới hạn còn lại
 
 ### Đường truyền và tự dò máy chủ cầu nối
@@ -125,6 +139,12 @@ Cách bật: đăng ký SePay (https://my.sepay.vn), liên kết tài khoản ng
 3. Người chuyển vẫn nên đối chiếu tên chủ tài khoản hiện trong ứng dụng ngân hàng trước khi xác nhận. API token SePay lưu dạng rõ trong `bank.properties`. Mọi đơn vị thu dùng chung một tài khoản nhận.
 4. Hoàn tiền làm thủ công: máy chủ chỉ đọc được sao kê nên cán bộ tự chuyển trả rồi nhập mã giao dịch, máy chủ không kiểm được tiền đã chuyển thật hay chưa. Lệnh "Đang đối soát" không hoàn được vì tiền có thể đã nằm trên chip. Sinh viên có thẻ đã thu hồi không đăng nhập được nên chỉ xem được trạng thái hoàn tiền sau khi cấp lại thẻ.
 5. Đối soát dựa trên nhật ký chip 10 mục và thời điểm tăng dần. Nếu lệnh "Đang đối soát" đã trôi khỏi nhật ký, lệnh giữ nguyên trạng thái chờ quầy xử lý. Bản ghi đối soát trên đầu đọc PC/SC không có số dư và biên lai (`verified_by_server = 0`).
+
+### Máy POS
+
+1. Khoản thu `UNKNOWN` (mất kết nối khi đang trừ tiền) phải xử lý tay: Tài vụ xem lịch sử ví và nhật ký `POS_CHARGE_UNKNOWN` trước khi thu lại. Nếu chip đã trừ tiền, sao kê trên máy chủ chưa có dòng đó cho tới khi đối soát.
+2. Trạng thái máy POS chỉ nằm trên RAM, mất khi khởi động lại máy chủ; chỉ có một máy POS cho cả hệ thống.
+3. Máy POS giả lập nằm trên trang ví thẻ ảo của chính máy chủ; ai ngồi trước máy chủ đều nhập PIN được như sinh viên. Máy POS thật cần thiết bị có bàn phím PIN riêng.
 
 ### Lưu trữ khóa trên máy chủ và khác biệt của thẻ ảo
 
