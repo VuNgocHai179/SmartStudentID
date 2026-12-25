@@ -2781,9 +2781,11 @@ public class BridgeServer {
         if (cmd == null || cmd.length < 2) return;
         boolean ok = extractSw(response) == 0x9000;
         if (cmd[0] == 0x00 && cmd[1] == (byte) 0xA4) {
+            // The header, Lc and AID name the applet. The last byte is Le, which the app's SELECT leaves out
             byte[] campus = hexToBytes(SELECT_CAMPUS_HEX);
-            campusSelected = ok && cmd.length >= campus.length
-                    && Arrays.equals(Arrays.copyOf(cmd, campus.length), campus);
+            int named = campus.length - 1;
+            campusSelected = ok && cmd.length >= named
+                    && Arrays.equals(Arrays.copyOf(cmd, named), Arrays.copyOf(campus, named));
             campusPinVerified = false;
             return;
         }
