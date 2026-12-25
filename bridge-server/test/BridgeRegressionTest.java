@@ -2599,6 +2599,25 @@ public class BridgeRegressionTest {
             assertHas(http("POST", "/api/apdu", "{\"apdu\":\"" + SELECT_WALLET + "\"}", null), "200|", "9000");
             assertHas(http("POST", "/api/apdu", "{\"apdu\":\"8010000006313233343536\"}", null), "401|");
         });
+        check("the app's SELECT without an Le byte opens the login's PIN session like the one with it", () -> {
+            newCard("123456", false);
+            mount(SID, INFO);
+            // ApduClient.selectCampusApplet() sends no Le; ISO 7816-4 allows a SELECT with or without it
+            String appSelect = SELECT_CAMPUS.substring(0, SELECT_CAMPUS.length() - 2);
+            String sign = "{\"apdu\":\"80140000100011223344556677889900AABBCCDDEEFF\"}";
+            String verify = "{\"apdu\":\"8010000006313233343536\"}";
+            assertHas(http("POST", "/api/apdu", "{\"apdu\":\"" + appSelect + "\"}", null), "200|", "\"sw\":\"9000\"");
+            assertHas(http("POST", "/api/apdu", sign, null), "403|", "PIN_REQUIRED");
+            assertHas(http("POST", "/api/apdu", verify, null), "200|", "\"sw\":\"9000\"");
+            assertHas(http("POST", "/api/apdu", sign, null), "200|", "\"sw\":\"9000\"");
+            // Edge: the same SELECT again ends the PIN session
+            assertHas(http("POST", "/api/apdu", "{\"apdu\":\"" + appSelect + "\"}", null), "200|", "\"sw\":\"9000\"");
+            assertHas(http("POST", "/api/apdu", sign, null), "403|", "PIN_REQUIRED");
+            // Edge: the wallet's SELECT without Le still does not open the PIN before login
+            String walletSelect = SELECT_WALLET.substring(0, SELECT_WALLET.length() - 2);
+            assertHas(http("POST", "/api/apdu", "{\"apdu\":\"" + walletSelect + "\"}", null), "200|", "\"sw\":\"9000\"");
+            assertHas(http("POST", "/api/apdu", verify, null), "401|");
+        });
         check("the bridge clears a forced PIN change only from the chip's answer to a new PIN", () -> {
             newCard("123456", false);
             mount(SID, INFO);
