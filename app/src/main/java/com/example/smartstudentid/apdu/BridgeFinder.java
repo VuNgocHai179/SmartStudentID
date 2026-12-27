@@ -72,6 +72,11 @@ final class BridgeFinder {
         return lastFound;
     }
 
+    /** Only the networks the phone is on: checking in to a class is refused over the VPN. */
+    String findLocal() {
+        return firstBridge(local.get());
+    }
+
     private static Set<String> localBaseUrls() {
         Set<String> urls = new LinkedHashSet<>();
         try {

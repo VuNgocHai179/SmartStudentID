@@ -3284,6 +3284,46 @@ public class BridgeRegressionTest {
             exec("DELETE FROM attendance_sessions WHERE course_code = 'SEC998'");
         });
 
+        check("only an address in the subnet of the classroom PC is on the class network", () -> {
+            for (String[] c : new String[][]{{"192.168.1.77", "192.168.1.10", "24", "true"}, {"192.168.2.77", "192.168.1.10", "24", "false"},
+                    {"10.20.3.4", "10.20.200.1", "16", "true"}, {"192.168.43.130", "192.168.43.10", "25", "false"},
+                    {"100.101.1.2", "100.101.1.1", "24", "false"}, {"113.160.1.2", "113.160.1.1", "24", "false"},
+                    {"192.168.1.77", "192.168.1.10", "0", "false"}, {"fe80::1", "192.168.1.10", "24", "false"}}) {
+                assertEquals(c[3], String.valueOf(BridgeServer.sameLan(java.net.InetAddress.getByName(c[0]),
+                        java.net.InetAddress.getByName(c[1]), Integer.parseInt(c[2]))));
+            }
+        });
+
+        check("a correct code sent on from outside the class network does not check in", () -> {
+            newCard("123456", false);
+            mount(SID, INFO);
+            exec("INSERT OR IGNORE INTO courses (course_code, course_name, lecturer_name, room) VALUES ('SEC997', 'Class network', 'GV', 'B103')");
+            exec("INSERT OR IGNORE INTO enrollments (student_id, course_code) VALUES ('" + SID + "', 'SEC997')");
+            Method otpOf = BridgeServer.class.getDeclaredMethod("computeSessionOtp6Digits", DatabaseManager.AttendanceSession.class, long.class);
+            otpOf.setAccessible(true);
+            Method qrOf = BridgeServer.class.getDeclaredMethod("buildSessionQrPayload", DatabaseManager.AttendanceSession.class, long.class);
+            qrOf.setAccessible(true);
+            String own = "Bearer " + BridgeServer.newStudentSession(SID);
+            long now = System.currentTimeMillis() / 1000L;
+            long slot = now / 20;
+            DatabaseManager.AttendanceSession s = openTestSession("SEC997", now);
+            String start = "{\"studentId\":\"" + SID + "\",\"sessionId\":" + s.id + ",\"timestampSeconds\":" + now;
+            String qr = start + ",\"method\":\"QR_SCAN\",\"qrPayload\":\"" + qrOf.invoke(null, s, slot) + "\",\"timeSlot\":" + slot + "}";
+            String otp = start + ",\"method\":\"OTP_CODE\",\"otpCode\":\"" + otpOf.invoke(null, s, slot) + "\"}";
+            // Over the VPN, from the Internet, and from a private network this PC is not on
+            for (String[] at : new String[][]{{"100.101.102.103", "100.64.1.2"}, {"113.160.1.2", "192.168.1.10"}, {"10.9.9.9", "192.168.1.10"}}) {
+                for (String path : new String[]{"/api/attendance/precheck", "/api/attendance/checkin"}) {
+                    for (String body : new String[]{qr, otp}) {
+                        assertHas(httpFrom(at[0], at[1], path, body, own), "403|", "NOT_ON_CLASS_NETWORK");
+                    }
+                }
+            }
+            assertTrue("no check-in was saved", !DatabaseManager.hasStudentCheckedIn(s.id, SID));
+            // The same code from this PC (USB cable, emulator) still works
+            assertHas(http("POST", "/api/attendance/checkin", qr, own), "200|", "\"method\":\"QR_SCAN\"");
+            exec("DELETE FROM attendance_sessions WHERE course_code = 'SEC997'");
+        });
+
         check("wallet receipt references differ per student, direction and amount even in adjacent seconds", () -> {
             long t = 1_765_000_000L;
             // the old ts*100 + amount/1000 formula gave these two the same reference
@@ -4406,6 +4446,37 @@ public class BridgeRegressionTest {
         @Override public void setAttribute(String name, Object value) { }
         @Override public void setStreams(java.io.InputStream i, java.io.OutputStream o) { }
         @Override public com.sun.net.httpserver.HttpPrincipal getPrincipal() { return null; }
+    }
+
+    /** "status|body" of a POST that reached this PC's address `to` from the address `from`. */
+    private static String httpFrom(String from, String to, String path, String json, String authorization) throws Exception {
+        java.util.Map<String, com.sun.net.httpserver.HttpHandler> handlers = new java.util.HashMap<>();
+        BridgeServer.registerEndpoints(new com.sun.net.httpserver.HttpServer() {
+            @Override public com.sun.net.httpserver.HttpContext createContext(String p, com.sun.net.httpserver.HttpHandler h) {
+                handlers.put(p, h);
+                return null;
+            }
+            @Override public com.sun.net.httpserver.HttpContext createContext(String p) { throw new UnsupportedOperationException(); }
+            @Override public void bind(java.net.InetSocketAddress addr, int backlog) { }
+            @Override public void start() { }
+            @Override public void setExecutor(java.util.concurrent.Executor executor) { }
+            @Override public java.util.concurrent.Executor getExecutor() { return null; }
+            @Override public void stop(int delay) { }
+            @Override public void removeContext(String p) { }
+            @Override public void removeContext(com.sun.net.httpserver.HttpContext context) { }
+            @Override public java.net.InetSocketAddress getAddress() { return null; }
+        });
+        FakeExchange e = new FakeExchange(authorization) {
+            @Override public java.net.URI getRequestURI() { return java.net.URI.create(path); }
+            @Override public String getRequestMethod() { return "POST"; }
+            @Override public java.io.InputStream getRequestBody() {
+                return new java.io.ByteArrayInputStream(json.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+            }
+            @Override public java.net.InetSocketAddress getRemoteAddress() { return new java.net.InetSocketAddress(from, 50000); }
+            @Override public java.net.InetSocketAddress getLocalAddress() { return new java.net.InetSocketAddress(to, 8443); }
+        };
+        handlers.get(path).handle(e);
+        return e.code + "|" + e.body.toString(java.nio.charset.StandardCharsets.UTF_8);
     }
 
     private static class FakeReader extends CardChannel {

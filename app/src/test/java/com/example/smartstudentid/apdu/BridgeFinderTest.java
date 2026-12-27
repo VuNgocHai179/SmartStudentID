@@ -76,6 +76,15 @@ public class BridgeFinderTest {
     }
 
     @Test
+    public void theLocalSearchNeverReturnsTheFixedAddress() throws Exception {
+        String vpn = serve("{\"applets\":[\"SmartCampusApplet\"]}");
+        String wifi = serve("{\"applets\":[\"SmartCampusApplet\"]}");
+
+        assertEquals(wifi, new BridgeFinder(vpn, () -> Collections.singleton(wifi)).findLocal());
+        assertNull("at home", new BridgeFinder(vpn, Collections::emptySet).findLocal());
+    }
+
+    @Test
     public void theFixedAddressIsReachedOverHttpsOnly() {
         assertEquals("https://100.64.1.2:8443", BridgeFinder.remoteBaseUrl("100.64.1.2"));
         assertNull(BridgeFinder.remoteBaseUrl(""));
