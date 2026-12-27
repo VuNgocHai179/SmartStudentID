@@ -1250,6 +1250,8 @@ public class BridgeServer {
                 studentId = viewer.isEmpty() ? readerStudentId() : viewer;
             }
 
+            if (!classNetworkOnly(exchange)) return;
+
             long nowSec = System.currentTimeMillis() / 1000L;
             AttendancePrecheckResult v = validateAttendancePreconditions(
                     studentId, sessionId, method, qrPayload, otpCode, nowSec, hasValidAdminSession(exchange));
@@ -1296,6 +1298,7 @@ public class BridgeServer {
             }
             String viewer = requireViewer(exchange, studentId);
             if (viewer == null) return;
+            if (!classNetworkOnly(exchange)) return;
 
             AttendancePrecheckResult v = validateAttendancePreconditions(
                     studentId, sessionId, method, qrPayload, otpCode, nowSec, hasValidAdminSession(exchange));
@@ -6628,6 +6631,43 @@ public class BridgeServer {
                 + "\"checkedInCount\":" + checkedIn + ","
                 + "\"enrolledCount\":" + enrolled
                 + "}";
+    }
+
+    /**
+     * A check-in counts only from the network of the PC in the classroom. The QR and the 6-digit code can be sent to
+     * someone at home within seconds, and the app also reaches this PC from other networks over a VPN.
+     */
+    private static boolean classNetworkOnly(HttpExchange exchange) throws IOException {
+        if (isOnClassNetwork(exchange)) return true;
+        sendJson(exchange, 403, "{\"ok\":false,\"errorCode\":\"NOT_ON_CLASS_NETWORK\",\"message\":"
+                + "\"Chỉ điểm danh được khi điện thoại dùng chung mạng Wi-Fi của lớp học. Hãy kết nối Wi-Fi của lớp rồi thử lại.\"}");
+        return false;
+    }
+
+    private static boolean isOnClassNetwork(HttpExchange exchange) {
+        try {
+            InetAddress remote = exchange.getRemoteAddress().getAddress();
+            if (remote.isLoopbackAddress()) return true; // USB cable (adb reverse) or the emulator on this PC
+            InetAddress own = exchange.getLocalAddress().getAddress();
+            java.net.NetworkInterface nic = java.net.NetworkInterface.getByInetAddress(own);
+            if (nic == null || nic.isPointToPoint()) return false;
+            for (java.net.InterfaceAddress address : nic.getInterfaceAddresses()) {
+                if (own.equals(address.getAddress())) return sameLan(remote, own, address.getNetworkPrefixLength());
+            }
+        } catch (Exception e) {
+            System.err.println("[Attendance] Cannot tell the client's network: " + e.getMessage());
+        }
+        return false;
+    }
+
+    /** Both are private IPv4 addresses in one subnet. A Tailscale address (100.64.0.0/10) is not a private one here. */
+    static boolean sameLan(InetAddress remote, InetAddress own, int prefixLength) {
+        if (!(remote instanceof java.net.Inet4Address) || !(own instanceof java.net.Inet4Address)
+                || !remote.isSiteLocalAddress() || !own.isSiteLocalAddress()
+                || prefixLength < 1 || prefixLength > 32) return false;
+        int mask = -1 << (32 - prefixLength);
+        return (java.nio.ByteBuffer.wrap(remote.getAddress()).getInt() & mask)
+                == (java.nio.ByteBuffer.wrap(own.getAddress()).getInt() & mask);
     }
 
     private static class AttendancePrecheckResult {

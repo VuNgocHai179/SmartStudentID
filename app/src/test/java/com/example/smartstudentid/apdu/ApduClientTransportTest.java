@@ -32,6 +32,9 @@ public class ApduClientTransportTest {
     private ServerSocket server;
     private final String[] knownBridges = ApduClient.candidateBaseUrls;
     private final Supplier<String> realSearch = ApduClient.bridgeSearch;
+    private final Supplier<String> realLocalSearch = ApduClient.localBridgeSearch;
+    /** Host header under which the bridge sees the phone outside the class network, or null. */
+    private volatile String vpnHost;
     private volatile String dropRequestsContaining;
     private volatile boolean readerEmpty;
     private volatile String statusJson = "{}";
@@ -48,6 +51,7 @@ public class ApduClientTransportTest {
     public void startBridge() throws Exception {
         ApduClient.candidateBaseUrls = new String[0]; // a real bridge may be running on this PC
         ApduClient.bridgeSearch = () -> null;
+        ApduClient.localBridgeSearch = () -> null;
         ApduClient.logoutRunner = Runnable::run; // the logout request is checked as soon as it is sent
         java.lang.reflect.Field token = ApduClient.class.getDeclaredField("studentToken");
         token.setAccessible(true);
@@ -64,6 +68,7 @@ public class ApduClientTransportTest {
         server.close();
         ApduClient.candidateBaseUrls = knownBridges;
         ApduClient.bridgeSearch = realSearch;
+        ApduClient.localBridgeSearch = realLocalSearch;
         ApduClient.logoutRunner = realLogoutRunner;
     }
 
@@ -288,6 +293,34 @@ public class ApduClientTransportTest {
         dropRequestsContaining = null;
         assertFalse(sameBridge.equals(client.getServerBaseUrl()));
         assertEquals(1, sent);
+    }
+
+    @Test
+    public void checkInRefusedOverTheVpnIsSentAgainOnTheClassWifi() {
+        String vpn = client.getServerBaseUrl();
+        String wifi = vpn.replace("127.0.0.1", "localhost");
+        vpnHost = vpn.substring("http://".length());
+        ApduClient.localBridgeSearch = () -> wifi;
+
+        assertTrue(client.precheckAttendance("CT070301", 1, "OTP_CODE", "", "123456").isOk());
+        assertEquals(wifi, client.getServerBaseUrl());
+        assertEquals(2, requestsContaining("CT070301"));
+        assertTrue(client.submitVerifiedAttendanceCheckIn("CT070301", 1, "OTP_CODE", "", "123456", 1, 1, "").isOk());
+        assertEquals("the check-in goes straight to the class Wi-Fi", 3, requestsContaining("CT070301"));
+    }
+
+    @Test
+    public void checkInFromHomeStaysRefused() {
+        String vpn = client.getServerBaseUrl();
+        vpnHost = vpn.substring("http://".length());
+
+        assertEquals("NOT_ON_CLASS_NETWORK",
+                client.precheckAttendance("CT070301", 1, "OTP_CODE", "", "123456").getErrorCode());
+        ApduClient.localBridgeSearch = () -> vpn; // Edge: the same address again must not loop
+        assertEquals("NOT_ON_CLASS_NETWORK",
+                client.precheckAttendance("CT070301", 1, "OTP_CODE", "", "123456").getErrorCode());
+        assertEquals(vpn, client.getServerBaseUrl());
+        assertEquals(2, requestsContaining("CT070301"));
     }
 
     @Test
@@ -543,12 +576,15 @@ public class ApduClientTransportTest {
                 BufferedReader in = new BufferedReader(new InputStreamReader(s.getInputStream(), StandardCharsets.UTF_8));
                 int length = 0;
                 String auth = "";
+                String host = "";
                 String requestLine = in.readLine();
                 for (String line = in.readLine(); line != null && !line.isEmpty(); line = in.readLine()) {
                     if (line.toLowerCase().startsWith("content-length:")) {
                         length = Integer.parseInt(line.substring(15).trim());
                     } else if (line.toLowerCase().startsWith("authorization:")) {
                         auth = line.substring(14).trim();
+                    } else if (line.toLowerCase().startsWith("host:")) {
+                        host = line.substring(5).trim();
                     }
                 }
                 authHeaders.add(auth);
@@ -562,6 +598,8 @@ public class ApduClientTransportTest {
                 if (drop != null && text.contains(drop)) continue;
                 boolean noCard = readerEmpty && requestLine.contains("/api/apdu");
                 String json = noCard ? "{\"errorCode\":\"NO_CARD\"}"
+                        : requestLine.contains("/api/attendance/") ? (host.equals(vpnHost)
+                                ? "{\"ok\":false,\"errorCode\":\"NOT_ON_CLASS_NETWORK\"}" : "{\"ok\":true}")
                         : requestLine.contains("/api/status") ? statusJson
                         : requestLine.contains("/api/student/pin-reset/start") ? "{\"ok\":true,\"resetId\":\"r1\",\"maskedEmail\":\"s***@example.com\"}"
                         : requestLine.contains("/api/auth/verify-challenge") ? verifyJson : cardAnswer(text);

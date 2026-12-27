@@ -49,6 +49,7 @@ public class ApduClient {
             "https://10.0.2.2:8443"
     };
     static Supplier<String> bridgeSearch = new BridgeFinder()::find;
+    static Supplier<String> localBridgeSearch = new BridgeFinder()::findLocal;
 
     private volatile String serverBaseUrl = "https://127.0.0.1:8443";
     private volatile String activeSelectedAidHex = "";
@@ -733,7 +734,22 @@ public class ApduClient {
         return postAttendanceCheckInJson("/api/attendance/checkin", body.toString());
     }
 
+    /**
+     * A check-in only counts from the class network. In class the app may still be talking to the bridge over its VPN
+     * address; the refused request was not saved, so it is sent again to the bridge on the phone's own Wi-Fi.
+     */
     private AttendanceCheckInResult postAttendanceCheckInJson(String path, String jsonBody) {
+        AttendanceCheckInResult res = postAttendanceToAnyBridge(path, jsonBody);
+        if (!"NOT_ON_CLASS_NETWORK".equals(res.getErrorCode())) return res;
+        String local = localBridgeSearch.get();
+        if (local == null || local.equalsIgnoreCase(serverBaseUrl)) return res;
+        AttendanceCheckInResult retried = tryPostAttendanceCheckIn(local + path, jsonBody);
+        if (retried == null) return res;
+        this.serverBaseUrl = local;
+        return retried;
+    }
+
+    private AttendanceCheckInResult postAttendanceToAnyBridge(String path, String jsonBody) {
         AttendanceCheckInResult res = tryPostAttendanceCheckIn(serverBaseUrl + path, jsonBody);
         if (res != null) return res;
 
