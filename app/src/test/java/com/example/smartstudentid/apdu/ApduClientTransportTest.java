@@ -41,6 +41,8 @@ public class ApduClientTransportTest {
     private volatile String verifyJson = "{}";
     /** Authorization header of each request, "" when it had none. */
     private final List<String> authHeaders = new CopyOnWriteArrayList<>();
+    /** X-Pin-Session header of each request, "" when it had none; same order as requests. */
+    private final List<String> pinSessions = new CopyOnWriteArrayList<>();
     /** A part of the command, then the card's answer to it. Other commands get 9000 without data. */
     private final Map<String, String> cardAnswers = new ConcurrentHashMap<>();
     /** Request line of each request, such as "POST /api/apdu HTTP/1.1". */
@@ -464,6 +466,31 @@ public class ApduClientTransportTest {
     }
 
     @Test
+    public void onlyTheSignCommandCarriesThePinSessionAndASelectEndsIt() {
+        cardAnswers.put("80100000", "{\"data\":\"\",\"sw\":\"9000\",\"pinSession\":\"p1\"}");
+        byte[] challenge = new byte[16];
+        assertTrue(client.selectCampusApplet().isSuccess());
+        client.sendApdu((byte) 0x80, (byte) 0x10, (byte) 0, (byte) 0, "123456".getBytes(StandardCharsets.UTF_8));
+        client.sendApdu((byte) 0x80, (byte) 0x14, (byte) 0, (byte) 0, challenge);
+        client.sendApdu((byte) 0x80, (byte) 0x30, (byte) 0, (byte) 0, null);
+        assertEquals(java.util.Arrays.asList("", "", "p1", ""), pinSessions);
+
+        // Edge: a SELECT ends the PIN session on the card, so its code is dropped
+        pinSessions.clear();
+        client.selectCampusApplet();
+        client.sendApdu((byte) 0x80, (byte) 0x14, (byte) 0, (byte) 0, challenge);
+        assertEquals(java.util.Arrays.asList("", ""), pinSessions);
+
+        // Edge: so does a wrong PIN typed after a right one
+        client.sendApdu((byte) 0x80, (byte) 0x10, (byte) 0, (byte) 0, "123456".getBytes(StandardCharsets.UTF_8));
+        cardAnswers.put("80100000", "{\"data\":\"\",\"sw\":\"63C2\"}");
+        client.sendApdu((byte) 0x80, (byte) 0x10, (byte) 0, (byte) 0, "000000".getBytes(StandardCharsets.UTF_8));
+        pinSessions.clear();
+        client.sendApdu((byte) 0x80, (byte) 0x14, (byte) 0, (byte) 0, challenge);
+        assertEquals(java.util.Arrays.asList(""), pinSessions);
+    }
+
+    @Test
     public void changePinReportsAWrongOldPinAndCanBeRetried() {
         assertTrue(client.selectCampusApplet().isSuccess());
         cardAnswers.put("8010000006" + hex("111111"), "{\"data\":\"\",\"sw\":\"63C2\"}");
@@ -577,12 +604,15 @@ public class ApduClientTransportTest {
                 int length = 0;
                 String auth = "";
                 String host = "";
+                String pinSession = "";
                 String requestLine = in.readLine();
                 for (String line = in.readLine(); line != null && !line.isEmpty(); line = in.readLine()) {
                     if (line.toLowerCase().startsWith("content-length:")) {
                         length = Integer.parseInt(line.substring(15).trim());
                     } else if (line.toLowerCase().startsWith("authorization:")) {
                         auth = line.substring(14).trim();
+                    } else if (line.toLowerCase().startsWith("x-pin-session:")) {
+                        pinSession = line.substring(14).trim();
                     } else if (line.toLowerCase().startsWith("host:")) {
                         host = line.substring(5).trim();
                     }
@@ -593,6 +623,7 @@ public class ApduClientTransportTest {
                 int read = 0;
                 while (read < length) read += in.read(body, read, length - read);
                 String text = new String(body);
+                pinSessions.add(pinSession);
                 requests.add(text);
                 String drop = dropRequestsContaining;
                 if (drop != null && text.contains(drop)) continue;

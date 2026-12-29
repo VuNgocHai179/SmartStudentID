@@ -56,6 +56,8 @@ public class ApduClient {
     // The bridge whose card answered the last SELECT, or null when there is no card session.
     // Every other command goes only there, because PIN state and balance belong to that one card.
     private volatile String cardSession = null;
+    // Code the bridge gives the phone whose campus PIN the card accepted; the card signs a login challenge only with it
+    private volatile String pinSession = null;
     // Kept as chars so a logout or a new card can overwrite them; callers still get a String copy
     private volatile char[] transientWalletPin = null;
     // Session the bridge gives a card that passed its RSA challenge; student records are only read with it
@@ -328,6 +330,7 @@ public class ApduClient {
     private synchronized void endCardSession() {
         cardSession = null;
         activeSelectedAidHex = "";
+        pinSession = null;
     }
 
     private static CardResponse withoutCard(int sw, String cmdHex, long startNs) {
@@ -376,6 +379,10 @@ public class ApduClient {
             conn.setReadTimeout(apduReadTimeoutMs(frame));
             conn.setRequestProperty("Content-Type", "application/json; charset=utf-8");
             authorize(conn);
+            String openPinSession = pinSession;
+            if (openPinSession != null && frame[1] == ApduCommands.INS_SIGN_CHALLENGE) {
+                conn.setRequestProperty("X-Pin-Session", openPinSession);
+            }
             conn.setDoOutput(true);
 
             // Streaming mode stops HttpURLConnection from resending the body by itself.
@@ -394,6 +401,9 @@ public class ApduClient {
                     JsonObject obj = JsonParser.parseString(respText).getAsJsonObject();
                     byte[] dataBytes = ApduCommands.hexToBytes(obj.get("data").getAsString());
                     int sw = Integer.parseInt(obj.get("sw").getAsString(), 16);
+                    if (frame[1] == ApduCommands.INS_VERIFY_PIN) {
+                        pinSession = obj.has("pinSession") ? obj.get("pinSession").getAsString() : null;
+                    }
                     long elapsedMs = (System.nanoTime() - startNs) / 1_000_000;
                     String rawRespHex = ApduCommands.bytesToHex(dataBytes)
                             + (dataBytes.length > 0 ? " " : "") + String.format("%04X", sw);

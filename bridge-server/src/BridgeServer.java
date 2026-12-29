@@ -405,13 +405,10 @@ public class BridgeServer {
             boolean signs = (cmdBytes[0] & 0xFF) == 0x80 && cmdBytes[1] == 0x14;
             if (signs && !staff) {
                 // The card signs whatever it is given, so a phone may only have it sign a 16-byte login challenge,
-                // and only after the card's own PIN: holding the card is not enough to log in as its student.
+                // and only inside the PIN session that phone opened: neither holding the card nor being on the
+                // network while its student is logging in is enough to log in as that student.
                 if (!isPreLoginApdu(cmdBytes)) {
                     sendJson(exchange, 403, "{\"errorCode\":\"SIGN_REFUSED\",\"message\":\"Thẻ chỉ ký thử thách đăng nhập.\"}");
-                    return;
-                }
-                if (!campusPinVerifiedOnReader()) {
-                    sendJson(exchange, 403, "{\"errorCode\":\"PIN_REQUIRED\",\"message\":\"Hãy nhập đúng PIN thẻ trước khi xác thực thẻ.\"}");
                     return;
                 }
             }
@@ -431,7 +428,22 @@ public class BridgeServer {
 
             boolean changedCampusPin = (cmdBytes[0] & 0xFF) == 0x80 && cmdBytes[1] == 0x11 && campusSelectedOnReader();
             long startNs = System.nanoTime();
-            byte[] fullResp = transmitForPhone(cmdBytes);
+            byte[] fullResp = null;
+            String openedPinSession = "";
+            boolean mayRun;
+            // One lock over the check and the command, so no other phone's SELECT or PIN comes in between
+            synchronized (BridgeServer.class) {
+                mayRun = !signs || staff || ownsCampusPinSession(exchange.getRequestHeaders().getFirst(PIN_SESSION_HEADER));
+                if (mayRun) fullResp = transmitForPhone(cmdBytes);
+                // Only the caller whose own VERIFY PIN the card just accepted learns the code
+                if (campusPinVerify && campusPinSession != null && extractSw(fullResp) == 0x9000) {
+                    openedPinSession = ",\"pinSession\":\"" + campusPinSession + "\"";
+                }
+            }
+            if (!mayRun) {
+                sendJson(exchange, 403, "{\"errorCode\":\"PIN_REQUIRED\",\"message\":\"Hãy nhập đúng PIN thẻ trước khi xác thực thẻ.\"}");
+                return;
+            }
             long elapsedMs = (System.nanoTime() - startNs) / 1_000_000;
             if (fullResp == null) {
                 sendJson(exchange, 409, "{\"errorCode\":\"NO_CARD\",\"message\":\"Chưa có thẻ trên đầu đọc.\"}");
@@ -452,8 +464,9 @@ public class BridgeServer {
                 if (!owner.isEmpty()) DatabaseManager.markPinChanged(owner);
             }
             String respJson = String.format(
-                    "{\"command\":\"%s\",\"data\":\"%s\",\"sw\":\"%04X\",\"timeMs\":%d,\"reader\":\"%s\"}",
-                    traceCommandHex(cmdBytes).replace(" ", ""), bytesToHex(dataBytes), sw, elapsedMs, escapeJson(readerName())
+                    "{\"command\":\"%s\",\"data\":\"%s\",\"sw\":\"%04X\",\"timeMs\":%d,\"reader\":\"%s\"%s}",
+                    traceCommandHex(cmdBytes).replace(" ", ""), bytesToHex(dataBytes), sw, elapsedMs, escapeJson(readerName()),
+                    openedPinSession
             );
             sendJson(exchange, 200, respJson);
         });
@@ -2777,8 +2790,13 @@ public class BridgeServer {
     // What the bridge saw of the card's session. Every command to the card, from the phone, the console or the
     // bridge itself, goes through transmitApdu, so this follows the card: a SELECT ends the PIN session on the chip.
     private static boolean campusSelected;
-    private static boolean campusPinVerified;
-    private static long campusPinVerifiedTap = -1L;
+    /**
+     * Random code of the PIN session now open on the campus applet, or null. Only the phone whose VERIFY PIN opened it
+     * is told the code, so another phone on the network cannot use the session.
+     */
+    private static String campusPinSession;
+    private static long campusPinSessionTap = -1L;
+    static final String PIN_SESSION_HEADER = "X-Pin-Session";
 
     private static void trackCardSession(byte[] cmd, byte[] response) {
         if (cmd == null || cmd.length < 2) return;
@@ -2789,12 +2807,12 @@ public class BridgeServer {
             int named = campus.length - 1;
             campusSelected = ok && cmd.length >= named
                     && Arrays.equals(Arrays.copyOf(cmd, named), Arrays.copyOf(campus, named));
-            campusPinVerified = false;
+            campusPinSession = null;
             return;
         }
         if (campusSelected && cmd[0] == (byte) 0x80 && cmd[1] == 0x10) {
-            campusPinVerified = ok;
-            campusPinVerifiedTap = tapEventId;
+            campusPinSession = ok ? newPinSessionCode() : null;
+            campusPinSessionTap = tapEventId;
         }
     }
 
@@ -2813,9 +2831,17 @@ public class BridgeServer {
         }
     }
 
-    /** True while the campus PIN of the card now on the reader is verified, since its last SELECT. */
-    static synchronized boolean campusPinVerifiedOnReader() {
-        return campusSelected && campusPinVerified && campusPinVerifiedTap == tapEventId;
+    private static String newPinSessionCode() {
+        byte[] code = new byte[32];
+        SECURE_RANDOM.nextBytes(code);
+        return bytesToHex(code);
+    }
+
+    /** True for the code of the PIN session open, since its last SELECT, on the card now on the reader. */
+    static synchronized boolean ownsCampusPinSession(String code) {
+        return code != null && campusSelected && campusPinSession != null && campusPinSessionTap == tapEventId
+                && MessageDigest.isEqual(campusPinSession.getBytes(StandardCharsets.US_ASCII),
+                        code.trim().getBytes(StandardCharsets.UTF_8));
     }
 
     private static byte[] transmitToCard(byte[] cmdBytes) {
