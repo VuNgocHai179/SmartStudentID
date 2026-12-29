@@ -209,6 +209,12 @@ final class SecurityTestSupport {
         return http("POST", "/api/apdu", "{\"apdu\":\"" + hexCommand + "\"}", authorization);
     }
 
+    /** POST /api/apdu from the phone holding this PIN session, the one its VERIFY PIN was answered with. */
+    static String phoneApduInPinSession(String hexCommand, String pinSession) throws Exception {
+        return request("POST", "/api/apdu", "{\"apdu\":\"" + hexCommand + "\"}", null, "application/json",
+                new String[]{"X-Pin-Session", pinSession});
+    }
+
     static String hex(byte[] bytes) {
         StringBuilder sb = new StringBuilder();
         for (byte b : bytes) sb.append(String.format("%02X", b & 0xFF));

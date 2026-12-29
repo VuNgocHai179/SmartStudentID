@@ -45,6 +45,7 @@ abstract class SecurityCaseBase {
     static String apdu(String hexCommand) { return SecurityTestSupport.apdu(hexCommand); }
     static String sw(String response) { return SecurityTestSupport.sw(response); }
     static String phoneApdu(String hexCommand, String auth) throws Exception { return SecurityTestSupport.phoneApdu(hexCommand, auth); }
+    static String phoneApduInPinSession(String hexCommand, String pinSession) throws Exception { return SecurityTestSupport.phoneApduInPinSession(hexCommand, pinSession); }
     static String hex(byte[] b) { return SecurityTestSupport.hex(b); }
     static byte[] bytes(String h) { return SecurityTestSupport.bytes(h); }
     static String hexUtf8(String s) { return SecurityTestSupport.hexUtf8(s); }

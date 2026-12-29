@@ -2590,8 +2590,11 @@ public class BridgeRegressionTest {
             assertHas(http("POST", "/api/apdu", sign, null), "403|", "PIN_REQUIRED");
             assertHas(http("POST", "/api/apdu", "{\"apdu\":\"8010000006303030303030\"}", null), "200|", "\"sw\":\"63C2\"");
             assertHas(http("POST", "/api/apdu", sign, null), "403|", "PIN_REQUIRED");
-            assertHas(http("POST", "/api/apdu", "{\"apdu\":\"8010000006313233343536\"}", null), "200|", "\"sw\":\"9000\"");
-            assertHas(http("POST", "/api/apdu", sign, null), "200|", "\"sw\":\"9000\"");
+            String verified = http("POST", "/api/apdu", "{\"apdu\":\"8010000006313233343536\"}", null);
+            assertHas(verified, "200|", "\"sw\":\"9000\"");
+            assertHas(signInPinSession(sign, verified), "200|", "\"sw\":\"9000\"");
+            // Edge: another phone on the network has not typed this PIN, so the card does not sign for it
+            assertHas(http("POST", "/api/apdu", sign, null), "403|", "PIN_REQUIRED");
             // Edge: a SELECT ends the PIN session on the chip, so the next challenge needs the PIN again
             assertHas(http("POST", "/api/apdu", select, null), "200|", "9000");
             assertHas(http("POST", "/api/apdu", sign, null), "403|", "PIN_REQUIRED");
@@ -2608,8 +2611,9 @@ public class BridgeRegressionTest {
             String verify = "{\"apdu\":\"8010000006313233343536\"}";
             assertHas(http("POST", "/api/apdu", "{\"apdu\":\"" + appSelect + "\"}", null), "200|", "\"sw\":\"9000\"");
             assertHas(http("POST", "/api/apdu", sign, null), "403|", "PIN_REQUIRED");
-            assertHas(http("POST", "/api/apdu", verify, null), "200|", "\"sw\":\"9000\"");
-            assertHas(http("POST", "/api/apdu", sign, null), "200|", "\"sw\":\"9000\"");
+            String verified = http("POST", "/api/apdu", verify, null);
+            assertHas(verified, "200|", "\"sw\":\"9000\"");
+            assertHas(signInPinSession(sign, verified), "200|", "\"sw\":\"9000\"");
             // Edge: the same SELECT again ends the PIN session
             assertHas(http("POST", "/api/apdu", "{\"apdu\":\"" + appSelect + "\"}", null), "200|", "\"sw\":\"9000\"");
             assertHas(http("POST", "/api/apdu", sign, null), "403|", "PIN_REQUIRED");
@@ -4048,6 +4052,19 @@ public class BridgeRegressionTest {
 
     /** "status|body" of a request to the bridge endpoints, served on a local port of this test. */
     private static String http(String method, String path, String body, String authorization) throws Exception {
+        return http(method, path, body, authorization, null);
+    }
+
+    /** The sign command from the phone whose VERIFY PIN got this answer. */
+    private static String signInPinSession(String sign, String verified) throws Exception {
+        String mark = "\"pinSession\":\"";
+        int at = verified.indexOf(mark);
+        String session = at < 0 ? null : verified.substring(at + mark.length(), verified.indexOf('"', at + mark.length()));
+        return http("POST", "/api/apdu", sign, null, session);
+    }
+
+    private static String http(String method, String path, String body, String authorization, String pinSession)
+            throws Exception {
         if (httpServer == null) {
             httpServer = com.sun.net.httpserver.HttpServer.create(new java.net.InetSocketAddress("127.0.0.1", 0), 0);
             BridgeServer.registerEndpoints(httpServer);
@@ -4057,6 +4074,7 @@ public class BridgeRegressionTest {
                 "http://127.0.0.1:" + httpServer.getAddress().getPort() + path).openConnection();
         c.setRequestMethod(method);
         if (authorization != null) c.setRequestProperty("Authorization", authorization);
+        if (pinSession != null) c.setRequestProperty("X-Pin-Session", pinSession);
         if (body != null) {
             c.setDoOutput(true);
             c.setRequestProperty("Content-Type", "application/json");

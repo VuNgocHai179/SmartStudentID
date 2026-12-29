@@ -15,8 +15,9 @@ final class SecurityCasesAuth extends SecurityCaseBase {
                 "SELECT, nhập đúng PIN campus rồi cho thẻ ký thử thách 16 byte", "Thẻ ký được (200, SW 9000)", () -> {
                     freshStudentCard();
                     expect(phoneApdu(SELECT_CAMPUS, null), "200|");
-                    expect(phoneApdu(VERIFY_123456, null), "\"sw\":\"9000\"");
-                    String r = phoneApdu("8014000010" + "00112233445566778899AABBCCDDEEFF", null);
+                    String verified = phoneApdu(VERIFY_123456, null);
+                    expect(verified, "\"sw\":\"9000\"");
+                    String r = phoneApduInPinSession(SIGN_16, jsonString(verified, "pinSession"));
                     expect(r, "200|", "\"sw\":\"9000\"");
                     return seen(brief(r), "Thẻ trả chữ ký RSA của thử thách");
                 });
@@ -641,6 +642,67 @@ final class SecurityCasesAuth extends SecurityCaseBase {
                     String flag = query("SELECT must_change_pin FROM cards WHERE student_id = '" + SID + "'");
                     expectEquals("1", flag);
                     return seen(brief(r), "cards.must_change_pin vẫn " + flag);
+                });
+
+        // ---- the PIN session belongs to the phone that typed the PIN ----
+        tc("A-52", "Phiên PIN thuộc về thiết bị đã nhập PIN", "BridgeServer /api/apdu (pinSession)", ATTACK,
+                "Sinh viên vừa nhập đúng PIN; máy khác trong mạng xin thử thách cho sinh viên đó rồi nhờ thẻ ký, không có hoặc đoán mã phiên PIN",
+                "403 PIN_REQUIRED cả hai lần, không có chữ ký, không cấp token", () -> {
+                    freshStudentCard();
+                    clearChallengeLimit();
+                    int before = sessionsOf(SID);
+                    expect(phoneApdu(SELECT_CAMPUS, null), "200|");
+                    expect(phoneApdu(VERIFY_123456, null), "\"sw\":\"9000\"");
+                    String challenge = http("POST", "/api/auth/challenge", "{\"studentId\":\"" + SID + "\"}", null);
+                    String sign = "8014000010" + between(challenge, "\"challengeHex\":\"", "\"");
+                    String r = phoneApdu(sign, null);
+                    expect(r, "403|", "PIN_REQUIRED");
+                    expect(phoneApduInPinSession(sign, "0".repeat(64)), "403|", "PIN_REQUIRED");
+                    expectEquals(String.valueOf(before), String.valueOf(sessionsOf(SID)));
+                    return seen(brief(r), "Số phiên của " + SID + " vẫn " + before);
+                });
+        tc("A-53", "Phiên PIN thuộc về thiết bị đã nhập PIN", "BridgeServer /api/apdu (pinSession)", ATTACK,
+                "Dùng lại mã phiên PIN cũ sau khi thẻ được SELECT và nhập PIN lại từ máy khác",
+                "403 PIN_REQUIRED với mã cũ, mã mới vẫn dùng được", () -> {
+                    freshStudentCard();
+                    expect(phoneApdu(SELECT_CAMPUS, null), "200|");
+                    String old = between(phoneApdu(VERIFY_123456, null), "\"pinSession\":\"", "\"");
+                    expect(phoneApdu(SELECT_CAMPUS, null), "200|");
+                    String current = between(phoneApdu(VERIFY_123456, null), "\"pinSession\":\"", "\"");
+                    expectTrue("mỗi lần nhập PIN một mã khác nhau", !old.equals(current));
+                    String r = phoneApduInPinSession(SIGN_16, old);
+                    expect(r, "403|", "PIN_REQUIRED");
+                    expect(phoneApduInPinSession(SIGN_16, current), "200|", "\"sw\":\"9000\"");
+                    return seen(brief(r), "Mã phiên cũ không ký được");
+                });
+        tc("A-54", "Phiên PIN thuộc về thiết bị đã nhập PIN", "BridgeServer /api/apdu + /api/auth/verify-challenge", VALID,
+                "Điện thoại đã nhập PIN đăng nhập trọn vẹn: VERIFY PIN, thử thách, thẻ ký kèm mã phiên PIN, xác minh",
+                "200 verified, cấp studentToken", () -> {
+                    freshStudentCard();
+                    clearChallengeLimit();
+                    expect(phoneApdu(SELECT_CAMPUS, null), "200|");
+                    String pinSession = between(phoneApdu(VERIFY_123456, null), "\"pinSession\":\"", "\"");
+                    String challenge = http("POST", "/api/auth/challenge", "{\"studentId\":\"" + SID + "\"}", null);
+                    String signed = phoneApduInPinSession("8014000010" + between(challenge, "\"challengeHex\":\"", "\""), pinSession);
+                    expect(signed, "200|", "\"sw\":\"9000\"");
+                    String r = answer(challenge, SID, jsonString(signed, "data"));
+                    expect(r, "200|", "\"verified\":true", "studentToken");
+                    return seen(brief(r) + " verified", "Phiên sinh viên " + SID + " mới mở");
+                });
+        tc("A-55", "Phiên PIN thuộc về thiết bị đã nhập PIN", "BridgeServer /api/apdu (pinSession)", ATTACK,
+                "Xin mã phiên PIN bằng PIN sai, hoặc bằng PIN ví thay cho PIN thẻ",
+                "Thẻ trả 63C2 và không có pinSession; PIN ví đúng cũng không có pinSession", () -> {
+                    freshStudentCard();
+                    expect(phoneApdu(SELECT_CAMPUS, null), "200|");
+                    String wrong = phoneApdu("8010000006303030303030", null);
+                    expect(wrong, "\"sw\":\"63C2\"");
+                    expectNot(wrong, "pinSession");
+                    String own = studentAuth(SID);
+                    expect(phoneApdu(SELECT_WALLET, own), "200|");
+                    String wallet = phoneApdu(VERIFY_123456, own);
+                    expect(wallet, "\"sw\":\"9000\"");
+                    expectNot(wallet, "pinSession");
+                    return seen(brief(wrong), "Không trả lời nào có pinSession");
                 });
     }
 
