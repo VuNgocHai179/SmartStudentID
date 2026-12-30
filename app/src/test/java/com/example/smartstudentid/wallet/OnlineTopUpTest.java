@@ -58,7 +58,7 @@ public class OnlineTopUpTest {
         assertTrue(l.sandbox);
         assertFalse(l.orders.get(0).canOpenPaymentPage());
         assertTrue(l.orders.get(1).canOpenPaymentPage());
-        assertEquals("Đã thanh toán – chờ nạp vào thẻ", OnlineTopUp.statusLabel(l.orders.get(0).status));
+        assertEquals("Đã vào số dư tài khoản", OnlineTopUp.statusLabel(l.orders.get(0).status));
     }
 
     @Test

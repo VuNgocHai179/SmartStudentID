@@ -90,6 +90,7 @@
     </div></div>
     <div class='nav-group' data-label='Tài vụ'><div class='nav-label'>Tài vụ</div><div class='nav-menu'>
       <button id='tab-btn-bank' class='tab-btn' onclick="switchTab('bank')"><svg class='ico' aria-hidden='true'><use href='#i-bank'/></svg><span>Giao dịch ngân hàng</span></button>
+      <button id='tab-btn-fees' class='tab-btn' onclick="switchTab('fees')"><svg class='ico' aria-hidden='true'><use href='#i-bank'/></svg><span>Đơn thu theo sinh viên</span></button>
     </div></div>
     <div class='nav-group' data-label='Hệ thống'><div class='nav-label'>Hệ thống</div><div class='nav-menu'>
       <button id='tab-btn-staff' class='tab-btn' onclick="switchTab('staff')"><svg class='ico' aria-hidden='true'><use href='#i-lock'/></svg><span>Tài khoản cán bộ</span></button>
@@ -138,6 +139,27 @@
     <tbody id='admCardsBody'></tbody></table></div>
   </div>
 </section>
+<section id='tab-fees' class='tab-panel'>
+  <div class='panel-card'>
+    <div class='panel-head'>
+      <div><h2 class='panel-title'>Đơn thu theo sinh viên</h2><div class='panel-sub'>Mỗi đơn gửi riêng cho một sinh viên với số tiền của người đó. Sinh viên thấy đơn trong ứng dụng và trả bằng số dư tài khoản hoặc chuyển khoản; đơn tự chuyển sang Đã nộp khi nhận đủ tiền.</div></div>
+      <div class='row'><button class='btn-primary btn-sm' onclick='admOpenFee(false)'>Tạo đơn</button><button class='btn-soft btn-sm' onclick='admOpenFee(true)'>Tạo theo danh sách</button></div>
+    </div>
+    <div class='stats adm-stats-3'>
+      <div class='stat-card'><div class='stat-lbl' id='feeOpenLbl'>Chưa nộp</div><div class='stat-val' id='feeOpen'>-</div></div>
+      <div class='stat-card'><div class='stat-lbl'>Trong đó quá hạn</div><div class='stat-val' id='feeOverdue'>-</div></div>
+      <div class='stat-card'><div class='stat-lbl' id='feePaidLbl'>Đã nộp</div><div class='stat-val' id='feePaid'>-</div></div>
+    </div>
+    <div class='toolbar'>
+      <label class='field' style='flex:1 1 260px;'>Tìm kiếm<input id='feeSearch' class='ctl' maxlength='60' placeholder='MSSV, họ tên, lớp, nội dung thu' onkeydown="if(event.key==='Enter')admLoadFees()"/></label>
+      <label class='field' style='width:200px;'>Trạng thái<select id='feeFilter' class='ctl' onchange='admLoadFees()'><option value=''>Tất cả</option><option value='OPEN'>Chưa nộp</option><option value='OVERDUE'>Quá hạn</option><option value='PAID'>Đã nộp</option><option value='CANCELLED'>Đã hủy</option></select></label>
+      <button class='btn-primary' onclick='admLoadFees()'>Tìm</button>
+    </div>
+    <div class='table-wrap'><table><thead><tr><th>Sinh viên</th><th>Nội dung thu</th><th class='num'>Số tiền</th><th>Hạn nộp</th><th>Trạng thái</th><th>Đã nộp</th></tr></thead>
+    <tbody id='feeBody'></tbody></table></div>
+    <div id='feeMeta' class='panel-sub' style='margin-top:10px;'></div>
+  </div>
+</section>
 <section id='tab-bank' class='tab-panel'>
   <div class='panel-card'>
     <div class='panel-head'>
@@ -146,7 +168,7 @@
     </div>
     <div class='stats adm-stats-3'>
       <div class='stat-card'><div class='stat-lbl'>Khoản lệch chưa xử lý</div><div class='stat-val' id='bankOpen'>-</div></div>
-      <div class='stat-card'><div class='stat-lbl'>Đã nhận, chờ nạp vào thẻ</div><div class='stat-val' id='bankWaiting'>-</div></div>
+      <div class='stat-card'><div class='stat-lbl'>Số dư tài khoản của sinh viên</div><div class='stat-val' id='bankWaiting'>-</div></div>
       <div class='stat-card'><div class='stat-lbl'>Lệnh đang đối soát</div><div class='stat-val' id='bankUnknown'>-</div></div>
     </div>
     <div class='table-wrap'><table><thead><tr><th>Nhận lúc</th><th>Sinh viên / Lệnh</th><th class='num'>Số tiền nhận</th><th>Lý do</th><th>Xử lý</th></tr></thead>
@@ -248,6 +270,7 @@
     <button type='button' class='home-tile' onclick="switchTab('kiosk')"><span class='tile-ico'><svg class='ico' aria-hidden='true'><use href='#i-book'/></svg></span><span><b>Quầy thư viện</b><span>Mượn và trả sách bằng thẻ sinh viên</span></span></button>
     <button type='button' class='home-tile' onclick="switchTab('attendance')"><span class='tile-ico'><svg class='ico' aria-hidden='true'><use href='#i-qr'/></svg></span><span><b>Điểm danh QR</b><span>Mở phiên điểm danh và trình chiếu mã QR</span></span></button>
     <button type='button' class='home-tile' onclick="switchTab('bank')"><span class='tile-ico'><svg class='ico' aria-hidden='true'><use href='#i-bank'/></svg></span><span><b>Giao dịch ngân hàng</b><span>Lệnh nạp, thanh toán và khoản chuyển cần xử lý</span></span></button>
+    <button type='button' class='home-tile' onclick="switchTab('fees')"><span class='tile-ico'><svg class='ico' aria-hidden='true'><use href='#i-bank'/></svg></span><span><b>Đơn thu theo sinh viên</b><span>Học phí, lệ phí của từng sinh viên và tình trạng nộp</span></span></button>
     <button type='button' class='home-tile' onclick="switchTab('audit')"><span class='tile-ico'><svg class='ico' aria-hidden='true'><use href='#i-book'/></svg></span><span><b>Nhật ký quản trị</b><span>Lịch sử thao tác của quản trị viên</span></span></button>
     <button type='button' class='home-tile' onclick="switchTab('database')"><span class='tile-ico'><svg class='ico' aria-hidden='true'><use href='#i-db'/></svg></span><span><b>Cơ sở dữ liệu</b><span>Thẻ, ví, mượn sách và nhật ký bảo mật</span></span></button>
   </div>

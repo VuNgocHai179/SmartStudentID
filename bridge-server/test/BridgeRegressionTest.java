@@ -3863,6 +3863,185 @@ public class BridgeRegressionTest {
             assertTrue("no PIN step", !kiosk.contains("nhập mã PIN thẻ") && !kiosk.contains("VERIFY PIN"));
         });
 
+        check("bank money is the account balance, and a merchant QR is paid from it with the PIN and no card", () -> {
+            String own = account(100000);
+            long now = System.currentTimeMillis() / 1000L;
+            assertHas(http("GET", "/api/wallet/account", null, own), "200|", "\"balance\":100000", "\"pinReady\":false", "Nạp từ ngân hàng");
+            assertHas(accountPay(own, "CANTEEN_A", 25000, "123456", "request-000000001"), "409|", "ACCOUNT_PIN_NOT_SET");
+            activate(own);
+            http("POST", "/api/simulator/remove", "{}", null);
+            String paid = accountPay(own, "CANTEEN_A", 25000, "123456", "request-000000001");
+            assertHas(paid, "200|", "Căng-tin Học viện Khu A", "\"balanceAfter\":75000", "\"duplicate\":false");
+            assertEquals("500000", balance());
+            assertEquals("0", count("wallet_transactions"));
+            // The answer was lost and the phone asks again: paid once
+            assertHas(accountPay(own, "CANTEEN_A", 25000, "123456", "request-000000001"), "200|",
+                    "\"duplicate\":true", between(paid, "\"txRef\":\"", "\""));
+            assertHas(accountPay(own, "CANTEEN_A", 26000, "123456", "request-000000001"), "409|", "REQUEST_ID_USED");
+            // Edge: all of it can be spent, and not one step more
+            assertHas(accountPay(own, "PARKING", 76000, "123456", "request-000000002"), "409|", "INSUFFICIENT_FUNDS");
+            assertHas(accountPay(own, "PARKING", 75000, "123456", "request-000000003"), "200|", "\"balanceAfter\":0");
+            assertHas(accountPay(own, "PARKING", 1000, "123456", "request-000000004"), "409|", "INSUFFICIENT_FUNDS");
+            assertHas(accountPay(own, "EVIL", 1000, "123456", "request-000000005"), "400|", "INVALID_MERCHANT");
+            assertHas(accountPay(own, "PARKING", -1000, "123456", "request-000000005"), "400|", "INVALID_AMOUNT");
+            assertHas(accountPay(null, "PARKING", 1000, "123456", "request-000000005"), "401|");
+            assertHas(accountPay(staffToken("FINANCE"), "PARKING", 1000, "123456", "request-000000005"), "40");
+            // What was spent can no longer be put on a card by the older claim
+            mount(SID, INFO);
+            BridgeServer.claimTopUpOrders(SID, "123456");
+            assertEquals("500000", String.valueOf(card.walletBalance));
+        });
+        check("five wrong PINs lock the account until the card confirms the PIN again", () -> {
+            String own = account(100000);
+            activate(own);
+            for (int i = 4; i > 0; i--) {
+                assertHas(accountPay(own, "PARKING", 1000, "000000", "request-00000000" + i), "403|", "còn " + i + " lần");
+            }
+            assertHas(accountPay(own, "PARKING", 1000, "000000", "request-000000009"), "403|", "ACCOUNT_PIN_LOCKED");
+            assertHas(accountPay(own, "PARKING", 1000, "123456", "request-000000009"), "403|", "ACCOUNT_PIN_LOCKED");
+            assertHas(http("GET", "/api/wallet/account", null, own), "\"balance\":100000", "\"pinReady\":false");
+            assertHas(http("POST", "/api/wallet/account/pin", "{\"walletPin\":\"000000\"}", own), "403|", "WALLET_PIN_WRONG");
+            assertHas(accountPay(own, "PARKING", 1000, "123456", "request-000000009"), "403|", "ACCOUNT_PIN_LOCKED");
+            activate(own);
+            assertHas(accountPay(own, "PARKING", 1000, "123456", "request-000000009"), "200|");
+            assertTrue("no plain PIN", !query("SELECT salt || pin_hash FROM account_pins").contains("123456"));
+            // Edge: another PIN on the card ends the old one for the account too
+            assertHas(http("POST", "/api/apdu", "{\"apdu\":\"" + SELECT_WALLET + "\"}", own), "9000");
+            assertHas(http("POST", "/api/apdu", "{\"apdu\":\"8010000006313233343536\"}", own), "9000");
+            assertHas(http("POST", "/api/apdu", "{\"apdu\":\"801100000E0631323334353606363534333231\"}", own), "9000");
+            assertHas(accountPay(own, "PARKING", 1000, "123456", "request-000000010"), "409|", "ACCOUNT_PIN_NOT_SET");
+            // Edge: a revoked card stops the account
+            exec("UPDATE cards SET card_status = 'REVOKED' WHERE student_id = '" + SID + "'");
+            assertHas(accountPay(own, "PARKING", 1000, "654321", "request-000000011"), "40");
+        });
+        check("money moves from the account to the card, and stays in the account when the card does not take it", () -> {
+            String own = account(100000);
+            String path = "/api/wallet/account/to-card";
+            assertHas(http("POST", path, "{\"amount\":101000,\"walletPin\":\"123456\"}", own), "409|", "INSUFFICIENT_FUNDS");
+            assertHas(http("POST", path, "{\"amount\":30000,\"walletPin\":\"000000\"}", own), "403|", "WALLET_PIN_WRONG");
+            assertHas(http("GET", "/api/wallet/account", null, own), "\"balance\":100000");
+            assertEquals("0", query("SELECT COUNT(*) FROM account_debits"));
+            assertHas(http("POST", path, "{\"amount\":30000,\"walletPin\":\"123456\"}", own), "200|", "\"balanceAfter\":530000", "\"pendingAmount\":70000");
+            assertEquals("530000", String.valueOf(card.walletBalance));
+            assertEquals("530000", balance());
+            assertEquals("1", query("SELECT COUNT(*) FROM wallet_transactions WHERE student_id = '" + SID
+                    + "' AND description LIKE 'Chuyển từ tài khoản, lệnh %'"));
+            assertHas(http("GET", "/api/wallet/account", null, own), "\"balance\":70000", "\"amount\":-30000", "Chuyển sang thẻ", "\"pinReady\":true");
+            http("POST", "/api/simulator/remove", "{}", null);
+            assertHas(http("POST", path, "{\"amount\":30000,\"walletPin\":\"123456\"}", own), "409|", "CARD_NOT_ON_READER");
+            assertHas(http("GET", "/api/wallet/account", null, own), "\"balance\":70000");
+            // Edge: more top-ups than one claim reads do not hide the transfer
+            for (int i = 0; i < 55; i++) {
+                exec("INSERT INTO topup_orders (order_id, student_id, amount, status, created_at, expires_at, paid_at, gateway_txn_id) "
+                        + "VALUES ('OLD" + i + "', '" + SID + "', 1000, 'PAID', 1, 2, 3, 'SBXOLD" + i + "')");
+            }
+            assertHas(http("POST", "/api/simulator/tap", "{\"studentId\":\"" + SID + "\",\"slot\":\"PHONE\"}", null), "200|");
+            assertHas(http("POST", path, "{\"amount\":10000,\"walletPin\":\"123456\"}", own), "200|", "\"pendingAmount\":115000");
+        });
+        check("a transfer to the card whose answer is lost leaves the account once and is settled by the chip log", () -> {
+            FakeReader reader = insertChip(200000);
+            exec("DELETE FROM topup_orders");
+            exec("DELETE FROM account_debits");
+            fund(100000);
+            String own = "Bearer " + BridgeServer.newStudentSession(SID);
+            reader.failAtIns = 0x40;
+            java.util.Map.Entry<Integer, String> r = BridgeServer.moveAccountToCard(SID, 30000, "123456");
+            assertHas(r.getValue(), "RESULT_UNKNOWN", "\"unknownCount\":1");
+            assertEquals("70000", String.valueOf(StudentAccount.balance(SID)));
+            reader.failAtIns = -1;
+            insert(reader);
+            r = BridgeServer.moveAccountToCard(SID, 0, "123456");
+            assertHas(r.getValue(), "\"unknownCount\":0");
+            long account = StudentAccount.balance(SID);
+            assertEquals("300000", String.valueOf(account + reader.chip.walletBalance));
+        });
+        check("a top-up the student has partly spent is not refunded in full", () -> withBank(() -> {
+            account(0);
+            fund(100000);
+            String id = query("SELECT order_id FROM topup_orders");
+            exec("INSERT INTO account_debits (student_id, real_money, amount, balance_after, counterparty, tx_ref, request_id, created_at) "
+                    + "VALUES ('" + SID + "', 1, 40000, 60000, 'x', 'x', 'x', 1)");
+            exec("UPDATE cards SET card_status = 'REVOKED' WHERE student_id = '" + SID + "'");
+            assertEquals("BALANCE_SPENT", DatabaseManager.startRefund(id, 10).errorCode);
+            assertEquals("PAID", orderStatus(id));
+        }));
+        check("finance creates invoices for one student or a list, all lines or none", () -> {
+            account(0);
+            newStudent("SVFEE02", "Tran Thi B");
+            String officer = staffToken("FINANCE");
+            String due = java.time.LocalDate.now().plusDays(10).toString();
+            assertHas(invoices(null, "CREATE", "Học phí", due, SID + " 1000000"), "401|");
+            assertHas(invoices(staffToken("LIBRARIAN"), "CREATE", "Học phí", due, SID + " 1000000"), "403|");
+            assertHas(http("GET", "/api/admin/invoices", null, staffToken("LECTURER")), "403|");
+            String bad = invoices(officer, "CREATE", "Học phí", due, SID + " 1000000\\nNOSUCH 5000\\nSVFEE02 1500\\n" + SID.toLowerCase() + ";2.000.000");
+            assertHas(bad, "400|", "INVALID_LINES", "Dòng 2: không có sinh viên NOSUCH", "Dòng 3: số tiền", "Dòng 4", "bị lặp");
+            assertEquals("0", query("SELECT COUNT(*) FROM fee_invoices"));
+            String list = SID + "\\t12.500.000\\n\\nsvfee02, 9,000,000 đ";
+            assertHas(invoices(officer, "PREVIEW", "Học phí", due, list), "200|", "\"total\":21500000", "Tran Thi B", "\"amount\":9000000");
+            assertEquals("0", query("SELECT COUNT(*) FROM fee_invoices"));
+            assertHas(invoices(officer, "CREATE", "Học phí", due, list), "200|", "Đã tạo 2 đơn");
+            assertHas(invoices(officer, "CREATE", "Học phí", due, list), "400|", "đã có đơn");
+            assertHas(invoices(officer, "CREATE", "Học phí 2", "2020-01-01", list), "400|", "INVALID_DUE_DATE");
+            assertHas(http("GET", "/api/admin/invoices?status=OPEN&q=svfee02", null, officer), "200|", "\"matching\":1", "\"openAmount\":9000000");
+            // Edge: due today is not late, due yesterday is
+            exec("UPDATE fee_invoices SET due_date = '" + java.time.LocalDate.now() + "' WHERE student_id = '" + SID + "'");
+            exec("UPDATE fee_invoices SET due_date = '" + java.time.LocalDate.now().minusDays(1) + "' WHERE student_id = 'SVFEE02'");
+            assertHas(http("GET", "/api/admin/invoices?status=OVERDUE", null, officer), "\"matching\":1", "\"overdueCount\":1", "SVFEE02");
+            String mine = http("GET", "/api/student/invoices", null, "Bearer " + BridgeServer.newStudentSession(SID));
+            assertHas(mine, "200|", "\"amount\":12500000");
+            assertTrue("only their own", !mine.contains("9000000"));
+            assertEquals("5000|50000000|-1|-1|-1|-1", FeeInvoices.parseAmount("5000") + "|" + FeeInvoices.parseAmount("50.000.000 đ") + "|"
+                    + FeeInvoices.parseAmount("50001000") + "|" + FeeInvoices.parseAmount("0") + "|" + FeeInvoices.parseAmount("1,5") + "|"
+                    + FeeInvoices.parseAmount("-5000"));
+        });
+        check("a student pays only their own invoice, once, from the account", () -> {
+            String own = account(100000);
+            activate(own);
+            newStudent("SVFEE02", "Tran Thi B");
+            String officer = staffToken("FINANCE");
+            String due = java.time.LocalDate.now().plusDays(10).toString();
+            invoices(officer, "CREATE", "Lệ phí", due, SID + " 60000\\nSVFEE02 50000");
+            String id = query("SELECT id FROM fee_invoices WHERE student_id = '" + SID + "'");
+            String other = query("SELECT id FROM fee_invoices WHERE student_id = 'SVFEE02'");
+            String path = "/api/student/invoices/account";
+            assertHas(http("POST", path, "{\"invoiceId\":" + other + ",\"walletPin\":\"123456\",\"requestId\":\"request-000000001\"}", own), "404|", "INVOICE_NOT_FOUND");
+            String bank = http("POST", "/api/student/invoices/bank", "{\"invoiceId\":" + id + "}", own);
+            assertHas(bank, "200|", "\"amount\":60000");
+            String order = between(bank, "\"orderId\":\"", "\"");
+            assertHas(http("POST", "/api/student/invoices/bank", "{\"invoiceId\":" + id + "}", own), order);
+            String pay = "{\"invoiceId\":" + id + ",\"amount\":1000,\"walletPin\":\"123456\",\"requestId\":\"request-000000002\"}";
+            assertHas(http("POST", path, pay, own), "200|", "\"amount\":60000", "\"balanceAfter\":40000");
+            assertHas(http("POST", path, pay, own), "200|", "\"duplicate\":true");
+            assertEquals("EXPIRED", orderStatus(order));
+            assertHas(http("POST", path, pay.replace("000002", "000003"), own), "409|");
+            assertHas(http("POST", "/api/student/invoices/bank", "{\"invoiceId\":" + id + "}", own), "409|", "ALREADY_PAID");
+            assertEquals("40000", String.valueOf(StudentAccount.balance(SID)));
+            assertHas(http("GET", "/api/admin/invoices?status=PAID", null, officer), "\"method\":\"ACCOUNT\"", "\"paidAmount\":60000");
+            assertHas(invoiceAction(officer, id), "409|", "INVOICE_CHANGED");
+            assertHas(invoiceAction(officer, other), "200|", "Đã hủy");
+            assertHas(invoices(officer, "CREATE", "Lệ phí", due, "SVFEE02 55000"), "200|");
+        });
+        check("a bank transfer settles its invoice, and one that comes too late goes to staff", () -> withBank(() -> {
+            String own = account(0);
+            exec("DELETE FROM bank_transfers");
+            String officer = staffToken("FINANCE");
+            String due = java.time.LocalDate.now().plusDays(10).toString();
+            long now = System.currentTimeMillis() / 1000L;
+            invoices(officer, "CREATE", "Học phí", due, SID + " 50.000.000");
+            invoices(officer, "CREATE", "Bảo hiểm", due, SID + " 700.000");
+            String big = query("SELECT id FROM fee_invoices WHERE title = 'Học phí'");
+            String small = query("SELECT id FROM fee_invoices WHERE title = 'Bảo hiểm'");
+            String a = between(http("POST", "/api/student/invoices/bank", "{\"invoiceId\":" + big + "}", own), "\"orderId\":\"", "\"");
+            String b = between(http("POST", "/api/student/invoices/bank", "{\"invoiceId\":" + small + "}", own), "\"orderId\":\"", "\"");
+            invoiceAction(officer, small);
+            BankGateway.poll(BANK, statement(transfer("inv-1", "0123456789", 50_000_000, "TT " + a),
+                    transfer("inv-2", "0123456789", 700_000, "TT " + b)), now);
+            assertEquals("PAID|BANK", query("SELECT status || '|' || method FROM fee_invoices WHERE id = " + big));
+            assertEquals("CANCELLED", query("SELECT status FROM fee_invoices WHERE id = " + small));
+            assertEquals("INVOICE_CLOSED", query("SELECT outcome FROM bank_transfers WHERE txn_id = 'inv-2'"));
+            assertEquals("0", String.valueOf(StudentAccount.balance(SID)));
+        }));
+
         System.out.println("total=" + (passed + failed) + " passed=" + passed + " failed=" + failed);
         System.exit(failed == 0 ? 0 : 1);
     }
@@ -4041,6 +4220,46 @@ public class BridgeRegressionTest {
         BankGateway.poll(BANK, statement(transfer(txnId, "0123456789", amount, "NAP " + r.order.orderId)), now);
         assertEquals("PAID", orderStatus(r.order.orderId));
         return r.order.orderId;
+    }
+
+    /** SID with 500000 on the card on the phone, this much in the account and nothing else; the student's session. */
+    private static String account(int amount) throws Exception {
+        walletCard(500000);
+        mount(SID, INFO);
+        card.walletBalance = 500000;
+        for (String table : new String[]{"topup_orders", "account_debits", "account_pins", "fee_invoices"}) exec("DELETE FROM " + table);
+        if (amount > 0) fund(amount);
+        return "Bearer " + BridgeServer.newStudentSession(SID);
+    }
+
+    private static void fund(int amount) {
+        long now = System.currentTimeMillis() / 1000L;
+        String id = DatabaseManager.createTopUpOrder(SID, amount, now).order.orderId;
+        String txn = (BridgeServer.isSandboxGatewayEnabled() ? "SBX" : "BANK-") + id;
+        assertTrue("paid", DatabaseManager.markTopUpOrderPaid(id, amount, txn, now).ok);
+    }
+
+    private static void activate(String own) throws Exception {
+        assertHas(http("POST", "/api/wallet/account/pin", "{\"walletPin\":\"123456\"}", own), "200|");
+    }
+
+    private static String accountPay(String auth, String merchant, int amount, String pin, String requestId) throws Exception {
+        return http("POST", "/api/wallet/account/pay", "{\"merchantCode\":\"" + merchant + "\",\"amount\":" + amount
+                + ",\"walletPin\":\"" + pin + "\",\"requestId\":\"" + requestId + "\"}", auth);
+    }
+
+    private static void newStudent(String sid, String name) throws Exception {
+        exec("INSERT OR IGNORE INTO cards (student_id, full_name, dob, class_name, department) VALUES ('" + sid + "', '"
+                + name + "', '01/01/2004', 'AT19N01', 'ATTT')");
+    }
+
+    private static String invoices(String auth, String action, String title, String due, String lines) throws Exception {
+        return http("POST", "/api/admin/invoices", "{\"action\":\"" + action + "\",\"title\":\"" + title + "\",\"dueDate\":\""
+                + due + "\",\"lines\":\"" + lines + "\"}", auth);
+    }
+
+    private static String invoiceAction(String auth, String id) throws Exception {
+        return http("POST", "/api/admin/invoices", "{\"action\":\"CANCEL\",\"invoiceId\":" + id + "}", auth);
     }
 
     private static String orderStatus(String orderId) {
