@@ -6,6 +6,7 @@
 -keep class com.example.smartstudentid.model.** { *; }
 # Online top-up responses are read into these nested classes by Gson
 -keep class com.example.smartstudentid.wallet.OnlineTopUp$* { *; }
+-keep class com.example.smartstudentid.wallet.StudentAccount$* { *; }
 
 # Keep source file and line numbers for stack trace debugging
 -keepattributes SourceFile,LineNumberTable

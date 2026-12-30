@@ -51,7 +51,7 @@ Mỗi cán bộ một tài khoản, mỗi tài khoản một vai trò. Máy ch�
 | Tài khoản cán bộ, phân công học phần, nhật ký | Có | – | – | – | – |
 | Phiên điểm danh, mã QR, danh sách lớp | Có | Học phần được giao | – | – | – |
 | Mượn trả, yêu cầu mượn, bản sách | Có | – | Có | – | – |
-| Giao dịch ngân hàng, hoàn tiền, QR thu tiền | Có | – | – | Có | – |
+| Giao dịch ngân hàng, hoàn tiền, QR thu tiền, đơn thu theo sinh viên | Có | – | – | Có | – |
 | APDU, đọc EEPROM | – | – | – | – | Có |
 | Truy vấn CSDL | – | – | – | – | Có |
 
@@ -74,17 +74,30 @@ Mỗi cán bộ một tài khoản, mỗi tài khoản một vai trò. Máy ch�
 
 Cách bật: đăng ký SePay (https://my.sepay.vn), liên kết tài khoản ngân hàng nhận tiền, tạo API token (API v2), điền `bridge-server/data/bank.properties` (máy chủ tự tạo tệp mẫu ở lần chạy đầu) rồi khởi động lại máy chủ. Khi tệp này hợp lệ, cổng thử nghiệm luôn tắt.
 
-1. Điện thoại không bao giờ tự ghi tiền lên chip: `POST /api/apdu` vẫn chặn `INS 0x40`/`0x43`. Ứng dụng chỉ tạo lệnh nạp (`POST /api/wallet/topup-orders`) và yêu cầu máy chủ nạp các lệnh đã thanh toán (`POST /api/wallet/topup-orders/claim`). Cả hai đường dẫn đều cần `studentToken` của chính sinh viên; phiên quản trị bị từ chối (`403 STUDENT_ONLY`).
+1. Điện thoại không bao giờ tự ghi tiền lên chip: `POST /api/apdu` vẫn chặn `INS 0x40`/`0x43`. Ứng dụng chỉ tạo lệnh nạp (`POST /api/wallet/topup-orders`, tiền vào số dư tài khoản) và yêu cầu máy chủ chuyển từ số dư tài khoản sang thẻ (`POST /api/wallet/account/to-card`). Cả hai đường dẫn đều cần `studentToken` của chính sinh viên; phiên quản trị bị từ chối (`403 STUDENT_ONLY`).
 2. Lệnh nạp do máy chủ tạo, có mã 12 ký tự sinh bằng `SecureRandom` (không đoán được), số tiền 10.000 – 5.000.000 đ theo bước 1.000 đ, hạn 15 phút. Mỗi sinh viên có tối đa 3 lệnh đang chờ thanh toán (`429 TOO_MANY_OPEN_ORDERS`). Thẻ bị thu hồi, hết hạn hoặc khóa không tạo được lệnh (`403 CARD_NOT_ACTIVE`).
 3. Chỉ máy chủ quyết định lệnh đã thanh toán. Với ngân hàng thật, `BankGateway` đọc sao kê qua SePay API v2 (HTTPS, chỉ đọc) và chỉ nhận giao dịch tiền vào đúng `bank.accountNumber`, có mã lệnh trong nội dung và đúng số tiền. Tiền về trong 24 giờ vẫn được ghi nhận dù lệnh đã hết hạn. Sai số tiền hoặc chuyển lần hai được ghi một lần vào `bank_transfers` và nhật ký `BANK_TRANSFER_REVIEW`; cán bộ xem và đóng từng khoản trong mục Tài vụ, Giao dịch ngân hàng (`/api/admin/bank-transactions`, cần mật khẩu của chính cán bộ, mỗi khoản đóng một lần, một mã chuyển trả chỉ dùng cho một khoản). Cổng thử nghiệm (nếu bật tay) dùng `POST /api/payment-gateway/webhook`: thông báo phải có chữ ký `HMAC-SHA256(timestamp + "." + body)` đúng với khóa bí mật của cổng (so sánh bằng `MessageDigest.isEqual`), thời điểm lệch không quá 300 giây, thân JSON đúng định dạng chặt và đúng số tiền của lệnh. Lệnh hết hạn bị từ chối (`410 ORDER_EXPIRED`).
 4. Chống ghi nhận trùng: cổng gửi lại cùng giao dịch thì máy chủ trả "trùng" và không đổi gì; một mã giao dịch của cổng (`gateway_txn_id` `UNIQUE`) không dùng được cho lệnh khác (`409 TXN_ALREADY_USED`); lệnh đã thanh toán không nhận giao dịch thứ hai (`409 ALREADY_PAID`).
-5. Ghi lên chip vẫn theo đúng đường của nhà phát hành: máy chủ chỉ nạp vào thẻ của chính chủ lệnh đang nằm trên đầu đọc (`409 CARD_NOT_ON_READER`), xác thực PIN ví do sinh viên nhập, xin thử thách một lần `INS 0x43`, gửi `INS 0x40` kèm chữ ký phát hành và chỉ đánh dấu lệnh "Đã nạp" khi biên lai 13 byte của chip hợp lệ. Lệnh làm số dư vượt 50.000.000 đ giữ nguyên trạng thái "Đã thanh toán".
+5. Khi chuyển sang thẻ, ghi lên chip vẫn theo đúng đường của nhà phát hành: máy chủ chỉ nạp vào thẻ của chính chủ lệnh đang nằm trên đầu đọc (`409 CARD_NOT_ON_READER`), xác thực PIN ví do sinh viên nhập, xin thử thách một lần `INS 0x43`, gửi `INS 0x40` kèm chữ ký phát hành và chỉ đánh dấu lệnh "Đã nạp" khi biên lai 13 byte của chip hợp lệ. Lệnh làm số dư vượt 50.000.000 đ giữ nguyên trạng thái "Đã thanh toán".
 6. Mất phản hồi giữa chừng không gây nạp đôi: lệnh chuyển sang "Đang đối soát"; lần nạp sau máy chủ đọc nhật ký giao dịch trên chip (`INS 0x33`) để xác định tiền đã vào thẻ hay chưa rồi mới nạp lại.
 7. Mỗi bước có nhật ký kiểm toán trong `admin_audit_logs`: `ONLINE_TOPUP_PAID`, `ONLINE_TOPUP_APPLIED`, `ONLINE_TOPUP_RECONCILED`, `BANK_PAYMENT_PAID`. Sao kê ví ghi đối tác "Nạp từ tài khoản ngân hàng" (hoặc "Nạp online (cổng thử nghiệm)" với tiền giả) kèm mã giao dịch `FT…`.
 8. Trang chuyển khoản `/bank/pay` hiện mã VietQR và thông tin tài khoản nhận, dùng cùng các header bảo vệ dưới đây. Trang cổng thử nghiệm `/sandbox-bank/pay` hiện băng đỏ "MÔI TRƯỜNG THỬ NGHIỆM – không chuyển tiền thật", thoát ký tự HTML mọi dữ liệu hiển thị, gửi header `Content-Security-Policy`, `X-Frame-Options: DENY`, `nosniff`, `no-store`, `no-referrer`, và cũng chỉ thanh toán qua đúng đường thông báo có chữ ký ở mục 3.
 9. Trên Android, ứng dụng tự dựng đường dẫn tới cổng thanh toán từ địa chỉ máy chủ đang dùng và mã lệnh đã kiểm tra định dạng (`OnlineTopUp.paymentPageUrl`), không mở URL lấy từ phản hồi. Trang này mở ngay trong ứng dụng (`PaymentPageActivity`), chỉ tải từ đúng máy chủ có chứng chỉ đã ghim; máy chủ khác bị chặn kèm cảnh báo "Đừng chuyển tiền". Bàn phím PIN ví khi nạp vào thẻ dùng `char[]` xóa `\0` và bật `FLAG_SECURE`.
 10. Khóa bí mật HMAC nằm trong `bridge-server/data/payment-gateway.properties` (sinh ngẫu nhiên 32 byte lần đầu dùng) và đã được đưa vào `.gitignore` cùng `issuer-rsa.properties` và `bank.properties`.
 11. Thanh toán QR đơn vị có thêm lựa chọn chuyển khoản (`POST /api/wallet/bank-payments`): tiền đi thẳng từ ngân hàng của sinh viên tới tài khoản đã cấu hình, không qua ví trên thẻ. Tên đơn vị lấy từ danh mục của máy chủ, không lấy từ mã QR.
+
+### Số dư tài khoản và đơn thu theo sinh viên
+
+Mỗi sinh viên có hai số dư. Số dư tài khoản nằm trên máy chủ: tiền nạp từ ngân hàng vào đây, quét QR và nộp đơn thu trừ ở đây. Số dư trên thẻ nằm trong chip, dùng ở máy POS, và chỉ tăng khi sinh viên chuyển từ tài khoản sang.
+
+1. Số dư tài khoản không lưu thành một con số riêng mà tính từ các lệnh nạp đã thanh toán trừ các khoản chi (`account_debits`). Tiền thật và tiền của cổng thử nghiệm tính riêng, không trả lẫn cho nhau.
+2. Trả từ số dư tài khoản cần `studentToken` của chính sinh viên và PIN Ví, không cần thẻ. Thẻ bị khóa, thu hồi hoặc hết hạn thì không trả được.
+3. PIN Ví phải được thẻ xác nhận một lần (`/api/wallet/account/pin`). Sau đó máy chủ giữ bản băm PBKDF2 của PIN đã trộn khóa HMAC không nằm trong CSDL. Sai 5 lần thì phải xác nhận lại bằng thẻ. Đổi PIN Ví, đặt lại PIN Ví qua OTP hoặc phát hành lại thẻ thì bản băm cũ bị xóa.
+4. Mỗi lần trả kèm `requestId`: gửi lại do mất mạng không trừ tiền hai lần, dùng lại mã cho khoản khác thì bị từ chối (`REQUEST_ID_USED`).
+5. Đơn thu (`/api/admin/invoices`) chỉ `ADMIN` và `FINANCE` tạo, xem và hủy được. Danh sách có một dòng sai thì không tạo đơn nào. Sinh viên chỉ thấy và trả được đơn của mình; số tiền lấy từ máy chủ.
+6. Đơn trả bằng chuyển khoản tự đóng khi ngân hàng báo đủ tiền. Tiền về cho đơn đã hủy hoặc đã nộp được đưa vào danh sách cần cán bộ xử lý.
+
+Giới hạn: PIN Ví có 6 số nên ai lấy được cả CSDL lẫn khóa trên máy chủ thì dò được. Khi thẻ đã bị hủy mà lệnh nạp đã tiêu một phần, ứng dụng chưa hoàn được phần còn lại.
 
 ### Thanh toán bằng thẻ tại máy POS
 

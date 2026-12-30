@@ -14,11 +14,18 @@ public final class WalletServerState {
     public final String studentId;
     public final int balance;
     public final long lastTxId;
+    /** The balance the bridge keeps for the student, or -1 when it did not say. */
+    public final long accountBalance;
 
     public WalletServerState(String studentId, int balance, long lastTxId) {
+        this(studentId, balance, lastTxId, -1);
+    }
+
+    public WalletServerState(String studentId, int balance, long lastTxId, long accountBalance) {
         this.studentId = studentId;
         this.balance = balance;
         this.lastTxId = lastTxId;
+        this.accountBalance = accountBalance;
     }
 
     /** The answer of GET /api/wallet/state, or null when it is missing or malformed. */
@@ -31,7 +38,8 @@ public final class WalletServerState {
             int balance = o.get("balance").getAsInt();
             long lastTxId = o.get("lastTxId").getAsLong();
             if (balance < 0 || lastTxId < 0) return null;
-            return new WalletServerState(o.get("studentId").getAsString(), balance, lastTxId);
+            return new WalletServerState(o.get("studentId").getAsString(), balance, lastTxId,
+                    o.has("accountBalance") ? o.get("accountBalance").getAsLong() : -1);
         } catch (RuntimeException e) {
             return null;
         }

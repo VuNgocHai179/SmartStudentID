@@ -65,10 +65,10 @@ async function chipAction(action){
   finally{btns.forEach(b=>{b.disabled=false;});}
 }
 function getAllowedTabs(role){
-  if(role==='ADMIN') return ['cards','manage','issue','audit','chip','kiosk','attendance','bank','staff','database','home'];
+  if(role==='ADMIN') return ['cards','manage','issue','audit','chip','kiosk','attendance','bank','fees','staff','database','home'];
   if(role==='LECTURER') return ['attendance'];
   if(role==='LIBRARIAN') return ['kiosk'];
-  if(role==='FINANCE') return ['bank'];
+  if(role==='FINANCE') return ['bank','fees'];
   if(role==='DEV') return ['eeprom','jcide','sqlite','monitor'];
   return [];
 }
@@ -89,7 +89,7 @@ function applyStaffUi(){
   btnOut.style.display='inline-block'; document.getElementById('btnWebChangePw').style.display='inline-block';
   document.getElementById('homeHello').textContent=staffProfile.fullName||staffProfile.username||'';
   const allowed=getAllowedTabs(staffProfile.role);
-  ['home','cards','manage','issue','audit','chip','eeprom','jcide','sqlite','kiosk','attendance','bank','staff','database'].forEach(t=>{
+  ['home','cards','manage','issue','audit','chip','eeprom','jcide','sqlite','kiosk','attendance','bank','fees','staff','database'].forEach(t=>{
     const b=document.getElementById('tab-btn-'+t);
     if(b) b.style.display=allowed.includes(t)?'flex':'none';
   });
@@ -145,7 +145,7 @@ async function doStaffLogout(){
   applyStaffUi();
 }
 function switchTab(name){
-  const valid=['home','cards','manage','issue','audit','chip','eeprom','jcide','sqlite','kiosk','attendance','bank','staff','database'];
+  const valid=['home','cards','manage','issue','audit','chip','eeprom','jcide','sqlite','kiosk','attendance','bank','fees','staff','database'];
   const allowed=staffProfile?getAllowedTabs(staffProfile.role):['cards'];
   const target=(valid.includes(name)&&allowed.includes(name))?name:(allowed.find(t=>valid.includes(t))||'cards');
   valid.forEach(t=>{
@@ -164,6 +164,7 @@ function switchTab(name){
   if(target==='issue'&&staffToken) admInitIssueForm();
   if(target==='audit'&&staffToken) admLoadAudit();
   if(target==='bank'&&staffToken) admLoadBank();
+  if(target==='fees'&&staffToken) admLoadFees();
   if(target==='staff'&&staffToken) admLoadStaff();
 }
 async function loadCourses(){

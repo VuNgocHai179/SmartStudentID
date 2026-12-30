@@ -121,7 +121,7 @@
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:layout_marginTop="10dp"
-                android:text="⚠ Số dư trong ví hiện không đủ để thực hiện giao dịch này."
+                android:text="⚠ Số dư tài khoản hiện không đủ để thực hiện giao dịch này."
                 android:textColor="@color/red_600"
                 android:textSize="12sp"
                 android:textStyle="bold"

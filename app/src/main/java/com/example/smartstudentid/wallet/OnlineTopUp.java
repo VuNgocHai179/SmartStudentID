@@ -61,7 +61,7 @@ public final class OnlineTopUp {
 
     public static String statusLabel(String status) {
         if (AWAITING.equals(status)) return "Chờ thanh toán";
-        if (PAID.equals(status)) return "Đã thanh toán – chờ nạp vào thẻ";
+        if (PAID.equals(status)) return "Đã vào số dư tài khoản";
         if (APPLYING.equals(status)) return "Đang nạp vào thẻ";
         if (APPLIED.equals(status)) return "Đã nạp vào thẻ";
         if (UNKNOWN.equals(status)) return "Đang đối soát với thẻ";

@@ -248,6 +248,8 @@ public class DatabaseManager {
             sealPlainCardPuks(conn);
             ensureWalletTxColumnsExists(conn);
             ensureTopUpOrdersTable(conn);
+            FeeInvoices.ensureTable(conn);
+            StudentAccount.ensureTables(conn);
             ensureAttendanceSessionColumnsExists(conn);
             ensureCourseTotalSessionsColumnExists(conn);
             ensureWalletPublicKeyColumnsExists(conn);
@@ -367,6 +369,21 @@ public class DatabaseManager {
             return key;
         } catch (java.io.IOException e) {
             throw new IllegalStateException("Cannot read or create " + CARD_SECRET_FILE + ": " + e.getMessage(), e);
+        }
+    }
+
+    /**
+     * A wallet PIN mixed with the card secret, which is not in the database, before it is hashed: six digits are few
+     * enough to try them all against a stolen database, but not without that secret.
+     */
+    static String pepperPin(String studentId, String pin) {
+        try {
+            javax.crypto.Mac mac = javax.crypto.Mac.getInstance("HmacSHA256");
+            mac.init(new SecretKeySpec(pukKey(), "HmacSHA256"));
+            return Base64.getEncoder().encodeToString(mac.doFinal(("account-pin|"
+                    + studentId.trim().toUpperCase(java.util.Locale.ROOT) + "|" + pin).getBytes(StandardCharsets.UTF_8)));
+        } catch (java.security.GeneralSecurityException e) {
+            throw new IllegalStateException("Cannot protect PIN: " + e.getMessage(), e);
         }
     }
 
@@ -1576,6 +1593,7 @@ public class DatabaseManager {
                 affected = ps.executeUpdate();
             }
             if (affected > 0) {
+                StudentAccount.forgetPin(conn, sid);
                 insertAdminAuditLogInternal(conn, adminUsername, adminRole, "REISSUE_CARD", sid,
                         "Cấp lại thẻ " + sid + " (số thẻ mới " + serial + ")");
             }
@@ -1888,7 +1906,7 @@ public class DatabaseManager {
         }
     }
 
-    private static String newTopUpOrderId() {
+    static String newTopUpOrderId() {
         StringBuilder sb = new StringBuilder(12);
         for (int i = 0; i < 12; i++) {
             sb.append(TOPUP_ORDER_ALPHABET.charAt(TOPUP_RANDOM.nextInt(TOPUP_ORDER_ALPHABET.length())));
@@ -1902,7 +1920,7 @@ public class DatabaseManager {
             return TopUpOrderResult.error(400, "INVALID_AMOUNT",
                     "Số tiền nạp phải từ 10.000 đ đến 5.000.000 đ, là bội số của 1.000 đ.");
         }
-        return createOrder(studentId, amount, "", "", nowSeconds);
+        return createOrder(studentId, amount, "", "", 0, nowSeconds);
     }
 
     /** Opens an order for a purchase paid straight from the bank. It never reaches the card. */
@@ -1915,10 +1933,19 @@ public class DatabaseManager {
         if (payee == null || payee.isEmpty()) {
             return TopUpOrderResult.error(400, "INVALID_MERCHANT", "Đơn vị nhận tiền không có trong danh mục.");
         }
-        return createOrder(studentId, amount, payee, note == null ? "" : note, nowSeconds);
+        return createOrder(studentId, amount, payee, note == null ? "" : note, 0, nowSeconds);
     }
 
-    private static TopUpOrderResult createOrder(String studentId, int amount, String payee, String note, long nowSeconds) {
+    /** The order to pay an invoice by transfer: the one still open, or a new one. The amount is the invoice's own. */
+    static synchronized TopUpOrderResult createInvoiceOrder(FeeInvoices.Invoice invoice, String payee, long nowSeconds) {
+        TopUpOrder open = getTopUpOrder(FeeInvoices.openOrder(invoice.id(), nowSeconds));
+        if (open != null) return new TopUpOrderResult(true, 200, "", "Lệnh đang chờ thanh toán.", open, false);
+        return createOrder(invoice.studentId(), invoice.amount(), payee, invoice.title(), invoice.id(), nowSeconds);
+    }
+
+    /** invoiceId 0: the order pays no invoice. */
+    private static TopUpOrderResult createOrder(String studentId, int amount, String payee, String note, long invoiceId,
+                                                long nowSeconds) {
         String sid = studentId != null ? studentId.trim() : "";
         try (Connection conn = getConnection()) {
             conn.setAutoCommit(false);
@@ -1956,7 +1983,8 @@ public class DatabaseManager {
             TopUpOrder order = new TopUpOrder(newTopUpOrderId(), canonicalId, amount, "AWAITING_PAYMENT",
                     nowSeconds, nowSeconds + TOPUP_ORDER_TTL_SECONDS, 0, 0, "", 0, "", payee);
             try (PreparedStatement ps = conn.prepareStatement("INSERT INTO topup_orders "
-                    + "(order_id, student_id, amount, status, created_at, expires_at, payee, note) VALUES (?, ?, ?, ?, ?, ?, ?, ?)")) {
+                    + "(order_id, student_id, amount, status, created_at, expires_at, payee, note, invoice_id) "
+                    + "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)")) {
                 ps.setString(1, order.orderId);
                 ps.setString(2, order.studentId);
                 ps.setInt(3, order.amount);
@@ -1965,6 +1993,7 @@ public class DatabaseManager {
                 ps.setLong(6, order.expiresAt);
                 ps.setString(7, payee);
                 ps.setString(8, note);
+                ps.setLong(9, invoiceId);
                 ps.executeUpdate();
             }
             conn.commit();
@@ -2039,6 +2068,11 @@ public class DatabaseManager {
             if (changed != 1) {
                 conn.rollback();
                 return TopUpOrderResult.error(409, "ALREADY_PAID", "Lệnh nạp này đã được thanh toán.");
+            }
+            String refused = FeeInvoices.settleOrder(conn, orderId, gatewayTxnId, nowSeconds);
+            if (refused != null) {
+                conn.rollback();
+                return TopUpOrderResult.error(409, refused, "Đơn thu của lệnh này đã nộp hoặc đã hủy.");
             }
             conn.commit();
             TopUpOrder paid = new TopUpOrder(order.orderId, order.studentId, order.amount, "PAID", order.createdAt,
@@ -2138,7 +2172,10 @@ public class DatabaseManager {
         return out;
     }
 
-    /** Moves an order from one status to the next only when it still has the expected one. */
+    /**
+     * Moves an order from one status to the next only when it still has the expected one. A paid top-up is money in the
+     * student's account: it leaves for the card or for a refund only while the account still holds that much.
+     */
     static synchronized boolean transitionTopUpOrder(String orderId, String fromStatus, String toStatus,
                                                      long chipTs, String txRef, long nowSeconds) {
         String sql = "UPDATE topup_orders SET status = ?, "
@@ -2148,6 +2185,11 @@ public class DatabaseManager {
                 + "WHERE order_id = ? AND status = ?";
         try (Connection conn = getConnection();
              PreparedStatement ps = conn.prepareStatement(sql)) {
+            if ("PAID".equals(fromStatus) && ("APPLYING".equals(toStatus) || "REFUNDING".equals(toStatus))) {
+                TopUpOrder order = getTopUpOrder(orderId);
+                if (order == null || StudentAccount.balance(conn, order.studentId,
+                        order.gatewayTxnId.startsWith("BANK-")) < order.amount) return false;
+            }
             String ref = txRef != null ? txRef : "";
             ps.setString(1, toStatus);
             ps.setLong(2, chipTs);
@@ -2167,7 +2209,7 @@ public class DatabaseManager {
 
     /** True for a top-up paid by a real transfer that is not on a card: the only orders that can be refunded. */
     private static boolean isRefundCandidate(TopUpOrder o) {
-        return o.payee.isEmpty() && o.gatewayTxnId.startsWith("BANK-");
+        return o.payee.isEmpty() && o.gatewayTxnId.startsWith("BANK-") && !StudentAccount.isToCard(o.gatewayTxnId);
     }
 
     /** A card that is gone for good: revoked, expired or deleted. A PIN-locked card can still take its money. */
@@ -2188,7 +2230,7 @@ public class DatabaseManager {
              ResultSet rs = st.executeQuery(sql)) {
             while (rs.next()) {
                 TopUpOrder o = readTopUpOrder(rs);
-                if ("PAID".equals(o.status) && !isCardGone(o.studentId)) continue;
+                if (!isRefundCandidate(o) || "PAID".equals(o.status) && !isCardGone(o.studentId)) continue;
                 rows.add("{\"orderId\":\"" + esc(o.orderId) + "\",\"studentId\":\"" + esc(o.studentId)
                         + "\",\"fullName\":\"" + esc(rs.getString("full_name")) + "\",\"amount\":" + o.amount
                         + ",\"status\":\"" + esc(o.status) + "\",\"paidAt\":" + o.paidAt
@@ -2214,6 +2256,11 @@ public class DatabaseManager {
         if (!isCardGone(order.studentId)) {
             return TopUpOrderResult.error(409, "CARD_STILL_USABLE", "Thẻ của sinh viên vẫn dùng được, khoản này sẽ nạp "
                     + "vào thẻ. Nếu thẻ bị mất, hãy thu hồi thẻ trước.");
+        }
+        long held = StudentAccount.balance(order.studentId);
+        if (held >= 0 && held < order.amount) {
+            return TopUpOrderResult.error(409, "BALANCE_SPENT", "Sinh viên đã tiêu một phần khoản này, tài khoản chỉ còn "
+                    + formatVnd((int) held) + " nên không hoàn đủ " + formatVnd(order.amount) + " được.");
         }
         return refundStep(order, "PAID", "REFUNDING", nowSeconds, "Đã giữ khoản này để hoàn tiền.");
     }
@@ -2303,6 +2350,7 @@ public class DatabaseManager {
                     + "LEFT JOIN cards c ON c.student_id = o.student_id ORDER BY o.created_at DESC, o.order_id")) {
                 while (rs.next()) {
                     TopUpOrder o = readTopUpOrder(rs);
+                    if (StudentAccount.isToCard(o.gatewayTxnId) && !"UNKNOWN".equals(o.status)) continue;
                     boolean real = o.gatewayTxnId.startsWith("BANK-");
                     if ("UNKNOWN".equals(o.status)) unknown++;
                     if (real && o.payee.isEmpty() && "PAID".equals(o.status)) waiting += o.amount;
@@ -2321,6 +2369,10 @@ public class DatabaseManager {
                             + ",\"bankTxnId\":\"" + esc(bankTxn)
                             + "\",\"sandbox\":" + (!real && !o.gatewayTxnId.isEmpty()) + "}");
                 }
+            }
+            // What the students' accounts hold now: what came in less what they spent or moved to the card
+            try (ResultSet rs = st.executeQuery("SELECT COALESCE(SUM(amount), 0) FROM account_debits WHERE real_money = 1")) {
+                if (rs.next()) waiting -= rs.getLong(1);
             }
             int handled = 0;
             try (ResultSet rs = st.executeQuery("SELECT t.*, COALESCE(o.student_id, '') AS student_id, "
@@ -2624,6 +2676,7 @@ public class DatabaseManager {
             try (ResultSet rs = ps.executeQuery()) {
                 if (!rs.next()) return null;
                 return "{\"studentId\":\"" + esc(rs.getString("student_id")) + "\",\"balance\":" + rs.getInt("balance")
+                        + ",\"accountBalance\":" + StudentAccount.balance(rs.getString("student_id"))
                         + ",\"lastTxId\":" + rs.getLong("last_tx_id") + "}";
             }
         } catch (Exception e) {
@@ -2868,6 +2921,7 @@ public class DatabaseManager {
                 updated = ps.executeUpdate();
             }
             if (updated > 0) {
+                if (wallet) StudentAccount.forgetPin(conn, sid);
                 insertAdminAuditLogInternal(conn, sid, "STUDENT", wallet ? "WALLET_PIN_RESET_BY_OTP" : "PIN_RESET_BY_OTP",
                         sid, (wallet ? "Sinh viên đặt lại PIN Ví" : "Sinh viên đặt lại PIN Thẻ SV")
                                 + " bằng thẻ + mã OTP email");

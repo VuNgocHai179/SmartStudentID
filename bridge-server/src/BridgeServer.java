@@ -426,7 +426,8 @@ public class BridgeServer {
                 if (!campusPinVerify && requireViewer(exchange, owner) == null) return;
             }
 
-            boolean changedCampusPin = (cmdBytes[0] & 0xFF) == 0x80 && cmdBytes[1] == 0x11 && campusSelectedOnReader();
+            boolean changesPin = (cmdBytes[0] & 0xFF) == 0x80 && cmdBytes[1] == 0x11;
+            boolean changedCampusPin = changesPin && campusSelectedOnReader();
             long startNs = System.nanoTime();
             byte[] fullResp = null;
             String openedPinSession = "";
@@ -462,6 +463,9 @@ public class BridgeServer {
                 // The bridge saw the chip accept a new PIN that is not the default one, so the student changed it
                 String owner = readerStudentId();
                 if (!owner.isEmpty()) DatabaseManager.markPinChanged(owner);
+            } else if (sw == 0x9000 && changesPin) {
+                // The old wallet PIN must not go on paying from the account
+                StudentAccount.forgetPin(readerStudentId());
             }
             String respJson = String.format(
                     "{\"command\":\"%s\",\"data\":\"%s\",\"sw\":\"%04X\",\"timeMs\":%d,\"reader\":\"%s\"%s}",
@@ -1871,6 +1875,7 @@ public class BridgeServer {
                 StringBuilder sb = new StringBuilder("{\"orders\":[");
                 List<DatabaseManager.TopUpOrder> orders = DatabaseManager.listTopUpOrders(sid, null, 20,
                         System.currentTimeMillis() / 1000L);
+                orders.removeIf(o -> StudentAccount.isToCard(o.gatewayTxnId)); // moves to the card, not money from a bank
                 for (int i = 0; i < orders.size(); i++) {
                     if (i > 0) sb.append(',');
                     sb.append(topUpOrderJson(orders.get(i)));
@@ -1931,6 +1936,137 @@ public class BridgeServer {
             sendNewOrder(exchange, DatabaseManager.createBankPayment(sid, extractJsonInt(body, "amount", 0),
                     merchantName(extractJsonString(body, "merchantCode")),
                     note.length() > 120 ? note.substring(0, 120) : note, System.currentTimeMillis() / 1000L));
+        });
+
+        // The balance the server keeps: GET shows it, pay takes a merchant QR from it with the wallet PIN and no card,
+        // pin and to-card need the card on the phone.
+        server.createContext("/api/wallet/account", exchange -> {
+            if (handleCorsAndPreflight(exchange)) return;
+            String action = exchange.getRequestURI().getPath().substring("/api/wallet/account".length());
+            if (!List.of("", "/pay", "/pin", "/to-card").contains(action)) {
+                sendJson(exchange, 404, "{\"error\":\"Endpoint not found\"}");
+                return;
+            }
+            String sid = requireViewer(exchange, "");
+            if (sid == null) return;
+            if (sid.isEmpty()) {
+                sendJson(exchange, 403, "{\"ok\":false,\"errorCode\":\"STUDENT_ONLY\",\"message\":\"Chỉ sinh viên mới dùng số dư tài khoản.\"}");
+                return;
+            }
+            if (!(action.isEmpty() ? "GET" : "POST").equalsIgnoreCase(exchange.getRequestMethod())) {
+                sendJson(exchange, 405, "{\"error\":\"Method Not Allowed\"}");
+                return;
+            }
+            if (action.isEmpty()) {
+                String json = StudentAccount.json(sid);
+                sendJson(exchange, json == null ? 500 : 200, json != null ? json
+                        : "{\"errorCode\":\"DB_ERROR\",\"message\":\"Máy chủ chưa đọc được số dư tài khoản.\"}");
+                return;
+            }
+            String body = readBodyLimited(exchange, 2048);
+            if (body == null) {
+                sendJson(exchange, 413, "{\"ok\":false,\"errorCode\":\"BODY_TOO_LARGE\"}");
+                return;
+            }
+            String pin = extractJsonString(body, "walletPin");
+            int amount = extractJsonInt(body, "amount", 0);
+            Map.Entry<Integer, String> r;
+            if ("/pin".equals(action)) {
+                r = activateAccountPin(sid, pin);
+            } else if ("/to-card".equals(action)) {
+                r = moveAccountToCard(sid, amount, pin);
+            } else {
+                String note = extractJsonString(body, "note").replaceAll("\\p{Cntrl}", " ").trim();
+                r = StudentAccount.payMerchant(sid, merchantName(extractJsonString(body, "merchantCode")), amount,
+                        note.length() > 120 ? note.substring(0, 120) : note, pin, extractJsonString(body, "requestId"),
+                        System.currentTimeMillis() / 1000L);
+            }
+            sendJson(exchange, r.getKey(), r.getValue());
+        });
+
+        // Fees staff ask one student to pay: GET lists the student's own, bank opens a transfer order, account pays now.
+        server.createContext("/api/student/invoices", exchange -> {
+            if (handleCorsAndPreflight(exchange)) return;
+            String path = exchange.getRequestURI().getPath();
+            boolean bank = "/api/student/invoices/bank".equals(path);
+            boolean account = "/api/student/invoices/account".equals(path);
+            if (!bank && !account && !"/api/student/invoices".equals(path)) {
+                sendJson(exchange, 404, "{\"error\":\"Endpoint not found\"}");
+                return;
+            }
+            String sid = requireViewer(exchange, "");
+            if (sid == null) return;
+            if (sid.isEmpty()) {
+                sendJson(exchange, 403, "{\"ok\":false,\"errorCode\":\"STUDENT_ONLY\",\"message\":\"Chỉ sinh viên mới nộp tiền ở đây.\"}");
+                return;
+            }
+            if (!(bank || account ? "POST" : "GET").equalsIgnoreCase(exchange.getRequestMethod())) {
+                sendJson(exchange, 405, "{\"error\":\"Method Not Allowed\"}");
+                return;
+            }
+            if (!bank && !account) {
+                String json = FeeInvoices.listForStudent(sid, java.time.LocalDate.now());
+                sendJson(exchange, json == null ? 500 : 200, json != null ? json
+                        : "{\"errorCode\":\"DB_ERROR\",\"message\":\"Máy chủ chưa đọc được khoản cần nộp.\"}");
+                return;
+            }
+            String body = readBodyLimited(exchange, 1024);
+            if (body == null) {
+                sendJson(exchange, 413, "{\"ok\":false,\"errorCode\":\"BODY_TOO_LARGE\"}");
+                return;
+            }
+            long id = extractJsonLong(body, "invoiceId", 0L);
+            if (account) {
+                Map.Entry<Integer, String> r = StudentAccount.payInvoice(sid, id, merchantName(FEE_MERCHANT),
+                        extractJsonString(body, "walletPin"), extractJsonString(body, "requestId"),
+                        System.currentTimeMillis() / 1000L);
+                sendJson(exchange, r.getKey(), r.getValue());
+                return;
+            }
+            FeeInvoices.Invoice invoice = FeeInvoices.find(id, sid);
+            Map.Entry<Integer, String> refused = FeeInvoices.notPayable(invoice);
+            if (refused != null) {
+                sendJson(exchange, refused.getKey(), refused.getValue());
+                return;
+            }
+            if (BankGateway.config() == null && !isSandboxGatewayEnabled()) {
+                sendJson(exchange, 503, BANK_NOT_CONFIGURED);
+                return;
+            }
+            sendNewOrder(exchange, DatabaseManager.createInvoiceOrder(invoice, merchantName(FEE_MERCHANT),
+                    System.currentTimeMillis() / 1000L));
+        });
+
+        server.createContext("/api/admin/invoices", exchange -> {
+            if (handleCorsAndPreflight(exchange)) return;
+            if (!"/api/admin/invoices".equals(exchange.getRequestURI().getPath())) {
+                sendJson(exchange, 404, "{\"error\":\"Endpoint not found\"}");
+                return;
+            }
+            AdminSession staff = requireStaff(exchange, DatabaseManager.ADMIN_ROLE, DatabaseManager.FINANCE_ROLE);
+            if (staff == null) return;
+            if ("GET".equalsIgnoreCase(exchange.getRequestMethod())) {
+                String query = exchange.getRequestURI().getRawQuery();
+                String json = FeeInvoices.listForStaff(getQueryParam(query, "status"), getQueryParam(query, "q"),
+                        java.time.LocalDate.now());
+                sendJson(exchange, json == null ? 500 : 200, json != null ? json
+                        : "{\"errorCode\":\"DB_ERROR\",\"message\":\"Máy chủ chưa đọc được danh sách đơn thu.\"}");
+                return;
+            }
+            if (!"POST".equalsIgnoreCase(exchange.getRequestMethod())) {
+                sendJson(exchange, 405, "{\"error\":\"Method Not Allowed\"}");
+                return;
+            }
+            String body = readBody(exchange);
+            String action = extractJsonString(body, "action");
+            boolean preview = "PREVIEW".equals(action);
+            Map.Entry<Integer, String> r = preview || "CREATE".equals(action)
+                    ? FeeInvoices.create(staff.username, staff.role, extractJsonString(body, "title"),
+                            extractJsonString(body, "dueDate"), extractJsonString(body, "lines"), preview, java.time.LocalDate.now())
+                    : "CANCEL".equals(action)
+                    ? FeeInvoices.cancel(staff.username, staff.role, extractJsonLong(body, "invoiceId", 0L))
+                    : FeeInvoices.error(400, "INVALID_ACTION", "Thao tác không hợp lệ.");
+            sendJson(exchange, r.getKey(), r.getValue());
         });
 
         server.createContext("/bank/pay", exchange -> {
@@ -1997,7 +2133,7 @@ public class BridgeServer {
             }
             Map.Entry<Integer, String> r = sandboxPayOrder(m.group(1), System.currentTimeMillis() / 1000L);
             String code = extractJsonString(r.getValue(), "errorCode");
-            String notice = r.getKey() == 200 ? "Đã thanh toán (giả lập). Quay lại ứng dụng và bấm \"Nạp vào thẻ\"."
+            String notice = r.getKey() == 200 ? "Đã thanh toán (giả lập). Tiền đã vào số dư tài khoản, hãy quay lại ứng dụng."
                     : "ORDER_EXPIRED".equals(code) ? "Lệnh nạp đã hết hạn, hãy tạo lệnh mới."
                     : "ALREADY_PAID".equals(code) ? "Lệnh nạp này đã được thanh toán."
                     : "Không thanh toán được lệnh nạp này.";
@@ -2995,7 +3131,8 @@ public class BridgeServer {
             return Map.entry(r.httpStatus, "{\"ok\":false,\"errorCode\":\"" + escapeJson(r.errorCode) + "\"}");
         }
         if (!r.duplicate) {
-            DatabaseManager.insertAdminAuditLog("payment-gateway", "GATEWAY", "ONLINE_TOPUP_PAID", r.order.studentId,
+            DatabaseManager.insertAdminAuditLog("payment-gateway", "GATEWAY",
+                    r.order.payee.isEmpty() ? "ONLINE_TOPUP_PAID" : "BANK_PAYMENT_PAID", r.order.studentId,
                     "Cổng thanh toán thử nghiệm báo đã thu " + DatabaseManager.formatVnd(r.order.amount)
                             + " cho lệnh " + r.order.orderId + " (" + m.group(3) + ")");
         }
@@ -3033,8 +3170,12 @@ public class BridgeServer {
         return (o.payee.isEmpty() ? "NAP " : "TT ") + o.orderId;
     }
 
+    private static String topUpDescription(DatabaseManager.TopUpOrder o) {
+        return (StudentAccount.isToCard(o.gatewayTxnId) ? "Chuyển từ tài khoản, lệnh " : "Nạp online, lệnh ") + o.orderId;
+    }
+
     private static String topUpCounterparty(DatabaseManager.TopUpOrder o) {
-        return o.gatewayTxnId.startsWith("BANK-") ? "Nạp từ tài khoản ngân hàng" : ONLINE_TOPUP_COUNTERPARTY;
+        return StudentAccount.isToCard(o.gatewayTxnId) ? "Số dư tài khoản" : o.gatewayTxnId.startsWith("BANK-") ? "Nạp từ tài khoản ngân hàng" : ONLINE_TOPUP_COUNTERPARTY;
     }
 
     static String topUpOrderJson(DatabaseManager.TopUpOrder o) {
@@ -3047,13 +3188,12 @@ public class BridgeServer {
                 + "\",\"payUrl\":\"" + (payPage.isEmpty() ? "" : payPage + escapeJson(o.orderId)) + "\"}";
     }
 
-    /** "pendingAmount" (paid, not yet on the card) and "unknownCount" fields for this student. */
+    /** "pendingAmount" (the account balance: paid, not on the card and not spent) and "unknownCount" fields for this student. */
     private static String topUpPendingFields(String sid) {
         long now = System.currentTimeMillis() / 1000L;
-        long pending = 0;
+        long pending = Math.max(0, StudentAccount.balance(sid));
         int unknown = 0;
         for (DatabaseManager.TopUpOrder o : DatabaseManager.listTopUpOrders(sid, null, 200, now)) {
-            if ("PAID".equals(o.status) || "APPLYING".equals(o.status)) pending += o.amount;
             if ("UNKNOWN".equals(o.status)) unknown++;
         }
         return "\"pendingAmount\":" + pending + ",\"unknownCount\":" + unknown;
@@ -3316,6 +3456,65 @@ public class BridgeServer {
         }
     }
 
+    /** The unit of the merchant list that collects the fees of FeeInvoices. */
+    private static final String FEE_MERCHANT = "FINANCE_FEES";
+
+    static String newAccountSalt() {
+        byte[] salt = new byte[16];
+        SECURE_RANDOM.nextBytes(salt);
+        return bytesToHex(salt);
+    }
+
+    /** The student's card on the phone confirms its wallet PIN once; from then on the account is paid with that PIN alone. */
+    static synchronized Map.Entry<Integer, String> activateAccountPin(String sid, String pinText) {
+        if (DatabaseManager.isCardGone(sid)) {
+            return posError(403, "CARD_NOT_ACTIVE", "Thẻ đã bị thu hồi hoặc hết hạn.");
+        }
+        if (!isCardOnReader() || !sid.equalsIgnoreCase(readerStudentId())) {
+            return posError(409, "CARD_NOT_ON_READER", "Hãy áp thẻ sinh viên của bạn vào điện thoại rồi thử lại.");
+        }
+        if (pinText == null || !pinText.matches(CARD_PIN_PATTERN)) {
+            return posError(400, "WALLET_PIN_REQUIRED", "Nhập PIN Ví gồm 6 chữ số.");
+        }
+        byte[] pin = pinText.getBytes(StandardCharsets.UTF_8);
+        try {
+            if (extractSw(transmitApdu(hexToBytes(SELECT_WALLET_HEX))) != 0x9000) {
+                return posError(502, "WALLET_NOT_AVAILABLE", "Không đọc được ví trên thẻ.");
+            }
+            int sw = verifyWalletPinOnCard(pin);
+            if ((sw & 0xFFF0) == 0x63C0 && sw != 0x63C0) {
+                return posError(403, "WALLET_PIN_WRONG", "PIN Ví không đúng, thẻ còn " + (sw & 0x0F) + " lần thử.");
+            }
+            if (sw != 0x9000) return posError(403, "WALLET_LOCKED", "Ví trên thẻ đang bị khóa.");
+            if (!StudentAccount.rememberPin(sid, pinText)) {
+                return posError(500, "DB_ERROR", "Máy chủ chưa lưu được. Hãy thử lại.");
+            }
+            DatabaseManager.insertAdminAuditLog(sid, "STUDENT", "ACCOUNT_PIN_SET", sid, "Dùng PIN Ví cho số dư tài khoản");
+            return Map.entry(200, "{\"ok\":true,\"message\":\"Từ nay thanh toán bằng số dư tài khoản chỉ cần PIN Ví.\"}");
+        } finally {
+            Arrays.fill(pin, (byte) 0);
+            if (isCardOnReader()) transmitApdu(hexToBytes(SELECT_CAMPUS_HEX));
+        }
+    }
+
+    /**
+     * Moves money from the account to the card on the phone. What does not reach the card stays in the account. Amount 0
+     * only finds out, from the card's log, what became of earlier transfers whose answer was lost.
+     */
+    static synchronized Map.Entry<Integer, String> moveAccountToCard(String sid, int amount, String walletPin) {
+        Map.Entry<Integer, String> opened = amount == 0 ? Map.entry(200, "")
+                : StudentAccount.openTransfer(sid, amount, System.currentTimeMillis() / 1000L);
+        if (opened.getKey() != 200) return opened;
+        try {
+            Map.Entry<Integer, String> r = claimTopUpOrders(sid, walletPin, opened.getValue());
+            // The money moved, so the card has just accepted this PIN
+            if (r.getKey() == 200 && r.getValue().contains("\"applied\":[{")) StudentAccount.rememberPin(sid, walletPin);
+            return r;
+        } finally {
+            StudentAccount.dropFailedTransfers(sid);
+        }
+    }
+
     private static int verifyWalletPinOnCard(byte[] pin) {
         return extractSw(transmitApdu(new CommandAPDU(0x80, 0x10, 0, 0, pin).getBytes()));
     }
@@ -3326,6 +3525,18 @@ public class BridgeServer {
      * lost the order becomes UNKNOWN; the next claim looks for its chip time in the wallet log before trying again.
      */
     static synchronized Map.Entry<Integer, String> claimTopUpOrders(String studentId, String walletPin) {
+        return claimTopUpOrders(studentId, walletPin, null);
+    }
+
+    private static List<DatabaseManager.TopUpOrder> paidOrders(String sid, String onlyOrderId, long now) {
+        if (onlyOrderId == null) return DatabaseManager.listTopUpOrders(sid, "PAID", 50, now);
+        DatabaseManager.TopUpOrder o = DatabaseManager.getTopUpOrder(onlyOrderId);
+        return o != null && "PAID".equals(o.status) ? List.of(o) : List.of();
+    }
+
+    /** onlyOrderId: put just this paid order on the card, "" none (only settle unknown ones); null puts all of them. */
+    private static synchronized Map.Entry<Integer, String> claimTopUpOrders(String studentId, String walletPin,
+                                                                            String onlyOrderId) {
         String sid = studentId == null ? "" : studentId.trim();
         long now = System.currentTimeMillis() / 1000L;
         List<String> applied = new ArrayList<>();
@@ -3336,7 +3547,7 @@ public class BridgeServer {
                     + "trên máy chủ, hãy liên hệ Quầy Tài vụ để cấp lại thẻ hoặc nhận hoàn tiền.", applied, -1, sid);
         }
         List<DatabaseManager.TopUpOrder> unknown = DatabaseManager.listTopUpOrders(sid, "UNKNOWN", 50, now);
-        List<DatabaseManager.TopUpOrder> paid = DatabaseManager.listTopUpOrders(sid, "PAID", 50, now);
+        List<DatabaseManager.TopUpOrder> paid = paidOrders(sid, onlyOrderId, now);
         if (unknown.isEmpty() && paid.isEmpty()) {
             return claimResult(200, "", "Không có khoản nào chờ nạp vào thẻ.", applied, -1, sid);
         }
@@ -3388,7 +3599,7 @@ public class BridgeServer {
                     if (found) {
                         String txRef = DatabaseManager.generateBankTxRef(sid, true, o.chipTs, o.amount);
                         DatabaseManager.recordReconciledTopUp(sid, o.amount, o.chipTs, txRef, topUpCounterparty(o),
-                                "Nạp online, lệnh " + o.orderId + " (đối soát nhật ký thẻ)");
+                                topUpDescription(o) + " (đối soát nhật ký thẻ)");
                         if (DatabaseManager.transitionTopUpOrder(o.orderId, "UNKNOWN", "APPLIED", 0, txRef, now)) {
                             reconciled = true;
                             applied.add("{\"orderId\":\"" + o.orderId + "\",\"amount\":" + o.amount
@@ -3401,7 +3612,7 @@ public class BridgeServer {
                         DatabaseManager.transitionTopUpOrder(o.orderId, "UNKNOWN", "PAID", 0, "", now);
                     }
                 }
-                paid = DatabaseManager.listTopUpOrders(sid, "PAID", 50, now);
+                paid = paidOrders(sid, onlyOrderId, now);
             }
 
             byte[] bal = transmitApdu(hexToBytes("8042000000"));
@@ -3466,7 +3677,7 @@ public class BridgeServer {
                     break;
                 }
                 String txRef = DatabaseManager.generateBankTxRef(sid, true, chipTs, o.amount);
-                DatabaseManager.recordWalletTransaction(sid, "CREDIT", o.amount, after, "Nạp online, lệnh " + o.orderId,
+                DatabaseManager.recordWalletTransaction(sid, "CREDIT", o.amount, after, topUpDescription(o),
                         chipTs, bytesToHex(sig), true, txRef, balance, topUpCounterparty(o));
                 DatabaseManager.updateCardWalletBalance(sid, after);
                 DatabaseManager.transitionTopUpOrder(o.orderId, "APPLYING", "APPLIED", 0, txRef, now);
@@ -3531,7 +3742,7 @@ public class BridgeServer {
             sb.append("<div class='note'>").append(expired
                     ? "Lệnh đã hết hạn, đừng chuyển tiền cho lệnh này nữa. Nếu bạn đã chuyển, tiền vẫn được ghi nhận khi ngân hàng báo có."
                     : "Đã nhận " + amount + ". " + (order.payee.isEmpty()
-                            ? "Quay lại ứng dụng và bấm &quot;Nạp vào thẻ&quot;." : "Thanh toán cho " + htmlEscape(order.payee) + " thành công."))
+                            ? "Tiền đã vào số dư tài khoản, hãy quay lại ứng dụng." : "Thanh toán cho " + htmlEscape(order.payee) + " thành công."))
                     .append("</div>");
             return sb.append("</div></body></html>").toString();
         }
@@ -3583,7 +3794,7 @@ public class BridgeServer {
             sb.append("<p>Không tìm thấy lệnh nạp.</p>");
         } else {
             sb.append("<dl><dt>Mã lệnh</dt><dd>").append(htmlEscape(order.orderId))
-                    .append("</dd><dt>Nội dung chuyển khoản</dt><dd>NAP ").append(htmlEscape(order.orderId))
+                    .append("</dd><dt>Nội dung chuyển khoản</dt><dd>").append(htmlEscape(transferContent(order)))
                     .append("</dd><dt>Số tiền</dt><dd>").append(htmlEscape(DatabaseManager.formatVnd(order.amount)))
                     .append("</dd><dt>Trạng thái</dt><dd>").append(htmlEscape(sandboxStatusLabel(order.status)))
                     .append("</dd></dl>");
@@ -5351,7 +5562,7 @@ public class BridgeServer {
         }
     }
 
-    private static String escapeJson(String s) {
+    static String escapeJson(String s) {
         if (s == null) return "";
         return s.replace("\\", "\\\\").replace("\"", "\\\"").replace("\n", "\\n").replace("\r", "");
     }

@@ -1043,10 +1043,42 @@ public class ApduClient {
                 + "\",\"amount\":" + amount + ",\"note\":\"" + escapeJsonString(note) + "\"}");
     }
 
-    /** Asks the bridge to put the paid orders on the student's own card on the reader, after the Wallet PIN. */
-    public HttpJsonResult claimTopUpOrders(String walletPin) {
-        return postJsonWithResult("/api/wallet/topup-orders/claim",
-                "{\"walletPin\":\"" + escapeJsonString(walletPin) + "\"}");
+    /** The balance the bridge keeps for the logged-in student, with its newest movements. */
+    public HttpJsonResult fetchAccount() {
+        return getJsonWithResult("/api/wallet/account");
+    }
+
+    /** Pays a merchant QR from the account. The same requestId sent again never pays twice. */
+    public HttpJsonResult payFromAccount(String merchantCode, long amount, String note, String walletPin, String requestId) {
+        return postJsonWithResult("/api/wallet/account/pay", "{\"merchantCode\":\"" + escapeJsonString(merchantCode)
+                + "\",\"amount\":" + amount + ",\"note\":\"" + escapeJsonString(note)
+                + "\",\"walletPin\":\"" + escapeJsonString(walletPin) + "\",\"requestId\":\"" + requestId + "\"}");
+    }
+
+    /** With the card on the phone: from then on the account is paid with the Wallet PIN alone. */
+    public HttpJsonResult activateAccountPin(String walletPin) {
+        return postJsonWithResult("/api/wallet/account/pin", "{\"walletPin\":\"" + escapeJsonString(walletPin) + "\"}");
+    }
+
+    /** Moves money from the account to the card on the phone; amount 0 only settles earlier moves with no answer. */
+    public HttpJsonResult moveAccountToCard(long amount, String walletPin) {
+        return postJsonWithResult("/api/wallet/account/to-card", "{\"amount\":" + amount
+                + ",\"walletPin\":\"" + escapeJsonString(walletPin) + "\"}");
+    }
+
+    /** Fees the finance office asks the logged-in student to pay. */
+    public HttpJsonResult fetchInvoices() {
+        return getJsonWithResult("/api/student/invoices");
+    }
+
+    public HttpJsonResult payInvoiceFromAccount(long invoiceId, String walletPin, String requestId) {
+        return postJsonWithResult("/api/student/invoices/account", "{\"invoiceId\":" + invoiceId
+                + ",\"walletPin\":\"" + escapeJsonString(walletPin) + "\",\"requestId\":\"" + requestId + "\"}");
+    }
+
+    /** The bank transfer order of an invoice; asking again gives the one still open. */
+    public HttpJsonResult createInvoiceTransfer(long invoiceId) {
+        return postJsonWithResult("/api/student/invoices/bank", "{\"invoiceId\":" + invoiceId + "}");
     }
 
     private static final String NO_SERVER_JSON = "{\"message\":\"Không kết nối được máy chủ. "

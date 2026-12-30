@@ -92,12 +92,12 @@
                         <TextView
                             android:layout_width="wrap_content"
                             android:layout_height="wrap_content"
-                            android:text="Số dư khả dụng"
+                            android:text="Số dư tài khoản"
                             android:textColor="#ECFDF5"
                             android:textSize="12sp" />
 
                         <TextView
-                            android:id="@+id/tvWalletBalance"
+                            android:id="@+id/tvAccountBalance"
                             android:layout_width="wrap_content"
                             android:layout_height="wrap_content"
                             android:layout_marginTop="2dp"
@@ -118,6 +118,37 @@
                         android:textColor="@color/white"
                         android:textSize="11sp"
                         app:backgroundTint="@color/glass_white" />
+                </LinearLayout>
+
+                <!-- Balance on the card -->
+                <LinearLayout
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="10dp"
+                    android:background="@drawable/bg_glass_pill"
+                    android:gravity="center_vertical"
+                    android:orientation="horizontal"
+                    android:paddingStart="14dp"
+                    android:paddingTop="10dp"
+                    android:paddingEnd="14dp"
+                    android:paddingBottom="10dp">
+
+                    <TextView
+                        android:layout_width="0dp"
+                        android:layout_height="wrap_content"
+                        android:layout_weight="1"
+                        android:text="Số dư trên thẻ"
+                        android:textColor="#ECFDF5"
+                        android:textSize="12sp" />
+
+                    <TextView
+                        android:id="@+id/tvWalletBalance"
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:text="0 đ"
+                        android:textColor="@color/white"
+                        android:textSize="18sp"
+                        android:textStyle="bold" />
                 </LinearLayout>
 
                 <TextView
@@ -193,7 +224,7 @@
                         <TextView
                             android:layout_width="wrap_content"
                             android:layout_height="wrap_content"
-                            android:text="Tiền vào (+)"
+                            android:text="Vào thẻ (+)"
                             android:textColor="#D1FAE5"
                             android:textSize="10sp" />
 
@@ -224,7 +255,7 @@
                         <TextView
                             android:layout_width="wrap_content"
                             android:layout_height="wrap_content"
-                            android:text="Tiền ra (-)"
+                            android:text="Trả bằng thẻ (-)"
                             android:textColor="#D1FAE5"
                             android:textSize="10sp" />
 
@@ -252,7 +283,7 @@
                         android:layout_width="0dp"
                         android:layout_height="42dp"
                         android:layout_weight="1"
-                        android:text="Làm mới số dư"
+                        android:text="Đọc số dư thẻ"
                         android:textColor="@color/emerald_700"
                         android:textSize="12sp"
                         app:backgroundTint="@color/white"
@@ -300,22 +331,20 @@
             </LinearLayout>
         </com.google.android.material.card.MaterialCardView>
 
-        <!-- Latest Receipt / RSA Proof Banner (tap for full bank receipt) -->
+        <!-- Fees of this student -->
         <com.google.android.material.card.MaterialCardView
-            android:id="@+id/cardWalletLastReceipt"
-            style="@style/Widget.SmartID.Card.Tinted"
+            android:id="@+id/cardInvoices"
+            style="@style/Widget.SmartID.Card"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:layout_marginTop="14dp"
-            android:clickable="true"
-            android:focusable="true"
             android:visibility="gone">
 
             <LinearLayout
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:orientation="vertical"
-                android:padding="14dp">
+                android:padding="18dp">
 
                 <LinearLayout
                     android:layout_width="match_parent"
@@ -323,45 +352,162 @@
                     android:gravity="center_vertical"
                     android:orientation="horizontal">
 
-                    <ImageView
-                        android:layout_width="18dp"
-                        android:layout_height="18dp"
-                        android:contentDescription="Đã xác thực"
-                        android:src="@drawable/ic_verified"
-                        app:tint="@color/emerald_600" />
+                    <LinearLayout
+                        android:layout_width="38dp"
+                        android:layout_height="38dp"
+                        android:background="@drawable/bg_icon_tile_violet"
+                        android:gravity="center">
+
+                        <ImageView
+                            android:layout_width="20dp"
+                            android:layout_height="20dp"
+                            android:contentDescription="Khoản cần nộp"
+                            android:src="@drawable/ic_school"
+                            app:tint="@color/brand_600" />
+                    </LinearLayout>
 
                     <TextView
-                        android:id="@+id/tvWalletLastReceiptTitle"
                         android:layout_width="0dp"
                         android:layout_height="wrap_content"
-                        android:layout_marginStart="8dp"
+                        android:layout_marginStart="12dp"
                         android:layout_weight="1"
-                        android:text="Giao dịch gần nhất"
-                        android:textColor="@color/slate_900"
-                        android:textSize="13sp"
-                        android:textStyle="bold" />
+                        android:text="Khoản cần nộp"
+                        android:textAppearance="@style/TextAppearance.SmartID.SectionTitle" />
                 </LinearLayout>
 
-                <TextView
-                    android:id="@+id/tvWalletLastReceiptDetail"
+                <LinearLayout
+                    android:id="@+id/llInvoices"
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
-                    android:layout_marginTop="6dp"
-                    android:textColor="@color/slate_700"
-                    android:textSize="12sp" />
-
-                <TextView
-                    android:id="@+id/tvWalletLastReceiptSig"
-                    android:layout_width="match_parent"
-                    android:layout_height="wrap_content"
-                    android:layout_marginTop="4dp"
-                    android:textColor="@color/emerald_700"
-                    android:textSize="11sp"
-                    android:visibility="gone" />
+                    android:layout_marginTop="8dp"
+                    android:orientation="vertical" />
             </LinearLayout>
         </com.google.android.material.card.MaterialCardView>
 
-        <!-- 2. Top-up at the finance counter (INS 0x40 needs the issuer key) -->
+        <!-- 3. Payment by merchant QR, from the account -->
+        <com.google.android.material.card.MaterialCardView
+            style="@style/Widget.SmartID.Card"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="14dp">
+
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:orientation="vertical"
+                android:padding="18dp">
+
+                <LinearLayout
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:gravity="center_vertical"
+                    android:orientation="horizontal">
+
+                    <LinearLayout
+                        android:layout_width="38dp"
+                        android:layout_height="38dp"
+                        android:background="@drawable/bg_icon_tile_amber"
+                        android:gravity="center">
+
+                        <ImageView
+                            android:layout_width="20dp"
+                            android:layout_height="20dp"
+                            android:contentDescription="Thanh toán dịch vụ"
+                            android:src="@drawable/ic_bolt"
+                            app:tint="@color/amber_600" />
+                    </LinearLayout>
+
+                    <LinearLayout
+                        android:layout_width="0dp"
+                        android:layout_height="wrap_content"
+                        android:layout_marginStart="12dp"
+                        android:layout_weight="1"
+                        android:orientation="vertical">
+
+                        <TextView
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:text="Thanh toán dịch vụ"
+                            android:textAppearance="@style/TextAppearance.SmartID.SectionTitle" />
+                    </LinearLayout>
+                </LinearLayout>
+
+                <com.google.android.material.button.MaterialButton
+                    android:id="@+id/btnScanPaymentQr"
+                    style="@style/Widget.SmartID.Button.Primary"
+                    android:layout_width="match_parent"
+                    android:layout_height="48dp"
+                    android:layout_marginTop="14dp"
+                    android:text="Quét mã QR thanh toán"
+                    app:backgroundTint="@color/amber_600"
+                    app:icon="@drawable/ic_nav_qr" />
+
+                <TextView
+                    android:id="@+id/tvSelectedMerchant"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="10dp"
+                    android:background="@drawable/bg_soft_panel"
+                    android:paddingStart="12dp"
+                    android:paddingTop="8dp"
+                    android:paddingEnd="12dp"
+                    android:paddingBottom="8dp"
+                    android:text="Quét mã QR tại căng-tin, nhà xe, thư viện… để biết đơn vị nhận tiền."
+                    android:textColor="@color/slate_700"
+                    android:textSize="12sp"
+                    android:textStyle="bold" />
+
+                <EditText
+                    android:id="@+id/etWalletDebitAmount"
+                    android:layout_width="match_parent"
+                    android:layout_height="48dp"
+                    android:layout_marginTop="10dp"
+                    android:background="@drawable/bg_input"
+                    android:enabled="false"
+                    android:hint="Số tiền (quét mã QR trước)"
+                    android:inputType="number"
+                    android:paddingStart="14dp"
+                    android:paddingEnd="14dp"
+                    android:textColor="@color/slate_900"
+                    android:textColorHint="@color/slate_400"
+                    android:textSize="14sp" />
+
+                <EditText
+                    android:id="@+id/etWalletDebitNote"
+                    android:layout_width="match_parent"
+                    android:layout_height="48dp"
+                    android:layout_marginTop="10dp"
+                    android:background="@drawable/bg_input"
+                    android:hint="Nội dung thanh toán (không bắt buộc)"
+                    android:inputType="textCapSentences"
+                    android:paddingStart="14dp"
+                    android:paddingEnd="14dp"
+                    android:textColor="@color/slate_900"
+                    android:textColorHint="@color/slate_400"
+                    android:textSize="14sp" />
+
+                <com.google.android.material.button.MaterialButton
+                    android:id="@+id/btnWalletDebit"
+                    style="@style/Widget.SmartID.Button.Primary"
+                    android:layout_width="match_parent"
+                    android:layout_height="48dp"
+                    android:layout_marginTop="12dp"
+                    android:enabled="false"
+                    android:text="Thanh toán"
+                    app:icon="@drawable/ic_lock" />
+
+                <com.google.android.material.button.MaterialButton
+                    android:id="@+id/btnBankPay"
+                    style="@style/Widget.SmartID.Button.Outline"
+                    android:layout_width="match_parent"
+                    android:layout_height="48dp"
+                    android:layout_marginTop="8dp"
+                    android:enabled="false"
+                    android:text="Chuyển khoản ngân hàng" />
+            </LinearLayout>
+        </com.google.android.material.card.MaterialCardView>
+
+        <!-- 2. Top-up of the account by bank transfer -->
         <com.google.android.material.card.MaterialCardView
             style="@style/Widget.SmartID.Card"
             android:layout_width="match_parent"
@@ -404,42 +550,9 @@
                         <TextView
                             android:layout_width="wrap_content"
                             android:layout_height="wrap_content"
-                            android:text="Nạp tiền vào ví"
+                            android:text="Nạp tiền vào tài khoản"
                             android:textAppearance="@style/TextAppearance.SmartID.SectionTitle" />
                     </LinearLayout>
-                </LinearLayout>
-
-                <!-- Paid online top-ups waiting to be written to the chip -->
-                <LinearLayout
-                    android:id="@+id/llTopUpPending"
-                    android:layout_width="match_parent"
-                    android:layout_height="wrap_content"
-                    android:layout_marginTop="12dp"
-                    android:background="@drawable/bg_soft_panel"
-                    android:backgroundTint="@color/emerald_50"
-                    android:gravity="center_vertical"
-                    android:orientation="horizontal"
-                    android:padding="12dp"
-                    android:visibility="gone">
-
-                    <TextView
-                        android:id="@+id/tvTopUpPendingAmount"
-                        android:layout_width="0dp"
-                        android:layout_height="wrap_content"
-                        android:layout_weight="1"
-                        android:text="Tiền chờ nạp vào thẻ"
-                        android:textColor="@color/emerald_700"
-                        android:textSize="13sp"
-                        android:textStyle="bold" />
-
-                    <com.google.android.material.button.MaterialButton
-                        android:id="@+id/btnClaimTopUp"
-                        style="@style/Widget.SmartID.Button.Primary"
-                        android:layout_width="wrap_content"
-                        android:layout_height="40dp"
-                        android:layout_marginStart="8dp"
-                        android:text="Nạp vào thẻ"
-                        android:textSize="12sp" />
                 </LinearLayout>
 
                 <TextView
@@ -455,7 +568,7 @@
                     android:layout_height="wrap_content"
                     android:layout_marginTop="4dp"
                     android:lineSpacingExtra="2dp"
-                    android:text="Tạo lệnh nạp, chuyển khoản theo mã VietQR, rồi đặt thẻ lên đầu đọc và bấm Nạp vào thẻ. Tiền chỉ vào ví sau khi máy chủ thấy khoản chuyển trên sao kê ngân hàng."
+                    android:text="Tạo lệnh nạp rồi chuyển khoản theo mã VietQR. Tiền tự vào số dư tài khoản khi máy chủ thấy khoản chuyển trên sao kê ngân hàng."
                     android:textColor="@color/slate_700"
                     android:textSize="12sp" />
 
@@ -586,13 +699,13 @@
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
                     android:layout_marginTop="8dp"
-                    android:text="Số dư tối đa trong ví là 50.000.000 đ. Quên PIN Ví hoặc ví bị khóa: mang thẻ đến quầy để cán bộ mở khóa."
+                    android:text="Quên PIN Ví hoặc ví bị khóa: mang thẻ đến quầy để cán bộ mở khóa."
                     android:textColor="@color/slate_500"
                     android:textSize="11sp" />
             </LinearLayout>
         </com.google.android.material.card.MaterialCardView>
 
-        <!-- 3. Payment by merchant QR (INS 0x41) -->
+        <!-- From the account to the card -->
         <com.google.android.material.card.MaterialCardView
             style="@style/Widget.SmartID.Card"
             android:layout_width="match_parent"
@@ -614,104 +727,125 @@
                     <LinearLayout
                         android:layout_width="38dp"
                         android:layout_height="38dp"
-                        android:background="@drawable/bg_icon_tile_amber"
+                        android:background="@drawable/bg_icon_tile_blue"
                         android:gravity="center">
 
                         <ImageView
                             android:layout_width="20dp"
                             android:layout_height="20dp"
-                            android:contentDescription="Thanh toán dịch vụ"
-                            android:src="@drawable/ic_bolt"
-                            app:tint="@color/amber_600" />
+                            android:contentDescription="Chuyển tiền sang thẻ"
+                            android:src="@drawable/ic_nav_card"
+                            app:tint="@color/brand_600" />
                     </LinearLayout>
 
-                    <LinearLayout
+                    <TextView
                         android:layout_width="0dp"
                         android:layout_height="wrap_content"
                         android:layout_marginStart="12dp"
                         android:layout_weight="1"
-                        android:orientation="vertical">
-
-                        <TextView
-                            android:layout_width="wrap_content"
-                            android:layout_height="wrap_content"
-                            android:text="Thanh toán dịch vụ"
-                            android:textAppearance="@style/TextAppearance.SmartID.SectionTitle" />
-                    </LinearLayout>
+                        android:text="Chuyển tiền sang thẻ"
+                        android:textAppearance="@style/TextAppearance.SmartID.SectionTitle" />
                 </LinearLayout>
 
-                <com.google.android.material.button.MaterialButton
-                    android:id="@+id/btnScanPaymentQr"
-                    style="@style/Widget.SmartID.Button.Primary"
-                    android:layout_width="match_parent"
-                    android:layout_height="48dp"
-                    android:layout_marginTop="14dp"
-                    android:text="Quét mã QR thanh toán"
-                    app:backgroundTint="@color/amber_600"
-                    app:icon="@drawable/ic_nav_qr" />
-
                 <TextView
-                    android:id="@+id/tvSelectedMerchant"
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
                     android:layout_marginTop="10dp"
-                    android:background="@drawable/bg_soft_panel"
-                    android:paddingStart="12dp"
-                    android:paddingTop="8dp"
-                    android:paddingEnd="12dp"
-                    android:paddingBottom="8dp"
-                    android:text="Quét mã QR tại căng-tin, nhà xe, thư viện… để biết đơn vị nhận tiền."
+                    android:lineSpacingExtra="2dp"
+                    android:text="Chuyển từ số dư tài khoản sang thẻ để chạm thẻ ở máy POS. Cần áp thẻ vào điện thoại. Thẻ giữ tối đa 50.000.000 đ."
                     android:textColor="@color/slate_700"
-                    android:textSize="12sp"
-                    android:textStyle="bold" />
+                    android:textSize="12sp" />
 
-                <EditText
-                    android:id="@+id/etWalletDebitAmount"
+                <com.google.android.material.textfield.TextInputLayout
                     android:layout_width="match_parent"
-                    android:layout_height="48dp"
+                    android:layout_height="wrap_content"
                     android:layout_marginTop="10dp"
-                    android:background="@drawable/bg_input"
-                    android:enabled="false"
-                    android:hint="Số tiền (quét mã QR trước)"
-                    android:inputType="number"
-                    android:paddingStart="14dp"
-                    android:paddingEnd="14dp"
-                    android:textColor="@color/slate_900"
-                    android:textColorHint="@color/slate_400"
-                    android:textSize="14sp" />
+                    android:hint="Số tiền chuyển (từ 10.000 đ)">
 
-                <EditText
-                    android:id="@+id/etWalletDebitNote"
-                    android:layout_width="match_parent"
-                    android:layout_height="48dp"
-                    android:layout_marginTop="10dp"
-                    android:background="@drawable/bg_input"
-                    android:hint="Nội dung thanh toán (không bắt buộc)"
-                    android:inputType="textCapSentences"
-                    android:paddingStart="14dp"
-                    android:paddingEnd="14dp"
-                    android:textColor="@color/slate_900"
-                    android:textColorHint="@color/slate_400"
-                    android:textSize="14sp" />
+                    <com.google.android.material.textfield.TextInputEditText
+                        android:id="@+id/etToCardAmount"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:inputType="number"
+                        android:maxLength="8" />
+                </com.google.android.material.textfield.TextInputLayout>
 
                 <com.google.android.material.button.MaterialButton
-                    android:id="@+id/btnWalletDebit"
+                    android:id="@+id/btnToCard"
                     style="@style/Widget.SmartID.Button.Primary"
                     android:layout_width="match_parent"
                     android:layout_height="48dp"
-                    android:layout_marginTop="12dp"
-                    android:enabled="false"
-                    android:text="Thanh toán"
-                    app:icon="@drawable/ic_lock" />
+                    android:layout_marginTop="10dp"
+                    android:text="Chuyển sang thẻ" />
 
                 <com.google.android.material.button.MaterialButton
-                    android:id="@+id/btnBankPay"
+                    android:id="@+id/btnCheckToCard"
                     style="@style/Widget.SmartID.Button.Outline"
                     android:layout_width="match_parent"
                     android:layout_height="48dp"
                     android:layout_marginTop="8dp"
-                    android:enabled="false"
-                    android:text="Chuyển khoản ngân hàng" />
+                    android:text="Đối soát lần chuyển bị mất kết nối"
+                    android:visibility="gone" />
+            </LinearLayout>
+        </com.google.android.material.card.MaterialCardView>
+
+        <!-- Movements of the account -->
+        <com.google.android.material.card.MaterialCardView
+            style="@style/Widget.SmartID.Card"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="14dp">
+
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:orientation="vertical"
+                android:padding="18dp">
+
+                <LinearLayout
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:gravity="center_vertical"
+                    android:orientation="horizontal">
+
+                    <LinearLayout
+                        android:layout_width="38dp"
+                        android:layout_height="38dp"
+                        android:background="@drawable/bg_icon_tile_green"
+                        android:gravity="center">
+
+                        <ImageView
+                            android:layout_width="20dp"
+                            android:layout_height="20dp"
+                            android:contentDescription="Giao dịch tài khoản"
+                            android:src="@drawable/ic_history"
+                            app:tint="@color/emerald_600" />
+                    </LinearLayout>
+
+                    <TextView
+                        android:layout_width="0dp"
+                        android:layout_height="wrap_content"
+                        android:layout_marginStart="12dp"
+                        android:layout_weight="1"
+                        android:text="Giao dịch tài khoản"
+                        android:textAppearance="@style/TextAppearance.SmartID.SectionTitle" />
+                </LinearLayout>
+
+                <TextView
+                    android:id="@+id/tvAccountEntriesEmpty"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="8dp"
+                    android:text="Chưa có giao dịch nào."
+                    android:textColor="@color/slate_500"
+                    android:textSize="12sp" />
+
+                <LinearLayout
+                    android:id="@+id/llAccountEntries"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="8dp"
+                    android:orientation="vertical" />
             </LinearLayout>
         </com.google.android.material.card.MaterialCardView>
 
@@ -759,7 +893,7 @@
                         <TextView
                             android:layout_width="wrap_content"
                             android:layout_height="wrap_content"
-                            android:text="Lịch sử giao dịch"
+                            android:text="Giao dịch trên thẻ"
                             android:textAppearance="@style/TextAppearance.SmartID.SectionTitle" />
                     </LinearLayout>
 
