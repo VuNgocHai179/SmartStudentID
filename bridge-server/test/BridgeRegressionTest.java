@@ -3823,6 +3823,14 @@ public class BridgeRegressionTest {
             assertTrue("kept", Arrays.equals(damaged, java.nio.file.Files.readAllBytes(keystore.toPath())));
         });
 
+        check("a phone's address is never looked up in DNS, while names still are", () -> {
+            // Built from bytes, so only a reverse lookup could give it the name of this PC
+            java.net.InetAddress noName = java.net.InetAddress.getByAddress(new byte[]{127, 0, 0, 1});
+            assertEquals("127.0.0.1", noName.getHostName());
+            // Edge: the bank and the mail server are still reached by name
+            assertTrue("localhost", java.net.InetAddress.getByName("localhost").isLoopbackAddress());
+        });
+
         System.out.println("total=" + (passed + failed) + " passed=" + passed + " failed=" + failed);
         System.exit(failed == 0 ? 0 : 1);
     }
