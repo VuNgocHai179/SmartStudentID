@@ -3830,6 +3830,20 @@ public class BridgeRegressionTest {
             // Edge: the bank and the mail server are still reached by name
             assertTrue("localhost", java.net.InetAddress.getByName("localhost").isLoopbackAddress());
         });
+        check("a card issued in the virtual wallet is on the phone, as the message says, and the phone sees a new tap", () -> {
+            newCard("123456", false);
+            exec("DELETE FROM cards WHERE student_id = '" + SID + "'");
+            BridgeServer.cardWait("PHONE", "START", "Đăng nhập");
+            long before = field("tapEventId").getLong(null);
+            Thread.sleep(5);
+            assertHas(issueTo("VIRTUAL", "Nguyễn Văn An", "15/08/2003", ""), "200|", "chạm vào điện thoại");
+            assertHas(http("GET", "/api/status", null, null), "\"cardSlot\":\"PHONE\"", "\"activeStudentId\":\"" + SID + "\"");
+            assertTrue("new tap", field("tapEventId").getLong(null) > before);
+            assertHas(http("GET", "/api/simulator/cards", null, null), "\"waits\":{}");
+            // Edge: a card written again at the counter stays there
+            assertHas(reissue(SID), "200|");
+            assertHas(http("GET", "/api/status", null, null), "\"cardSlot\":\"COUNTER\"");
+        });
         check("the PIN status tells a card the counter locked from one locked by wrong PINs", () -> {
             newCard("123456", false);
             mount(SID, INFO);
@@ -3841,6 +3855,12 @@ public class BridgeRegressionTest {
             for (int i = 0; i < 3; i++) apdu("8010000006303030303030");
             sync();
             assertHas(http("GET", path, null, null), "\"cardStatus\":\"PIN_LOCKED\"", "\"lockedAtCounter\":false");
+        });
+        check("the library counter page does not ask for a PIN to return a book", () -> {
+            String page = WebPages.console();
+            String kiosk = between(page, "id='tab-kiosk'", "</section>");
+            assertHas(kiosk, "Bấm Mượn hoặc Trả");
+            assertTrue("no PIN step", !kiosk.contains("nhập mã PIN thẻ") && !kiosk.contains("VERIFY PIN"));
         });
 
         System.out.println("total=" + (passed + failed) + " passed=" + passed + " failed=" + failed);

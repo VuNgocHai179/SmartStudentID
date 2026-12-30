@@ -3914,6 +3914,11 @@ public class BridgeServer {
         }
         DatabaseManager.insertAdminAuditLog(actor, role, "ISSUE_CARD", sid,
                 "Phát hành thẻ mới: " + sid + " (" + fullName + ")");
+        if (ISSUE_TARGET_VIRTUAL.equals(where)) {
+            // The student logs in with it next. Before the new tap id, so the phone never takes it for a counter tap
+            virtualCardSlot = SLOT_PHONE;
+            cardWaits.remove(SLOT_PHONE);
+        }
         tapEventId = System.currentTimeMillis();
         return adminCardResult(200, "Đã phát hành thẻ cho " + fullName + " (" + sid + ")"
                 + (ISSUE_TARGET_VIRTUAL.equals(where) ? " lên thẻ ảo mới, thẻ đang được chạm vào điện thoại trong Ví thẻ ảo" : " lên thẻ trắng trên đầu đọc PC/SC")
