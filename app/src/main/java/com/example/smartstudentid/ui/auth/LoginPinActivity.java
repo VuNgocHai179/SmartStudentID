@@ -418,7 +418,7 @@ public class LoginPinActivity extends BaseSecureActivity {
                         return LoginAttemptOutcome.cardNotReached(pinResp.connectionError());
                     }
                     if (!pinResp.isSuccess()) {
-                        return new LoginAttemptOutcome(false, pinResp, null, false, null, null, challengeOk);
+                        return LoginAttemptOutcome.pinRefused(client, pinResp, challengeOk);
                     }
                     if (needChallenge) {
                         RsaCardVerifier.VerificationResult vr = rsaCardVerifier.performChallengeResponse(sid);
@@ -471,7 +471,7 @@ public class LoginPinActivity extends BaseSecureActivity {
                         refreshSessionUiState();
                         CardResponse resp = outcome.pinResponse;
                         if (resp != null && resp.isCardLocked()) {
-                            showMainFeedback(PIN_LOCKED_MESSAGE);
+                            showMainFeedback(outcome.lockedMessage);
                         } else {
                             showMainFeedback("Xác thực thẻ thất bại hoặc thẻ trên đầu đọc không khớp. Vui lòng đăng nhập lại.");
                         }
@@ -525,7 +525,7 @@ public class LoginPinActivity extends BaseSecureActivity {
                 return LoginAttemptOutcome.cardNotReached(pinResp.connectionError());
             }
             if (!pinResp.isSuccess()) {
-                return new LoginAttemptOutcome(false, pinResp, null, false, null, null, challengeOk);
+                return LoginAttemptOutcome.pinRefused(client, pinResp, challengeOk);
             }
             if (needChallenge) {
                 String targetSid = client.fetchActiveReaderStudentId();
@@ -599,7 +599,7 @@ public class LoginPinActivity extends BaseSecureActivity {
                     rsaChallengePassed = false;
                     dialog.dismiss();
                     refreshSessionUiState();
-                    showMainFeedback(PIN_LOCKED_MESSAGE);
+                    showMainFeedback(outcome.lockedMessage);
                 } else {
                     int tries = resp != null ? resp.getRemainingPinTries() : -1;
                     tvError.setText(tries >= 0 ? "Mã PIN không đúng • Còn " + tries + " lần thử"
@@ -609,9 +609,6 @@ public class LoginPinActivity extends BaseSecureActivity {
         });
     }
 
-    private static final String PIN_LOCKED_MESSAGE = "Thẻ đã bị khóa do nhập sai PIN 3 lần. Chạm vào thẻ, chọn "
-            + "\"Quên mã PIN?\" để tự đặt lại bằng mã gửi về email, hoặc mang thẻ đến quầy quản trị để cán bộ mở khóa.";
-
     private String formatBlockedCardMessage(String status) {
         if ("REVOKED".equalsIgnoreCase(status)) {
             return "Thẻ sinh viên này đã bị thu hồi. Vui lòng liên hệ Phòng Đào tạo / Quản trị viên.";
@@ -619,7 +616,7 @@ public class LoginPinActivity extends BaseSecureActivity {
         if ("EXPIRED".equalsIgnoreCase(status)) {
             return "Thẻ sinh viên này đã hết hạn sử dụng. Vui lòng liên hệ Phòng Đào tạo để gia hạn.";
         }
-        return PIN_LOCKED_MESSAGE;
+        return PinStatusCheck.PIN_LOCKED_MESSAGE;
     }
 
     private void showMainFeedback(String message) {
@@ -764,6 +761,18 @@ public class LoginPinActivity extends BaseSecureActivity {
         final boolean challengeVerified;
         /** Set when the card or server could not be reached: nothing was decided, so the saved session is kept. */
         String cardNotReachedError;
+        /** Why the card is locked and what to do, when it refused the PIN for that. */
+        String lockedMessage;
+
+        /** Asks the bridge why a locked card is locked, so call it off the main thread. */
+        static LoginAttemptOutcome pinRefused(ApduClient client, CardResponse pinResp, boolean challengeOk) {
+            LoginAttemptOutcome outcome = new LoginAttemptOutcome(false, pinResp, null, false, null, null, challengeOk);
+            if (pinResp.isCardLocked()) {
+                outcome.lockedMessage = PinStatusCheck.lockedMessage(
+                        client.fetchCardPinStatus(client.fetchActiveReaderStudentId()));
+            }
+            return outcome;
+        }
 
         static LoginAttemptOutcome cardNotReached(String message) {
             LoginAttemptOutcome outcome = new LoginAttemptOutcome(false, null, null, false, null, null, false);

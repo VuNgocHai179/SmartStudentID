@@ -821,7 +821,9 @@ public class BridgeServer {
                 sendJson(exchange, 404, "{\"error\":\"CARD_NOT_FOUND\"}");
                 return;
             }
-            sendJson(exchange, 200, json);
+            boolean atCounter = isActiveReaderCard && json.contains("\"cardStatus\":\"PIN_LOCKED\"")
+                    && readerCardLockedAtCounter(studentId.trim());
+            sendJson(exchange, 200, json.substring(0, json.length() - 1) + ",\"lockedAtCounter\":" + atCounter + "}");
         });
 
         server.createContext("/api/cards/pin-changed", exchange -> {
@@ -4249,6 +4251,15 @@ public class BridgeServer {
      */
     private static Map.Entry<Integer, String> pinResetCardError(String sid) {
         return cardProofError(sid, WALLET_COUNTER_LOCK_MESSAGE);
+    }
+
+    /**
+     * True when the counter locked the card on the reader, so the student cannot reset its PIN. The DB has one flag for
+     * this and for a PIN blocked by wrong tries; the card itself knows which it is.
+     */
+    private static boolean readerCardLockedAtCounter(String sid) {
+        Map.Entry<Integer, String> refusal = pinResetCardError(sid);
+        return refusal != null && "CARD_ADMIN_LOCKED".equals(extractJsonString(refusal.getValue(), "errorCode"));
     }
 
     /** As pinResetCardError, with the refusal to show for a card the counter locked. */

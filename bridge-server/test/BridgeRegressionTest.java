@@ -3830,6 +3830,18 @@ public class BridgeRegressionTest {
             // Edge: the bank and the mail server are still reached by name
             assertTrue("localhost", java.net.InetAddress.getByName("localhost").isLoopbackAddress());
         });
+        check("the PIN status tells a card the counter locked from one locked by wrong PINs", () -> {
+            newCard("123456", false);
+            mount(SID, INFO);
+            String path = "/api/cards/pin-status?studentId=" + SID;
+            assertHas(http("GET", path, null, null), "\"cardStatus\":\"ACTIVE\"", "\"lockedAtCounter\":false");
+            assertHas(puk(cardPuk(), "LOCK"), "200|");
+            assertHas(http("GET", path, null, null), "\"cardStatus\":\"PIN_LOCKED\"", "\"lockedAtCounter\":true");
+            assertHas(puk(cardPuk(), "UNBLOCK"), "200|");
+            for (int i = 0; i < 3; i++) apdu("8010000006303030303030");
+            sync();
+            assertHas(http("GET", path, null, null), "\"cardStatus\":\"PIN_LOCKED\"", "\"lockedAtCounter\":false");
+        });
 
         System.out.println("total=" + (passed + failed) + " passed=" + passed + " failed=" + failed);
         System.exit(failed == 0 ? 0 : 1);

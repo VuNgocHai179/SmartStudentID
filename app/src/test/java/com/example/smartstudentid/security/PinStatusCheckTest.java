@@ -46,6 +46,21 @@ public class PinStatusCheckTest {
     }
 
     @Test
+    public void aCardLockedAtTheCounterIsSentThereAndNotToThePinReset() {
+        String locked = "{\"cardStatus\":\"PIN_LOCKED\",\"mustChangePin\":false,\"lockedAtCounter\":";
+        String counter = PinStatusCheck.lockedMessage(new ApduClient.HttpJsonResult(200, locked + "true}"));
+        assertTrue(counter, counter.contains("quầy") && !counter.contains("Quên mã PIN"));
+        assertEquals(PinStatusCheck.PIN_LOCKED_MESSAGE,
+                PinStatusCheck.lockedMessage(new ApduClient.HttpJsonResult(200, locked + "false}")));
+        // Edge: an older bridge, no network or an unreadable answer
+        assertEquals(PinStatusCheck.PIN_LOCKED_MESSAGE,
+                PinStatusCheck.lockedMessage(new ApduClient.HttpJsonResult(200, body(false, "PIN_LOCKED"))));
+        assertEquals(PinStatusCheck.PIN_LOCKED_MESSAGE, PinStatusCheck.lockedMessage(null));
+        assertEquals(PinStatusCheck.PIN_LOCKED_MESSAGE,
+                PinStatusCheck.lockedMessage(new ApduClient.HttpJsonResult(200, "<html>")));
+    }
+
+    @Test
     public void blockedCardsAreReported() {
         for (String status : new String[]{"REVOKED", "EXPIRED", "PIN_LOCKED"}) {
             assertEquals(status, check(200, body(false, status), "246810").blockedStatus);
