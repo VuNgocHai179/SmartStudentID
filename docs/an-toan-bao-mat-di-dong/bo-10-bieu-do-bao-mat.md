@@ -342,7 +342,7 @@ Vị trí sử dụng: Slide 13, Chương 4.
 Chú thích dưới hình: Hình 8. Kiểm soát an toàn số dư, cô lập tường lửa và xác thực chữ ký hai chiều trên Phân hệ Ví điện tử.
 
 An toàn: chặn số tiền bằng 0 hoặc âm, chống tràn số học, giữ trần số dư 50 triệu đồng, trừ/cộng tiền trong giao dịch nguyên tử và gắn cảnh báo "Chưa đồng bộ máy chủ" khi điện thoại mất mạng.
-Bảo mật: tách biệt hoàn toàn khỏi thẻ sinh viên bằng tường lửa trên chip; mọi giao dịch trừ tiền đều đòi hỏi nhập lại PIN ví riêng; chặn mọi lệnh nạp tiền điện thoại gửi thẳng xuống chip; nạp online chỉ ghi vào chip khi cổng thanh toán đã gửi thông báo có chữ ký HMAC, đúng một lần và đúng thẻ của chủ lệnh; thẻ vật lý chỉ nạp khi có chữ ký nhà phát hành phủ lên thử thách một lần.
+Bảo mật: tách biệt hoàn toàn khỏi thẻ sinh viên bằng tường lửa trên chip; mọi giao dịch trừ tiền trên thẻ đều đòi hỏi nhập lại PIN ví riêng; trả bằng số dư tài khoản cũng cần PIN ví, do máy chủ kiểm và khóa sau 5 lần sai; chặn mọi lệnh nạp tiền điện thoại gửi thẳng xuống chip; nạp online chỉ ghi vào chip khi cổng thanh toán đã gửi thông báo có chữ ký HMAC, đúng một lần và đúng thẻ của chủ lệnh; thẻ vật lý chỉ nạp khi có chữ ký nhà phát hành phủ lên thử thách một lần.
 
 ```mermaid
 %%{init: {"fontFamily": "'Times New Roman', Times, serif", "themeVariables": {"fontFamily": "'Times New Roman', Times, serif"}, "sequence": {"actorFontFamily": "'Times New Roman', Times, serif", "noteFontFamily": "'Times New Roman', Times, serif", "messageFontFamily": "'Times New Roman', Times, serif"}}}%%
@@ -353,7 +353,7 @@ sequenceDiagram
     participant SRV as Máy chủ & CSDL
     participant WAL as Phân hệ Ví điện tử (Chip)
 
-    Note over SV,WAL: Luồng 1: Thanh toán an toàn và bảo mật trên điện thoại
+    Note over SV,WAL: Luồng 1: Trả bằng số dư trên thẻ (máy POS)
     SV->>WAL: Xác thực PIN ví riêng (Cờ cho phép dùng đúng 1 giao dịch)
     alt Sai PIN đủ 3 lần
         WAL-->>SV: Khóa ví, không thực hiện trừ tiền
@@ -377,7 +377,7 @@ sequenceDiagram
         SRV-->>SV: Chặn tại cổng kiểm soát máy chủ (chỉ nhà phát hành được ghi tiền)
     end
 
-    Note over SV,WAL: Luồng 3: Nạp online qua cổng thanh toán thử nghiệm
+    Note over SV,WAL: Luồng 3: Nạp vào số dư tài khoản, rồi chuyển sang thẻ khi cần
     SV->>SRV: Tạo lệnh nạp bằng phiên sinh viên (số tiền hợp lệ, tối đa 3 lệnh chờ)
     SRV-->>SV: Mã lệnh ngẫu nhiên 12 ký tự, hạn 15 phút
     SV->>GW: Thanh toán trên trang cổng thử nghiệm
@@ -385,15 +385,26 @@ sequenceDiagram
     alt Chữ ký sai, quá hạn, sai số tiền hoặc trùng mã giao dịch
         SRV-->>GW: Từ chối, lệnh giữ nguyên trạng thái
     else Hợp lệ
-        SRV->>SRV: Ghi lệnh Đã thanh toán và nhật ký kiểm toán
+        SRV->>SRV: Cộng số dư tài khoản, ghi nhật ký kiểm toán
     end
-    SV->>SRV: Đặt đúng thẻ của mình lên đầu đọc, nhập PIN ví, bấm Nạp vào thẻ
+    SV->>SRV: Chọn Chuyển sang thẻ, đặt đúng thẻ của mình, nhập PIN ví
     SRV->>WAL: PIN ví, thử thách một lần và lệnh nạp kèm chữ ký nhà phát hành
     alt Mất phản hồi giữa chừng
         SRV->>WAL: Lần sau đọc nhật ký chip để đối soát, không nạp đôi
     else Biên lai hợp lệ
         WAL-->>SRV: Biên lai 13 byte đã ký số
-        SRV->>SRV: Đánh dấu Đã nạp và ghi sao kê
+        SRV->>SRV: Trừ số dư tài khoản, đánh dấu Đã chuyển và ghi sao kê
+    end
+
+    Note over SV,WAL: Luồng 4: Trả mã QR và đơn thu bằng số dư tài khoản, không cần thẻ
+    SV->>SRV: Mã đơn hoặc đơn vị thu, số tiền, PIN ví và mã yêu cầu
+    alt PIN ví sai (đủ 5 lần thì khóa tới khi thẻ xác nhận lại)
+        SRV-->>SV: Từ chối, số dư tài khoản giữ nguyên
+    else Mã yêu cầu đã xử lý
+        SRV-->>SV: Trả lại kết quả cũ, không trừ lần hai
+    else Hợp lệ và đủ số dư
+        SRV->>SRV: Trừ tài khoản và đóng đơn trong một giao dịch CSDL
+        SRV-->>SV: Đã trả, số dư tài khoản còn lại
     end
 ```
 
