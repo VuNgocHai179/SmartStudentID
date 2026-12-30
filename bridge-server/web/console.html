@@ -355,7 +355,7 @@
         <button class='btn-soft' onclick='refreshLibraryKiosk()'>Làm mới</button>
       </div>
       <div class='toolbar'>
-        <div class='panel-sub'>Bấm Mượn: sinh viên chỉ cần đặt thẻ lên đầu đọc ở quầy. Bấm Trả: đặt thẻ rồi nhập mã PIN thẻ.</div>
+        <div class='panel-sub'>Bấm Mượn hoặc Trả, sinh viên chỉ cần đặt thẻ lên đầu đọc ở quầy, không cần mã PIN.</div>
       </div>
       <div class='table-wrap'><table><thead><tr><th>Mã</th><th>Sách</th><th>Trạng thái</th><th>Chữ ký RSA</th><th>Đầu đọc</th></tr></thead>
       <tbody id='kioskBooksBody'></tbody></table></div>
@@ -367,10 +367,9 @@
       </div>
       <div class='step-row'>
         <span class='step-chip'>1. SELECT</span>
-        <span class='step-chip'>2. VERIFY PIN</span>
-        <span class='step-chip'>3. INS 0x31/32</span>
-        <span class='step-chip'>4. RSA-1024</span>
-        <span class='step-chip'>5. INS 0x30</span>
+        <span class='step-chip'>2. INS 0x31/32</span>
+        <span class='step-chip'>3. RSA-1024</span>
+        <span class='step-chip'>4. INS 0x30</span>
       </div>
       <div id='kioskResultBanner' class='kiosk-banner'></div>
       <pre id='kioskApduLog'>Sẵn sàng quẹt thẻ. Chọn một cuốn sách để thực hiện giao dịch.</pre>
