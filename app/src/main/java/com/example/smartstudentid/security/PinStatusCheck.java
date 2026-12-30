@@ -12,6 +12,10 @@ public final class PinStatusCheck {
 
     static final String UNREADABLE = "Chưa kiểm tra được trạng thái thẻ trên máy chủ nên chưa thể đăng nhập. "
             + "Hãy kiểm tra kết nối rồi thử lại.";
+    public static final String PIN_LOCKED_MESSAGE = "Thẻ đã bị khóa do nhập sai PIN 3 lần. Chạm vào thẻ, chọn "
+            + "\"Quên mã PIN?\" để tự đặt lại bằng mã gửi về email, hoặc mang thẻ đến quầy quản trị để cán bộ mở khóa.";
+    static final String COUNTER_LOCKED_MESSAGE = "Thẻ đang bị khóa tại quầy nên không tự đặt lại PIN được. "
+            + "Hãy mang thẻ đến quầy Tài vụ để cán bộ mở khóa.";
 
     /** Set when the status could not be read: show it and do not log in. */
     public final String error;
@@ -23,6 +27,22 @@ public final class PinStatusCheck {
         this.error = error;
         this.mustChangePin = mustChangePin;
         this.blockedStatus = blockedStatus;
+    }
+
+    /**
+     * What to tell the student when the card refuses every PIN: the card answers the same after 3 wrong PINs and after
+     * the counter locked it, but only the first can be reset in the app. Without a readable answer, the first is assumed.
+     */
+    public static String lockedMessage(ApduClient.HttpJsonResult response) {
+        if (response != null && response.isOk()) {
+            try {
+                JsonObject body = JsonParser.parseString(response.body).getAsJsonObject();
+                if (body.has("lockedAtCounter") && body.get("lockedAtCounter").getAsBoolean()) return COUNTER_LOCKED_MESSAGE;
+            } catch (RuntimeException ignored) {
+                // Not JSON
+            }
+        }
+        return PIN_LOCKED_MESSAGE;
     }
 
     /** typedPin is the PIN the card just accepted: the default one must be changed whatever the bridge says. */
