@@ -1,0 +1,56 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Cover art: a speed gauge near its limit -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:aapt="http://schemas.android.com/aapt"
+    android:width="120dp"
+    android:height="168dp"
+    android:viewportWidth="120"
+    android:viewportHeight="168">
+    <path android:pathData="M0,0h120v168h-120z">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:endColor="#7C2D12"
+                android:endX="120"
+                android:endY="168"
+                android:startColor="#F97316"
+                android:startX="0"
+                android:startY="0"
+                android:type="linear" />
+        </aapt:attr>
+    </path>
+    <path
+        android:fillColor="#FFFFFF"
+        android:fillAlpha="0.08"
+        android:pathData="M12,122a48,48 0 1 0 96,0a48,48 0 1 0 -96,0z" />
+    <path
+        android:strokeColor="#FED7AA"
+        android:strokeWidth="8"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round"
+        android:pathData="M26,130a36,36 0 0 1 17,-38" />
+    <path
+        android:strokeColor="#FDBA74"
+        android:strokeWidth="8"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round"
+        android:pathData="M50,89a36,36 0 0 1 22,1" />
+    <path
+        android:strokeColor="#FFFFFF"
+        android:strokeWidth="8"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round"
+        android:pathData="M79,94a36,36 0 0 1 15,36" />
+    <path
+        android:fillColor="#451A03"
+        android:pathData="M56,124l28,-22l-22,28z" />
+    <path
+        android:fillColor="#451A03"
+        android:pathData="M52,127a7,7 0 1 0 14,0a7,7 0 1 0 -14,0z" />
+    <path
+        android:fillColor="#FDBA74"
+        android:pathData="M56.4,127a2.6,2.6 0 1 0 5.2,0a2.6,2.6 0 1 0 -5.2,0z" />
+    <path
+        android:fillColor="#FED7AA"
+        android:fillAlpha="0.85"
+        android:pathData="M40,138h10v8h-10zM55,140h10v6h-10zM70,136h10v10h-10z" />
+</vector>

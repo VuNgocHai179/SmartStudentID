@@ -1,0 +1,60 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Cover art: a smart card with its chip under coffee steam -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:aapt="http://schemas.android.com/aapt"
+    android:width="120dp"
+    android:height="168dp"
+    android:viewportWidth="120"
+    android:viewportHeight="168">
+    <path android:pathData="M0,0h120v168h-120z">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:endColor="#172554"
+                android:endX="120"
+                android:endY="168"
+                android:startColor="#2563EB"
+                android:startX="0"
+                android:startY="0"
+                android:type="linear" />
+        </aapt:attr>
+    </path>
+    <path
+        android:fillColor="#FFFFFF"
+        android:fillAlpha="0.06"
+        android:pathData="M64,84a40,40 0 1 0 80,0a40,40 0 1 0 -80,0z" />
+    <path
+        android:strokeColor="#BFDBFE"
+        android:strokeWidth="2.6"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round"
+        android:pathData="M48,94c-6,-6 6,-9 0,-16M60,94c-6,-6 6,-9 0,-16M72,94c-6,-6 6,-9 0,-16" />
+    <path
+        android:fillColor="#0B1B4D"
+        android:fillAlpha="0.45"
+        android:pathData="M26,102h68a6,6 0 0 1 6,6v34a6,6 0 0 1 -6,6h-68a6,6 0 0 1 -6,-6v-34a6,6 0 0 1 6,-6z" />
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M24,99h68a6,6 0 0 1 6,6v34a6,6 0 0 1 -6,6h-68a6,6 0 0 1 -6,-6v-34a6,6 0 0 1 6,-6z" />
+    <path
+        android:fillColor="#FBBF24"
+        android:pathData="M29,109h12a3,3 0 0 1 3,3v8a3,3 0 0 1 -3,3h-12a3,3 0 0 1 -3,-3v-8a3,3 0 0 1 3,-3z" />
+    <path
+        android:strokeColor="#92400E"
+        android:strokeWidth="1.2"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round"
+        android:pathData="M26,113.66666666666667h6v4.666666666666667h-6M44,113.66666666666667h-6v4.666666666666667h6M35,109v4.666666666666667M35,123v-4.666666666666667M32,113.66666666666667h6M32,118.33333333333333h6" />
+    <path
+        android:fillColor="#93C5FD"
+        android:pathData="M27.5,131h37a1.5,1.5 0 0 1 1.5,1.5v0a1.5,1.5 0 0 1 -1.5,1.5h-37a1.5,1.5 0 0 1 -1.5,-1.5v0a1.5,1.5 0 0 1 1.5,-1.5z" />
+    <path
+        android:fillColor="#BFDBFE"
+        android:pathData="M27.5,137h23a1.5,1.5 0 0 1 1.5,1.5v0a1.5,1.5 0 0 1 -1.5,1.5h-23a1.5,1.5 0 0 1 -1.5,-1.5v0a1.5,1.5 0 0 1 1.5,-1.5z" />
+    <path
+        android:fillColor="#2563EB"
+        android:pathData="M81,133a5,5 0 1 0 10,0a5,5 0 1 0 -10,0z" />
+    <path
+        android:fillColor="#F97316"
+        android:fillAlpha="0.85"
+        android:pathData="M75,133a5,5 0 1 0 10,0a5,5 0 1 0 -10,0z" />
+</vector>
