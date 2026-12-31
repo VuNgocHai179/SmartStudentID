@@ -142,7 +142,7 @@ Cán bộ Tài vụ hoặc Quản trị đặt một khoản thu lên máy POS t
 ### Mật khẩu quản trị mặc định
 
 1. Tài khoản `admin` / `admin123` dùng được ngay mà không bị ép đổi. Khi triển khai phải đổi mật khẩu này trước khi đưa máy chủ vào mạng, vì ai biết mật khẩu mặc định cũng vào được Web Console với toàn quyền.
-2. Tài khoản `dev` / `dev123` cũng dùng được ngay và đọc được toàn bộ CSDL, kể cả `default_pin`. Phải đổi mật khẩu hoặc khóa tài khoản này khi triển khai.
+2. Tài khoản `dev` / `dev123` cũng dùng được ngay và đọc được toàn bộ CSDL (PUK, ngày sinh, email, ảnh và khóa QR chỉ hiện dạng đã mã hóa). Phải đổi mật khẩu hoặc khóa tài khoản này khi triển khai.
 3. Vai trò Quản trị vẫn làm được mọi việc của cán bộ khác. Nhật ký kiểm toán nằm chung SQLite, chưa chống sửa.
 
 ### Nạp tiền online
@@ -161,7 +161,7 @@ Cán bộ Tài vụ hoặc Quản trị đặt một khoản thu lên máy POS t
 
 ### Lưu trữ khóa trên máy chủ và khác biệt của thẻ ảo
 
-1. `default_pin` lưu dạng rõ trong bảng `cards` của `smartcard.db`; khóa niêm phong PUK nằm cạnh CSDL trong `card-secret.properties`, nên ai đọc được cả thư mục `bridge-server/data` vẫn mở được PUK, và mất tệp này thì mọi PUK đã lưu không mở được nữa; `session_secret` lưu dạng rõ trong `attendance_sessions`; khóa phát hành lưu dạng tệp `bridge-server/data/issuer-rsa.properties` không qua HSM.
+1. `smartcard.db` không mã hóa cả tệp: PUK, ngày sinh, email, ảnh và khóa QR điểm danh được niêm phong bằng AES-256-GCM, còn họ tên, lớp, số dư và giao dịch là dạng rõ. CSDL không lưu PIN của thẻ. Khóa niêm phong nằm cạnh CSDL trong `card-secret.properties`, nên ai đọc được cả thư mục `bridge-server/data` vẫn mở được các dữ liệu này, và mất tệp này thì mọi PUK, ngày sinh, email, ảnh đã lưu không mở được nữa; khóa phát hành lưu dạng tệp `bridge-server/data/issuer-rsa.properties` không qua HSM.
 2. Tệp `.eeprom.properties` của thẻ ảo lưu rõ `campus.aesKey`, `campus.rsaPriv` và `wallet.rsaPriv`; ảnh thẻ ảo không mã hóa AES-CTR; `/api/chip/dump` vẫn xuất bản băm SHA-256 có muối của PIN 6 số và PUK 8 số.
 3. Không gian PIN 6 chữ số trên chip vật lý cho phép thử ngoại tuyến toàn bộ 1.000.000 khả năng nếu kẻ tấn công đọc được trực tiếp bộ nhớ EEPROM vật lý mà không đi qua applet.
 4. Token phiên sinh viên (`2` giờ) và phiên quản trị (`8` giờ trượt) chỉ lưu trên RAM của `BridgeServer` nên mất khi khởi động lại máy chủ.

@@ -682,8 +682,7 @@ final class VirtualSmartCardEmulator {
                 this.pinTriesRemaining = 0;
             }
         } else {
-            String fallbackPin = explicitPin ? pin.trim()
-                    : (BridgeServer.dbInitialized ? DatabaseManager.getCardDefaultPin(cardId) : "123456");
+            String fallbackPin = explicitPin ? pin.trim() : "123456";
             // The profile below is encrypted again with this card's own data key, or a new one
             this.activeAesKey = perCardAesKeys.containsKey(key) ? perCardAesKeys.get(key) : newDataKey();
             if (explicitPin) {

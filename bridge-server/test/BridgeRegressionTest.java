@@ -147,7 +147,7 @@ public class BridgeRegressionTest {
             assertHas(ApduTranslator.explainApduResponse(bytes("8042000000"), new byte[0], 0x6E00), "CLA");
         });
         check("an EEPROM file with all-zero PIN data falls back to the issued PIN", () -> {
-            newCard("654321", false);
+            newCard("123456", false);
             mount(SID, INFO);
             File eeprom = new File("bridge-server/data/virtual-eeprom/" + SID + ".eeprom.properties");
             java.util.Properties props = new java.util.Properties();
@@ -167,10 +167,10 @@ public class BridgeRegressionTest {
             restarted.loadSnapshot(SID, INFO, "");
             assertSw("9000", hex(restarted.processApdu(bytes(SELECT_CAMPUS))));
             assertSw("63C2", hex(restarted.processApdu(bytes("8010000006303030303030"))));
-            assertSw("9000", hex(restarted.processApdu(bytes("8010000006363534333231"))));
+            assertSw("9000", hex(restarted.processApdu(bytes("8010000006313233343536"))));
             assertEquals(INFO, text(hex(restarted.processApdu(bytes("8021000000")))));
             assertSw("9000", hex(restarted.processApdu(bytes(SELECT_WALLET))));
-            assertSw("9000", hex(restarted.processApdu(bytes("8010000006363534333231"))));
+            assertSw("9000", hex(restarted.processApdu(bytes("8010000006313233343536"))));
         });
         check("the virtual card keeps its activity log per card and across a restart", () -> {
             newCard("123456", false);
@@ -226,16 +226,16 @@ public class BridgeRegressionTest {
         check("mounting keeps PIN, score and attendance", () -> {
             newCard("654321", false);
             mount(SID, INFO);
-            assertEquals("654321|77|3|0|ACTIVE", row());
+            assertEquals("0|77|3|0|ACTIVE", row());
         });
         check("editing a card without a PIN keeps the stored PIN", () -> {
             newCard("654321", false);
             DatabaseManager.upsertCardAtomic(SID, "Renamed", "", "", "", "", false, 77, 3, "", "", "", false);
-            assertEquals("654321|77|3|0|ACTIVE", row());
+            assertEquals("0|77|3|0|ACTIVE", row());
         });
         check("a new card without a PIN gets the default PIN", () -> {
             newCard("", false);
-            assertEquals("123456|77|3|0|ACTIVE", row());
+            assertEquals("1|77|3|0|ACTIVE", row());
         });
         check("syncing a card while another unlocked card state is loaded keeps its lock", () -> {
             newCard("123456", true);
@@ -244,7 +244,7 @@ public class BridgeRegressionTest {
             card.adminLocked = false;
             card.pinTriesRemaining = 3;
             sync();
-            assertEquals("123456|77|3|1|PIN_LOCKED", row());
+            assertEquals("1|77|3|1|PIN_LOCKED", row());
         });
         check("mounting an expired card keeps it EXPIRED", () -> {
             newCard("123456", false);
@@ -1686,7 +1686,7 @@ public class BridgeRegressionTest {
             String eepromText = new String(java.nio.file.Files.readAllBytes(eepromFile.toPath()), StandardCharsets.UTF_8);
             assertTrue("no plaintext campus PIN in eeprom", !eepromText.contains("889900"));
             assertTrue("no plaintext wallet PIN in eeprom", !eepromText.contains("246810"));
-            assertEquals("123456", DatabaseManager.getCardDefaultPin(SID));
+            assertTrue("no PIN in the DB file", !dbFileText().contains("889900") && !dbFileText().contains("246810"));
 
             VirtualSmartCardEmulator restarted = new VirtualSmartCardEmulator(true);
             restarted.loadSnapshot(SID, INFO, "");
@@ -1732,7 +1732,7 @@ public class BridgeRegressionTest {
             String info = SID + "|Nguyễn Văn An|15/08/2003|CT7C|Công nghệ thông tin";
             assertHas(issue("Nguyễn Văn An", "15/08/2003", b64), "200|", "\"ok\":true");
             assertEquals("Nguyễn Văn An|15/08/2003|CT7C|Công nghệ thông tin", profileRow());
-            assertEquals("123456|85|0|0|ACTIVE", row());
+            assertEquals("1|85|0|0|ACTIVE", row());
             assertEquals("0", balance());
             assertEquals(b64, DatabaseManager.getCardAvatarBase64(SID));
             assertEquals(SID, card.activeCardId);
@@ -2000,7 +2000,7 @@ public class BridgeRegressionTest {
             assertHas(update("Trần Thị Bình", "CT7D", 101, cardPuk()), "400|", "rèn luyện");
             assertHas(update("Trần Thị Bình", "CT7D", 90, cardPuk()), "200|");
             assertEquals("Trần Thị Bình|01/01/2003|CT7D|CNTT", profileRow());
-            assertEquals("123456|90|3|0|ACTIVE", row());
+            assertEquals("1|90|3|0|ACTIVE", row());
             assertSw("9000", apdu(SELECT_CAMPUS));
             assertSw("9000", apdu("8010000006313233343536"));
             assertEquals(SID + "|Trần Thị Bình|01/01/2003|CT7D|CNTT", text(apdu("8021000000")));
@@ -2013,15 +2013,15 @@ public class BridgeRegressionTest {
             newCard("123456", false);
             mount(SID, INFO);
             assertHas(puk("12345678", "LOCK"), "403|", "Sai mã PUK");
-            assertEquals("123456|77|3|0|ACTIVE", row());
+            assertEquals("1|77|3|0|ACTIVE", row());
             assertHas(puk(cardPuk(), "LOCK"), "200|");
-            assertEquals("123456|77|3|1|PIN_LOCKED", row());
+            assertEquals("1|77|3|1|PIN_LOCKED", row());
             assertSw("9000", apdu(SELECT_CAMPUS));
             assertTrue("campus PIN refused", !apdu("8010000006313233343536").endsWith("9000"));
             assertSw("9000", apdu(SELECT_WALLET));
             assertTrue("wallet PIN refused", !apdu("8010000006313233343536").endsWith("9000"));
             assertHas(puk(cardPuk(), "UNBLOCK"), "200|", "PIN hiện tại");
-            assertEquals("123456|77|3|0|ACTIVE", row());
+            assertEquals("1|77|3|0|ACTIVE", row());
             assertSw("9000", apdu(SELECT_CAMPUS));
             assertSw("9000", apdu("8010000006313233343536"));
             assertSw("9000", apdu(SELECT_WALLET));
@@ -2056,9 +2056,9 @@ public class BridgeRegressionTest {
 
             String lock = "{\"studentId\":\"" + SID + "\",\"action\":\"LOCK\",\"adminPassword\":\"";
             assertHas(http("POST", "/api/admin/cards/puk", lock + "sai-mat-khau\"}", token), "403|", "Mật khẩu quản trị");
-            assertEquals("123456|77|3|0|ACTIVE", row());
+            assertEquals("1|77|3|0|ACTIVE", row());
             assertHas(http("POST", "/api/admin/cards/puk", lock + "Puk-Admin-1\"}", token), "200|");
-            assertEquals("123456|77|3|1|PIN_LOCKED", row());
+            assertEquals("1|77|3|1|PIN_LOCKED", row());
             // Edge: wrong admin passwords never reach the chip, so they do not use up its PUK tries
             for (int i = 0; i < 6; i++) {
                 assertHas(http("POST", "/api/admin/cards/puk", "{\"studentId\":\"" + SID
@@ -2066,7 +2066,7 @@ public class BridgeRegressionTest {
             }
             assertHas(http("POST", "/api/admin/cards/puk", "{\"studentId\":\"" + SID
                     + "\",\"action\":\"UNBLOCK\",\"adminPassword\":\"Puk-Admin-1\"}", token), "200|", "PIN hiện tại");
-            assertEquals("123456|77|3|0|ACTIVE", row());
+            assertEquals("1|77|3|0|ACTIVE", row());
             assertHas(http("POST", "/api/admin/cards/update", "{\"studentId\":\"" + SID + "\",\"fullName\":\"Đỗ Văn Dũng\",\"dob\":\"01/01/2003\","
                     + "\"className\":\"CT7D\",\"department\":\"CNTT\",\"trainingScore\":80,\"adminPassword\":\"Puk-Admin-1\"}", token), "200|");
             assertEquals("Đỗ Văn Dũng|01/01/2003|CT7D|CNTT", profileRow());
@@ -2193,6 +2193,60 @@ public class BridgeRegressionTest {
                 }
             }
         });
+        check("the DB file holds no readable birth date, email, photo or QR secret, and each opens only in its own row", () -> {
+            newCard("123456", false);
+            String photo = java.util.Base64.getEncoder().encodeToString("a photo of this student".getBytes(StandardCharsets.UTF_8));
+            exec("INSERT OR IGNORE INTO courses (course_code, course_name, lecturer_name, room) VALUES ('SEAL01', 'Sealed', 'GV', 'B101')");
+            DatabaseManager.upsertCardAtomic(SID, "Test Student", "17/09/1999", "", "", "", false, 77, 3, "", "", "", false);
+            assertTrue("email stored", DatabaseManager.setCardEmail(SID, "Bi.Mat@example.com"));
+            assertTrue("photo stored", DatabaseManager.saveCardAvatarBase64(SID, photo));
+            DatabaseManager.AttendanceSession opened = DatabaseManager.openAttendanceSession("SEAL01", 10, 20);
+            String file = dbFileText();
+            for (String secret : new String[]{"17/09/1999", "bi.mat@example.com", photo, opened.sessionSecret}) {
+                assertTrue("readable in the DB file: " + secret, !file.contains(secret));
+            }
+            assertEquals("Test Student|17/09/1999|CT7C|CNTT", profileRow());
+            assertEquals("bi.mat@example.com", DatabaseManager.getCardEmail(SID.toLowerCase()));
+            assertEquals(photo, DatabaseManager.getCardAvatarBase64(SID));
+            assertEquals(opened.sessionSecret, DatabaseManager.getAttendanceSessionById(opened.id).sessionSecret);
+            assertHas(DatabaseManager.getCardByIdJson(SID), "\"dob\":\"17/09/1999\"", "\"email\":\"bi.mat@example.com\"");
+            assertHas(DatabaseManager.getAllCardsJson(), "\"dob\":\"17/09/1999\"");
+            // Edge: a sealed value copied to another student or another column does not open
+            DatabaseManager.upsertCardAtomic("VICTIM", "Nạn Nhân", "", "CT7C", "CNTT", "", false, 77, 3, "", "", "", true);
+            exec("UPDATE cards SET email = (SELECT email FROM cards WHERE student_id = '" + SID + "') WHERE student_id = 'VICTIM'");
+            assertEquals("", DatabaseManager.getCardEmail("VICTIM"));
+            exec("UPDATE cards SET email = dob WHERE student_id = '" + SID + "'");
+            assertEquals("", DatabaseManager.getCardEmail(SID));
+            // Edge: a QR secret that does not open is never replaced by the same known key
+            exec("UPDATE attendance_sessions SET session_secret = 'enc1:AAAA' WHERE id = " + opened.id);
+            String first = DatabaseManager.getAttendanceSessionById(opened.id).sessionSecret;
+            assertTrue("random hex secret", first.matches("[0-9a-f]{32}")
+                    && !first.equals(DatabaseManager.getAttendanceSessionById(opened.id).sessionSecret));
+        });
+        check("starting with a DB of an older version seals its plain data, drops the PIN column and leaves no old text", () -> {
+            newCard("123456", false);
+            exec("INSERT OR IGNORE INTO courses (course_code, course_name, lecturer_name, room) VALUES ('SEAL02', 'Sealed', 'GV', 'B101')");
+            String secret = "0f1e2d3c4b5a69788796a5b4c3d2e1f00f1e2d3c4b5a69788796a5b4c3d2e1f0";
+            exec("ALTER TABLE cards ADD COLUMN default_pin VARCHAR(8) DEFAULT '123456'");
+            exec("UPDATE cards SET dob = '18/10/1998', email = 'ban.cu@example.com', avatar_webp_base64 = 'QU5IQ1U=', "
+                    + "default_pin = '975310' WHERE student_id = '" + SID + "'");
+            exec("INSERT INTO attendance_sessions (course_code, course_name, opened_at, expires_at, rotation_seconds, session_secret, status) "
+                    + "VALUES ('SEAL02', 'Sealed', 1, 2, 20, '" + secret + "', 'CLOSED')");
+            exec("PRAGMA user_version = 0");
+            assertTrue("the old file is readable", dbFileText().contains("ban.cu@example.com"));
+            DatabaseManager.initDatabase();
+            String file = dbFileText();
+            for (String old : new String[]{"18/10/1998", "ban.cu@example.com", "QU5IQ1U=", "975310", "default_pin", secret}) {
+                assertTrue("still in the DB file: " + old, !file.contains(old));
+            }
+            assertEquals("Test Student|18/10/1998|CT7C|CNTT", profileRow());
+            assertEquals("ban.cu@example.com", DatabaseManager.getCardEmail(SID));
+            assertEquals("QU5IQ1U=", DatabaseManager.getCardAvatarBase64(SID));
+            // Edge: another start changes nothing
+            DatabaseManager.initDatabase();
+            assertEquals("Test Student|18/10/1998|CT7C|CNTT", profileRow());
+            assertEquals("ban.cu@example.com", DatabaseManager.getCardEmail(SID));
+        });
         check("SEC-01: the cards table never holds a readable PUK, and old plain PUKs are sealed", () -> {
             newCard("123456", false);
             mount(SID, INFO);
@@ -2224,7 +2278,7 @@ public class BridgeRegressionTest {
             assertSw("9000", apdu("8010000006313233343536"));
             assertSw("9000", apdu(SELECT_CAMPUS));
             assertSw("9000", apdu("8010000006363534333231"));
-            assertEquals("123456|77|3|0|ACTIVE", row());
+            assertEquals("1|77|3|0|ACTIVE", row());
         });
         check("admin unblock keeps the student's own PINs and does not force a PIN change", () -> {
             newCard("123456", false);
@@ -4434,6 +4488,16 @@ public class BridgeRegressionTest {
     }
 
     /** PUK the DB holds for the card of SID, which the virtual card takes as its own. */
+    /** Everything in the DB file and its WAL, as someone who copied them would see it. */
+    private static String dbFileText() throws Exception {
+        StringBuilder sb = new StringBuilder();
+        for (String name : new String[]{"smartcard.db", "smartcard.db-wal"}) {
+            File f = new File("bridge-server/data/" + name);
+            if (f.isFile()) sb.append(new String(java.nio.file.Files.readAllBytes(f.toPath()), StandardCharsets.ISO_8859_1));
+        }
+        return sb.toString();
+    }
+
     private static String storedPuk() throws Exception {
         try (Connection conn = DatabaseManager.getConnection();
              PreparedStatement ps = conn.prepareStatement("SELECT COALESCE(puk, '') FROM cards WHERE student_id = ?")) {
@@ -4925,13 +4989,9 @@ public class BridgeRegressionTest {
         assertSw("9000", hex(r.chip.processApdu(bytes("80200000" + String.format("%02X", data.length) + hex(data)))));
     }
 
-    private static String profileRow() throws Exception {
-        try (Connection c = DatabaseManager.getConnection();
-             PreparedStatement ps = c.prepareStatement("SELECT full_name || '|' || dob || '|' || class_name || '|' "
-                     + "|| department FROM cards WHERE student_id = '" + SID + "'");
-             ResultSet rs = ps.executeQuery()) {
-            return rs.next() ? rs.getString(1) : "missing";
-        }
+    private static String profileRow() {
+        String info = DatabaseManager.findCardInfoByStudentId(SID);
+        return info.isEmpty() ? "missing" : info.substring(info.indexOf('|') + 1);
     }
 
     private static void assertHas(String text, String... parts) {
@@ -4948,7 +5008,7 @@ public class BridgeRegressionTest {
 
     private static String row() throws Exception {
         try (Connection c = DatabaseManager.getConnection();
-             PreparedStatement ps = c.prepareStatement("SELECT default_pin, training_score, "
+             PreparedStatement ps = c.prepareStatement("SELECT must_change_pin, training_score, "
                      + "attendance_count, card_locked, card_status FROM cards WHERE student_id = ?")) {
             ps.setString(1, SID);
             try (ResultSet rs = ps.executeQuery()) {

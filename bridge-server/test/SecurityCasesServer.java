@@ -605,6 +605,8 @@ final class SecurityCasesServer extends SecurityCaseBase {
     private static void resetReaderWithPin(String pin) throws Exception {
         newCard(SID, pin);
         mount(SID, INFO);
+        // The DB does not keep a PIN, so the chip gets it here
+        SecurityTestSupport.card.loadSnapshot(SID, INFO, pin);
     }
 
     // ---- 10. chip dump / EEPROM tools ----------------------------------------------------------------------------
