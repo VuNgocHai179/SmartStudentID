@@ -5301,7 +5301,8 @@ public class DatabaseManager {
         int safeOffset = Math.max(0, offset);
         String q = search != null ? search.trim() : "";
 
-        try (Connection conn = getConnection()) {
+        try (MaskedCopy copy = new MaskedCopy()) {
+            Connection conn = copy.conn;
             List<String> validTables = listUserTableNames(conn);
             String matchedTable = null;
             for (String t : validTables) {
@@ -5491,7 +5492,8 @@ public class DatabaseManager {
 
         int safeMax = Math.max(1, Math.min(200, maxRows <= 0 ? 100 : maxRows));
         long startNs = System.nanoTime();
-        try (Connection conn = getConnection()) {
+        try (MaskedCopy copy = new MaskedCopy()) {
+            Connection conn = copy.conn;
             try (Statement ro = conn.createStatement()) {
                 ro.execute("PRAGMA query_only = ON;");
             }
@@ -5544,26 +5546,96 @@ public class DatabaseManager {
         }
     }
 
+    /** The bytes of a masked copy of the DB. It is for inspection, not a backup: the masked values are not in it. */
     public static synchronized byte[] createConsistentDbSnapshotBytes() throws Exception {
-        File tmp = File.createTempFile("smartcard-snapshot-", ".db");
-        if (tmp.exists() && !tmp.delete()) {
-            throw new java.io.IOException("Không thể chuẩn bị tệp tạm snapshot.");
+        try (MaskedCopy copy = new MaskedCopy()) {
+            copy.conn.close();
+            return java.nio.file.Files.readAllBytes(copy.file.toPath());
         }
-        try (Connection conn = getConnection()) {
-            try (PreparedStatement ps = conn.prepareStatement("VACUUM INTO ?")) {
-                ps.setString(1, tmp.getAbsolutePath());
-                ps.execute();
-                return java.nio.file.Files.readAllBytes(tmp.toPath());
-            } catch (SQLException sqle) {
-                try (Statement st = conn.createStatement()) {
-                    st.execute("PRAGMA wal_checkpoint(TRUNCATE);");
+    }
+
+    /** What the explorer hides. "id" columns are masked too: they say whose loan, payment or attendance a row is. */
+    private static final String[][] MASKED_COLUMNS = {
+            {"cards", "", "full_name", "class_name", "department", "wallet_balance", "attendance_count"},
+            {"wallet_transactions", "student_id", "amount", "balance_before", "balance_after", "counterparty", "description"},
+            {"account_debits", "student_id", "real_money", "amount", "balance_after", "counterparty", "description"},
+            {"fee_invoices", "student_id", "title", "amount"},
+            {"topup_orders", "student_id", "amount", "payee", "note"},
+            {"wallet_payment_requests", "student_id", "merchant_code", "merchant_name", "amount", "note"},
+            {"wallet_payment_nonces", "student_id"},
+            {"bank_transfers", "", "amount", "handled_note"},
+            {"attendance_logs", "student_id", "course_code", "course_name", "timestamp_seconds"},
+            {"book_loans", "student_id", "borrowed", "timestamp_seconds", "due_timestamp_seconds"},
+            {"library_requests", "student_id", "note"},
+            {"library_request_items", "", "book_title", "author"},
+            {"card_audit_logs", "student_id", "item_code", "description"},
+            {"admin_audit_logs", "target_student_id", "description"}
+    };
+
+    /**
+     * A temporary copy of the DB with the readable personal data replaced by ***, for the DEV explorer. Masking the data
+     * and not the result means no alias, expression, join or search can bring a hidden value back.
+     */
+    private static final class MaskedCopy implements AutoCloseable {
+        private final File file;
+        private final Connection conn;
+
+        MaskedCopy() throws SQLException {
+            // In the data folder, whose access is restricted: the copy holds plain values until they are masked
+            file = new File(DB_FILE.getParentFile(), "masked-" + java.util.UUID.randomUUID() + ".tmp");
+            Connection opened = null;
+            try {
+                try (Connection source = getConnection(); PreparedStatement ps = source.prepareStatement("VACUUM INTO ?")) {
+                    ps.setString(1, file.getAbsolutePath());
+                    ps.execute();
                 }
-                return java.nio.file.Files.readAllBytes(DB_FILE.toPath());
+                opened = DriverManager.getConnection("jdbc:sqlite:" + file.getPath().replace('\\', '/'));
+                mask(opened);
+            } catch (SQLException e) {
+                if (opened != null) opened.close();
+                delete();
+                throw e;
             }
-        } finally {
-            if (tmp.exists()) {
-                //noinspection ResultOfMethodCallIgnored
-                tmp.delete();
+            conn = opened;
+        }
+
+        private static void mask(Connection c) throws SQLException {
+            try (Statement st = c.createStatement()) {
+                st.execute("PRAGMA journal_mode = MEMORY");
+                st.execute("PRAGMA ignore_check_constraints = ON"); // *** in an amount column
+                c.setAutoCommit(false);
+                List<String> tables = listUserTableNames(c);
+                for (String[] table : MASKED_COLUMNS) {
+                    if (!tables.contains(table[0])) continue; // the wallet_payment tables only exist in older DBs
+                    StringBuilder set = new StringBuilder();
+                    for (int i = 1; i < table.length; i++) {
+                        String col = table[i];
+                        if (col.isEmpty()) continue;
+                        // The row number keeps masked ids different where the table wants them unique
+                        String mask = i == 1 ? "'***' || rowid" : "'***'";
+                        set.append(set.length() > 0 ? ", " : "").append(col).append(" = CASE WHEN COALESCE(").append(col)
+                                .append(", '') = '' THEN ").append(col).append(" ELSE ").append(mask).append(" END");
+                    }
+                    st.executeUpdate("UPDATE " + table[0] + " SET " + set);
+                }
+                // A student who acts in the app is the author of that log line
+                st.executeUpdate("UPDATE admin_audit_logs SET admin_username = '***' || rowid WHERE admin_role = 'STUDENT'");
+                c.commit();
+                c.setAutoCommit(true);
+                st.execute("VACUUM"); // builds every page anew: the old text stays in the free space of the pages otherwise
+            }
+        }
+
+        private void delete() {
+            if (file.exists() && !file.delete()) file.deleteOnExit();
+        }
+
+        @Override
+        public void close() throws SQLException {
+            try {
+                conn.close();
+            } finally {
+                delete();
             }
         }
     }

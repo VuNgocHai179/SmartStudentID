@@ -811,10 +811,10 @@ async function downloadSqliteDb(){
   if(!staffToken)return;
   try{
     const r=await authFetch('/api/db/download');
-    if(!r.ok){alert('Không thể tải smartcard.db');return;}
+    if(!r.ok){alert('Không thể tải bản đã che của CSDL');return;}
     const blob=await r.blob();
     const url=URL.createObjectURL(blob);
-    const a=document.createElement('a'); a.href=url; a.download='smartcard.db';
+    const a=document.createElement('a'); a.href=url; a.download='smartcard-da-che.db';
     document.body.appendChild(a); a.click(); a.remove();
     setTimeout(()=>URL.revokeObjectURL(url),1500);
   }catch(e){alert('Lỗi tải file SQLite: '+e);}
