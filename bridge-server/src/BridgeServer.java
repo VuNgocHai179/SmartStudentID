@@ -2202,7 +2202,7 @@ public class BridgeServer {
             sendJson(exchange, status, json);
         });
 
-        // 8e. SQLite Explorer: download a consistent WAL-consolidated smartcard.db snapshot (admin only)
+        // 8e. SQLite Explorer: download a masked copy of smartcard.db, not a backup (admin only)
         server.createContext("/api/db/download", exchange -> {
             if (handleCorsAndPreflight(exchange)) return;
             if (!"GET".equalsIgnoreCase(exchange.getRequestMethod())) {
@@ -2214,14 +2214,14 @@ public class BridgeServer {
             try {
                 byte[] bytes = DatabaseManager.createConsistentDbSnapshotBytes();
                 exchange.getResponseHeaders().set("Content-Type", "application/x-sqlite3");
-                exchange.getResponseHeaders().set("Content-Disposition", "attachment; filename=\"smartcard.db\"");
+                exchange.getResponseHeaders().set("Content-Disposition", "attachment; filename=\"smartcard-da-che.db\"");
                 exchange.getResponseHeaders().set("Cache-Control", "no-store");
                 exchange.sendResponseHeaders(200, bytes.length);
                 try (java.io.OutputStream os = exchange.getResponseBody()) {
                     os.write(bytes);
                 }
             } catch (Exception e) {
-                sendJson(exchange, 500, "{\"error\":\"Không thể tạo bản sao lưu smartcard.db: " + escapeJson(e.getMessage()) + "\"}");
+                sendJson(exchange, 500, "{\"error\":\"Không thể tạo bản đã che của smartcard.db: " + escapeJson(e.getMessage()) + "\"}");
             }
         });
 

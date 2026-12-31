@@ -1660,6 +1660,55 @@ public class BridgeRegressionTest {
                 assertTrue("blocked write " + blocked + ": " + res, res.contains("\"ok\":false"));
             }
         });
+        check("the SQLite explorer and its download mask names, classes, balances, payments, attendance and loans", () -> {
+            walletCard(7654321);
+            DatabaseManager.upsertCardAtomic(SID, "Họ Tên Che", "", "LOPCHE9", "KhoaCheKín", "", false, 77, 3, "", "", "", false);
+            for (String[] row : new String[][]{
+                    {"wallet_transactions", "tx_type, amount, balance_after, counterparty, description, timestamp_seconds, rsa_signature_hex",
+                            "'DEBIT', 8765432, 9876543, 'QuayCheKin', 'NoiDungCheKin', 1, ''"},
+                    {"attendance_logs", "course_code, course_name, timestamp_seconds, rsa_signature_hex", "'CHE777', 'MonCheKin', 1788888881, ''"},
+                    {"attendance_logs", "course_code, course_name, timestamp_seconds, rsa_signature_hex", "'CHE777', 'MonCheKin', 1788888882, ''"},
+                    {"book_loans", "book_code, book_title, author, borrowed, timestamp_seconds", "64999, 'Sách mẫu', 'TG', 1, 1788888883"},
+                    {"card_audit_logs", "action_type, description, timestamp_seconds", "'X', 'NhatKyCheKin', 1"},
+                    {"fee_invoices", "title, amount, due_date, status, created_at, created_by", "'HocPhiCheKin', 6543219, '2027-01-31', 'UNPAID', 1, 'admin'"}}) {
+                exec("INSERT INTO " + row[0] + " (student_id, " + row[1] + ") VALUES ('" + SID + "', " + row[2] + ")");
+            }
+            exec("INSERT INTO admin_audit_logs (admin_username, admin_role, action_type, target_student_id, description, timestamp_seconds) "
+                    + "VALUES ('" + SID + "', 'STUDENT', 'X', '" + SID + "', 'NhatKyCheKin', 1)");
+            // Enough rows to move data between pages: the old text must not stay in the free space of a page either
+            for (int i = 0; i < 300; i++) {
+                exec("INSERT INTO card_audit_logs (student_id, action_type, description, timestamp_seconds) VALUES ('" + SID
+                        + "', 'X', 'NhatKyCheKin dong so " + i + " " + "x".repeat(i % 60) + "', 1)");
+            }
+            String[] hidden = {"Họ Tên Che", "LOPCHE9", "KhoaCheKín", "7654321", "8765432", "9876543", "QuayCheKin", "NoiDungCheKin",
+                    "CHE777", "MonCheKin", "1788888881", "1788888883", "NhatKyCheKin", "HocPhiCheKin", "6543219"};
+            StringBuilder seen = new StringBuilder();
+            for (String table : new String[]{"cards", "wallet_transactions", "attendance_logs", "book_loans", "card_audit_logs",
+                    "admin_audit_logs", "fee_invoices"}) {
+                String json = DatabaseManager.getExplorerTableDataJson(table, 200, 0, "");
+                assertHas(json, "***", "\"rows\":[[");
+                if (!table.equals("cards")) assertTrue(table + " says whose row it is", !json.contains("\"" + SID + "\""));
+                seen.append(json);
+            }
+            // Edge: an alias, an expression, a sum and a search do not bring the value back
+            seen.append(DatabaseManager.executeReadOnlySqlJson("SELECT 'x' || full_name || class_name AS a, wallet_balance + 0 AS b, "
+                    + "(SELECT group_concat(amount) FROM \"main\".wallet_transactions) AS c FROM cards", 200));
+            assertHas(DatabaseManager.executeReadOnlySqlJson("SELECT COUNT(*) AS n FROM cards WHERE wallet_balance = 7654321", 5), "[[0]]");
+            assertHas(DatabaseManager.getExplorerTableDataJson("cards", 50, 0, "LOPCHE9"), "\"totalRows\":0");
+            byte[] file = DatabaseManager.createConsistentDbSnapshotBytes();
+            String bytes = new String(file, StandardCharsets.UTF_8);
+            for (String value : hidden) {
+                assertTrue("readable in the explorer: " + value, !seen.toString().contains(value));
+                assertTrue("readable in the download: " + value, !bytes.contains(value));
+            }
+            // The real data is untouched and no copy is left behind
+            assertHas(DatabaseManager.getCardByIdJson(SID), "Họ Tên Che", "LOPCHE9", "7654321");
+            File[] left = new File("bridge-server/data").listFiles((d, n) -> n.startsWith("masked-"));
+            assertEquals("0", String.valueOf(left == null ? 0 : left.length));
+            for (String table : new String[]{"wallet_transactions", "attendance_logs", "book_loans", "card_audit_logs", "fee_invoices"}) {
+                exec("DELETE FROM " + table + " WHERE student_id = '" + SID + "'");
+            }
+        });
         check("SQLite snapshot export creates valid SQLite header", () -> {
             byte[] snap = DatabaseManager.createConsistentDbSnapshotBytes();
             assertTrue("snapshot size > 4096", snap.length > 4096);
