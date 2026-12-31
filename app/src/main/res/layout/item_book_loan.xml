@@ -18,35 +18,18 @@
         android:padding="10dp">
 
         <FrameLayout
-            android:id="@+id/bookCover"
             android:layout_width="match_parent"
-            android:layout_height="74dp"
-            android:background="@drawable/bg_book_cover">
+            android:layout_height="wrap_content"
+            android:background="@drawable/bg_book_shelf"
+            android:paddingTop="12dp"
+            android:paddingBottom="12dp">
 
-            <ImageView
-                android:layout_width="30dp"
-                android:layout_height="30dp"
-                android:layout_gravity="center"
-                android:contentDescription="Bìa sách"
-                android:src="@drawable/ic_book"
-                app:tint="@color/white" />
-
-            <TextView
-                android:id="@+id/tvBookCodeBadge"
-                android:layout_width="wrap_content"
+            <com.example.smartstudentid.ui.BookCoverView
+                android:id="@+id/bookCover"
+                android:layout_width="104dp"
                 android:layout_height="wrap_content"
-                android:layout_gravity="top|end"
-                android:layout_margin="6dp"
-                android:background="@drawable/bg_glass_pill"
-                android:fontFamily="monospace"
-                android:paddingStart="6dp"
-                android:paddingTop="2dp"
-                android:paddingEnd="6dp"
-                android:paddingBottom="2dp"
-                android:text="0x0102"
-                android:textColor="@color/white"
-                android:textSize="9sp"
-                android:textStyle="bold" />
+                android:layout_gravity="center_horizontal"
+                android:elevation="4dp" />
         </FrameLayout>
 
         <TextView
@@ -72,6 +55,17 @@
             android:text="Zhiqun Chen"
             android:textColor="@color/slate_500"
             android:textSize="10sp" />
+
+        <TextView
+            android:id="@+id/tvBookCodeBadge"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="2dp"
+            android:maxLines="1"
+            android:text="Còn 3/3"
+            android:textColor="@color/slate_700"
+            android:textSize="10sp"
+            android:textStyle="bold" />
 
         <TextView
             android:id="@+id/tvBookStatusBadge"

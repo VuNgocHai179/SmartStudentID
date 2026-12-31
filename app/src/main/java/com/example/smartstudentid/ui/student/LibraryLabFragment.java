@@ -1,5 +1,6 @@
 package com.example.smartstudentid.ui.student;
 
+import com.example.smartstudentid.ui.BookCoverView;
 import com.example.smartstudentid.ui.CardTapPrompt;
 import com.example.smartstudentid.ui.CardSnapshot;
 import android.app.Dialog;
@@ -32,6 +33,7 @@ import com.example.smartstudentid.R;
 import com.example.smartstudentid.apdu.ApduClient;
 import com.example.smartstudentid.apdu.ApduCommands;
 import com.example.smartstudentid.apdu.CardResponse;
+import com.example.smartstudentid.model.BookInfo;
 import com.example.smartstudentid.model.BookLoanRecord;
 import com.example.smartstudentid.model.LibraryQuota;
 import com.example.smartstudentid.model.LibraryRequestRecord;
@@ -369,7 +371,20 @@ public class LibraryLabFragment extends Fragment {
             row.addView(topRow);
             row.addView(tvMeta);
             row.addView(bottomRow);
-            card.addView(row);
+
+            BookCoverView cover = new BookCoverView(requireContext());
+            LinearLayout.LayoutParams coverLp = new LinearLayout.LayoutParams(
+                    (int) (56 * density), ViewGroup.LayoutParams.WRAP_CONTENT);
+            coverLp.setMarginStart(pad);
+            cover.setLayoutParams(coverLp);
+            cover.setElevation(3 * density);
+            cover.setBook(book.getBookTitle(), book.getAuthor());
+
+            LinearLayout withCover = new LinearLayout(requireContext());
+            withCover.setGravity(Gravity.CENTER_VERTICAL);
+            withCover.addView(cover);
+            withCover.addView(row, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+            card.addView(withCover);
             llMyBorrowedBooks.addView(card);
         }
     }
@@ -582,7 +597,7 @@ public class LibraryLabFragment extends Fragment {
         return null;
     }
 
-    private Dialog buildBookCardDialog(BookLoanRecord book, String statusText, int statusBgRes,
+    private Dialog buildBookCardDialog(String title, String author, String codeText, String statusText, int statusBgRes,
                                        int statusColorRes, String kicker, String hintText,
                                        String buttonText, boolean showDetails) {
         View popupView = LayoutInflater.from(requireContext())
@@ -608,13 +623,18 @@ public class LibraryLabFragment extends Fragment {
         MaterialButton btnClose = popupView.findViewById(R.id.btnReceiptClose);
         View btnCloseIcon = popupView.findViewById(R.id.btnReceiptCloseIcon);
 
-        tvBookCode.setText(book.getBookCodeHex());
+        tvBookCode.setText(codeText);
         tvStatus.setText(statusText);
         tvStatus.setBackgroundResource(statusBgRes);
         tvStatus.setTextColor(ContextCompat.getColor(requireContext(), statusColorRes));
         tvKicker.setText(kicker);
-        tvTitle.setText(book.getBookTitle());
-        tvAuthor.setText("Tác giả: " + book.getAuthor());
+        tvTitle.setText(title);
+        tvAuthor.setText("Tác giả: " + author);
+        ((BookCoverView) popupView.findViewById(R.id.receiptCover)).setBook(title, author);
+        BookInfo info = BookInfo.of(title);
+        popupView.findViewById(R.id.bookAbout).setVisibility(info.getSummary().isEmpty() ? View.GONE : View.VISIBLE);
+        ((TextView) popupView.findViewById(R.id.tvBookTopic)).setText(info.getTopic());
+        ((TextView) popupView.findViewById(R.id.tvBookSummary)).setText(info.getSummary());
         cardDetails.setVisibility(showDetails ? View.VISIBLE : View.GONE);
         tvHint.setText(hintText);
         btnClose.setText(buttonText);
@@ -650,7 +670,9 @@ public class LibraryLabFragment extends Fragment {
                 : "Đã ghi trên thẻ sinh viên";
 
         Dialog dialog = buildBookCardDialog(
-                book,
+                book.getBookTitle(),
+                book.getAuthor(),
+                book.getBookCodeHex(),
                 "Đang mượn",
                 R.drawable.bg_pill_blue,
                 R.color.brand_600,
@@ -665,6 +687,25 @@ public class LibraryLabFragment extends Fragment {
         ((TextView) dialog.findViewById(R.id.tvReceiptDueDate)).setText(dueDate);
         ((TextView) dialog.findViewById(R.id.tvReceiptVerify)).setText(verifyLine);
         dialog.show();
+    }
+
+    /** A catalog title seen up close, before the student decides to borrow it. */
+    private void showBookInfoDialog(LibraryTitleRecord title) {
+        if (!isAdded()) return;
+        boolean available = title.getAvailable() > 0;
+        buildBookCardDialog(
+                title.getBookTitle(),
+                title.getAuthor(),
+                LibraryQuota.availabilityLabel(title.getAvailable(), title.getTotal()),
+                title.isHeldForMe() ? "Đang giữ cho bạn" : available ? "Có sẵn" : "Hết sách",
+                title.isHeldForMe() ? R.drawable.bg_pill_amber
+                        : available ? R.drawable.bg_pill_green : R.drawable.bg_pill_slate,
+                title.isHeldForMe() ? R.color.amber_600 : available ? R.color.emerald_600 : R.color.slate_500,
+                "GIỚI THIỆU SÁCH",
+                "Bấm \"Chọn mượn\" trong danh mục rồi gửi yêu cầu. Sau đó đến quầy thư viện và đặt thẻ lên đầu đọc để nhận sách.",
+                "Đóng",
+                false
+        ).show();
     }
 
     /** What the three background reads returned; any of them is null when the bridge did not answer. */
@@ -950,10 +991,6 @@ public class LibraryLabFragment extends Fragment {
 
     private class BookLoanAdapter extends RecyclerView.Adapter<BookLoanAdapter.BookViewHolder> {
 
-        private final int[] coverColors = {
-                0xFF2563EB, 0xFF059669, 0xFFD97706, 0xFF7C3AED
-        };
-
         @NonNull
         @Override
         public BookViewHolder onCreateViewHolder(@NonNull ViewGroup parent, int viewType) {
@@ -971,8 +1008,9 @@ public class LibraryLabFragment extends Fragment {
             holder.tvCodeBadge.setText(LibraryQuota.availabilityLabel(item.getAvailable(), item.getTotal()));
             holder.tvTitle.setText(item.getBookTitle());
             holder.tvSubtitle.setText(item.getAuthor());
-            holder.bookCover.setBackgroundTintList(
-                    ColorStateList.valueOf(coverColors[Math.abs(position) % coverColors.length]));
+            holder.bookCover.setBook(item.getBookTitle(), item.getAuthor());
+            holder.itemView.setOnClickListener(
+                    v -> { if (myCopy != null) showBookReceiptDialog(myCopy); else showBookInfoDialog(item); });
 
             if (item.isBorrowedByMe()) {
                 if (myCopy != null && isInPendingReturn(myCopy.getBookCode())) {
@@ -1021,7 +1059,7 @@ public class LibraryLabFragment extends Fragment {
         }
 
         class BookViewHolder extends RecyclerView.ViewHolder {
-            final View bookCover;
+            final BookCoverView bookCover;
             final TextView tvCodeBadge;
             final TextView tvTitle;
             final TextView tvSubtitle;
