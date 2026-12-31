@@ -77,10 +77,9 @@ public class DatabaseManager {
                 stmt.execute("CREATE TABLE IF NOT EXISTS cards ("
                         + "student_id VARCHAR(20) PRIMARY KEY, "
                         + "full_name VARCHAR(100) NOT NULL, "
-                        + "dob VARCHAR(20) NOT NULL, "
+                        + "dob TEXT NOT NULL, "
                         + "class_name VARCHAR(50) NOT NULL, "
                         + "department VARCHAR(100) NOT NULL, "
-                        + "default_pin VARCHAR(8) DEFAULT '123456', "
                         + "card_locked INTEGER DEFAULT 0, "
                         + "training_score INTEGER DEFAULT 85, "
                         + "attendance_count INTEGER DEFAULT 0, "
@@ -192,7 +191,7 @@ public class DatabaseManager {
                         + "opened_at INTEGER NOT NULL, "
                         + "expires_at INTEGER NOT NULL, "
                         + "rotation_seconds INTEGER DEFAULT 20, "
-                        + "session_secret VARCHAR(64) NOT NULL, "
+                        + "session_secret TEXT NOT NULL, "
                         + "status VARCHAR(16) DEFAULT 'OPEN', "
                         + "FOREIGN KEY (course_code) REFERENCES courses(course_code) ON DELETE CASCADE"
                         + ");");
@@ -262,7 +261,9 @@ public class DatabaseManager {
             ensureStaffAccountsSeeded(conn);
             ensureExtraLibraryBooksSeeded(conn);
             seedCoursesAndEnrollmentsIfEmpty(conn);
+            sealPersonalData(conn);
             conn.commit();
+            eraseOldPlainText(conn);
             System.out.println("[SQLite DB] Initialized relational database at: " + DB_FILE.getAbsolutePath());
         } catch (Exception e) {
             System.err.println("[SQLite DB] Initialization error: " + e.getMessage());
@@ -388,36 +389,112 @@ public class DatabaseManager {
     }
 
     static String sealPuk(String studentId, String puk) {
+        return seal(studentId, puk);
+    }
+
+    /** AES-256-GCM. The value opens again only with the same context, so it cannot be moved to another row or column. */
+    private static String seal(String context, String value) {
         try {
             byte[] iv = new byte[12];
             new SecureRandom().nextBytes(iv);
             Cipher c = Cipher.getInstance("AES/GCM/NoPadding");
             c.init(Cipher.ENCRYPT_MODE, new SecretKeySpec(pukKey(), "AES"), new GCMParameterSpec(128, iv));
-            c.updateAAD(studentId.trim().toUpperCase(java.util.Locale.ROOT).getBytes(StandardCharsets.UTF_8));
-            byte[] ct = c.doFinal(puk.getBytes(StandardCharsets.UTF_8));
+            c.updateAAD(context.trim().toUpperCase(java.util.Locale.ROOT).getBytes(StandardCharsets.UTF_8));
+            byte[] ct = c.doFinal(value.getBytes(StandardCharsets.UTF_8));
             byte[] out = new byte[iv.length + ct.length];
             System.arraycopy(iv, 0, out, 0, iv.length);
             System.arraycopy(ct, 0, out, iv.length, ct.length);
             return PUK_SEAL_PREFIX + Base64.getEncoder().encodeToString(out);
         } catch (java.security.GeneralSecurityException e) {
-            throw new IllegalStateException("Cannot seal PUK: " + e.getMessage(), e);
+            throw new IllegalStateException("Cannot seal a value: " + e.getMessage(), e);
         }
     }
 
     /** The PUK in a sealed value, or "" when it is empty, tampered with or sealed for another card. */
     static String openPuk(String studentId, String sealed) {
+        String puk = open(studentId, sealed);
+        return puk.matches("\\d{8}") ? puk : "";
+    }
+
+    /** The value inside, or "" when it is not sealed, was tampered with, or was sealed for another context or key. */
+    private static String open(String context, String sealed) {
         if (sealed == null || !sealed.startsWith(PUK_SEAL_PREFIX)) return "";
         try {
             byte[] in = Base64.getDecoder().decode(sealed.substring(PUK_SEAL_PREFIX.length()));
             if (in.length <= 12 + 16) return "";
             Cipher c = Cipher.getInstance("AES/GCM/NoPadding");
             c.init(Cipher.DECRYPT_MODE, new SecretKeySpec(pukKey(), "AES"), new GCMParameterSpec(128, in, 0, 12));
-            c.updateAAD(studentId.trim().toUpperCase(java.util.Locale.ROOT).getBytes(StandardCharsets.UTF_8));
-            String puk = new String(c.doFinal(in, 12, in.length - 12), StandardCharsets.UTF_8);
-            return puk.matches("\\d{8}") ? puk : "";
+            c.updateAAD(context.trim().toUpperCase(java.util.Locale.ROOT).getBytes(StandardCharsets.UTF_8));
+            return new String(c.doFinal(in, 12, in.length - 12), StandardCharsets.UTF_8);
         } catch (IllegalArgumentException | java.security.GeneralSecurityException e) {
-            System.err.println("[SQLite DB] A stored card PUK does not open (tampered or other key).");
+            System.err.println("[SQLite DB] A sealed value does not open (tampered or other key).");
             return "";
+        }
+    }
+
+    // ---- Personal data: date of birth, email and photo of a card, and the QR secret of an attendance session, are
+    // sealed with the same key as the PUKs. Names, classes and balances stay readable because queries use them. ----
+
+    /** What to store for this value; "" stays "". id is the student id, or the course code of a session secret. */
+    private static String sealField(String column, String id, String value) {
+        return value == null || value.isEmpty() ? "" : seal(column + "|" + id, value);
+    }
+
+    /** The readable value of a stored one. A row written in plain text is readable until the next start seals it. */
+    private static String openField(String column, String id, String stored) {
+        if (stored == null || stored.isEmpty()) return "";
+        return stored.startsWith(PUK_SEAL_PREFIX) ? open(column + "|" + id, stored) : stored;
+    }
+
+    /** Seals the personal data an older version stored in plain text and drops its column of factory PINs. */
+    private static void sealPersonalData(Connection conn) throws SQLException {
+        try (Statement st = conn.createStatement()) {
+            boolean hasPin = false;
+            try (ResultSet rs = st.executeQuery("PRAGMA table_info(cards)")) {
+                while (rs.next()) hasPin |= "default_pin".equalsIgnoreCase(rs.getString("name"));
+            }
+            if (hasPin) st.execute("ALTER TABLE cards DROP COLUMN default_pin");
+        }
+        int sealed = sealColumn(conn, "cards", "student_id", "dob") + sealColumn(conn, "cards", "student_id", "email")
+                + sealColumn(conn, "cards", "student_id", "avatar_webp_base64")
+                + sealColumn(conn, "attendance_sessions", "course_code", "session_secret");
+        if (sealed > 0) System.out.println("[SQLite DB] Sealed " + sealed + " plain-text value(s) of personal data.");
+    }
+
+    private static int sealColumn(Connection conn, String table, String idColumn, String column) throws SQLException {
+        int count = 0;
+        try (Statement st = conn.createStatement();
+             ResultSet rs = st.executeQuery("SELECT rowid, " + idColumn + ", " + column + " FROM " + table
+                     + " WHERE COALESCE(" + column + ", '') != '' AND " + column + " NOT LIKE '" + PUK_SEAL_PREFIX + "%'");
+             PreparedStatement ps = conn.prepareStatement("UPDATE " + table + " SET " + column + " = ? WHERE rowid = ?")) {
+            List<Object[]> rows = new ArrayList<>();
+            while (rs.next()) rows.add(new Object[]{rs.getLong(1), rs.getString(2), rs.getString(3)});
+            for (Object[] row : rows) {
+                ps.setString(1, sealField(column, (String) row[1], (String) row[2]));
+                ps.setLong(2, (Long) row[0]);
+                count += ps.executeUpdate();
+            }
+        }
+        return count;
+    }
+
+    /**
+     * An update leaves the old text in free pages and in the WAL file. Rewrites the file once after the data was sealed;
+     * user_version 1 says it is done, so a start that could not finish it tries again next time.
+     */
+    private static void eraseOldPlainText(Connection conn) {
+        try (Statement st = conn.createStatement()) {
+            conn.setAutoCommit(true);
+            try (ResultSet rs = st.executeQuery("PRAGMA user_version")) {
+                if (rs.next() && rs.getInt(1) >= 1) return;
+            }
+            st.execute("VACUUM");
+            try (ResultSet rs = st.executeQuery("PRAGMA wal_checkpoint(TRUNCATE)")) {
+                if (rs.next() && rs.getInt(1) != 0) throw new SQLException("the database is in use");
+            }
+            st.execute("PRAGMA user_version = 1");
+        } catch (SQLException e) {
+            System.err.println("[SQLite DB] Old plain text may remain in the file until the next start: " + e.getMessage());
         }
     }
 
@@ -819,15 +896,15 @@ public class DatabaseManager {
 
         if (cardCount == 0) {
             String insertCardSql = "INSERT INTO cards (student_id, full_name, dob, class_name, department, "
-                    + "default_pin, card_locked, training_score, attendance_count, "
-                    + "public_key_modulus_hex, public_key_exponent_hex, wallet_balance) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)";
+                    + "card_locked, training_score, attendance_count, "
+                    + "public_key_modulus_hex, public_key_exponent_hex, wallet_balance) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)";
             try (PreparedStatement ps = conn.prepareStatement(insertCardSql)) {
                 insertSeedCard(ps, "CT070318", "Vũ Ngọc Hải", "15/08/2003", "CT7C", "Công nghệ thông tin",
-                        "123456", 0, 88, 12, "B4F29C01A8E3...", "010001", 500000);
+                        0, 88, 12, "B4F29C01A8E3...", "010001", 500000);
                 insertSeedCard(ps, "CT070301", "Nguyễn Minh Quân", "20/11/2003", "CT7C", "An toàn Thông tin",
-                        "123456", 0, 85, 9, "C9A14E77D20B...", "010001", 250000);
+                        0, 85, 9, "C9A14E77D20B...", "010001", 250000);
                 insertSeedCard(ps, "CT070322", "Trần Thu Hà", "05/03/2003", "CT7C", "Công nghệ Thông tin",
-                        "123456", 1, 92, 15, "E1883B54F912...", "010001", 150000);
+                        1, 92, 15, "E1883B54F912...", "010001", 150000);
             }
         }
 
@@ -1019,21 +1096,20 @@ public class DatabaseManager {
     }
 
     private static void insertSeedCard(PreparedStatement ps, String id, String name, String dob,
-                                       String cls, String dept, String pin, int locked,
+                                       String cls, String dept, int locked,
                                        int score, int attCount,
                                        String modHex, String expHex, int walletBalance) throws SQLException {
         ps.setString(1, id);
         ps.setString(2, name);
-        ps.setString(3, dob);
+        ps.setString(3, sealField("dob", id, dob));
         ps.setString(4, cls);
         ps.setString(5, dept);
-        ps.setString(6, pin);
-        ps.setInt(7, locked);
-        ps.setInt(8, score);
-        ps.setInt(9, attCount);
-        ps.setString(10, modHex);
-        ps.setString(11, expHex);
-        ps.setInt(12, walletBalance);
+        ps.setInt(6, locked);
+        ps.setInt(7, score);
+        ps.setInt(8, attCount);
+        ps.setString(9, modHex);
+        ps.setString(10, expHex);
+        ps.setInt(11, walletBalance);
         ps.executeUpdate();
     }
 
@@ -1066,7 +1142,7 @@ public class DatabaseManager {
         return "{"
                 + "\"studentId\":\"" + esc(rs.getString("student_id")) + "\","
                 + "\"fullName\":\"" + esc(rs.getString("full_name")) + "\","
-                + "\"dob\":\"" + esc(rs.getString("dob")) + "\","
+                + "\"dob\":\"" + esc(openField("dob", rs.getString("student_id"), rs.getString("dob"))) + "\","
                 + "\"className\":\"" + esc(rs.getString("class_name")) + "\","
                 + "\"department\":\"" + esc(rs.getString("department")) + "\","
                 + "\"cardLocked\":" + locked + ","
@@ -1169,7 +1245,7 @@ public class DatabaseManager {
                 if (rs.next()) {
                     String row = formatCardRowJson(rs, nowSec);
                     return row.substring(0, row.lastIndexOf('}'))
-                            + ",\"email\":\"" + esc(rs.getString("email")) + "\"}";
+                            + ",\"email\":\"" + esc(openField("email", rs.getString("student_id"), rs.getString("email"))) + "\"}";
                 }
             }
         } catch (Exception e) {
@@ -1250,7 +1326,7 @@ public class DatabaseManager {
 
     /**
      * Atomically creates or updates a card record.
-     * An empty defaultPin keeps the stored PIN, or sets 123456 on a new card.
+     * defaultPin is not stored: a new card whose PIN is "" or 123456 must change it at first login.
      * Returns 1 = saved, 0 = duplicate when createOnly=true, -1 = card is REVOKED, -2 = error.
      */
     public static synchronized int upsertCardAtomic(String studentId, String fullName, String dob,
@@ -1264,7 +1340,6 @@ public class DatabaseManager {
         long expiresAt = nowSec + 4L * 365L * 86400L;
         String newSerial = generateCardSerial(sid);
         String initialStatus = cardLocked ? "PIN_LOCKED" : "ACTIVE";
-        String effectivePin = (defaultPin != null && !defaultPin.isEmpty()) ? defaultPin : getCardDefaultPin(sid);
 
         try (Connection conn = getConnection()) {
             conn.setAutoCommit(false);
@@ -1291,17 +1366,16 @@ public class DatabaseManager {
             }
             String effectiveId = canonicalExistingId != null ? canonicalExistingId : sid;
 
-            String sql = "INSERT INTO cards (student_id, full_name, dob, class_name, department, default_pin, "
+            String sql = "INSERT INTO cards (student_id, full_name, dob, class_name, department, "
                     + "card_locked, training_score, attendance_count, "
                     + "public_key_modulus_hex, public_key_exponent_hex, raw_aes_ciphertext_hex, "
                     + "wallet_balance, card_serial, card_status, issued_at, expires_at, revoke_reason, must_change_pin, updated_at) "
-                    + "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '', ?, CURRENT_TIMESTAMP) "
+                    + "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '', ?, CURRENT_TIMESTAMP) "
                     + "ON CONFLICT(student_id) DO UPDATE SET "
                     + "full_name = CASE WHEN excluded.full_name != '' THEN excluded.full_name ELSE cards.full_name END, "
                     + "dob = CASE WHEN excluded.dob != '' THEN excluded.dob ELSE cards.dob END, "
                     + "class_name = CASE WHEN excluded.class_name != '' THEN excluded.class_name ELSE cards.class_name END, "
                     + "department = CASE WHEN excluded.department != '' THEN excluded.department ELSE cards.department END, "
-                    + "default_pin = CASE WHEN excluded.default_pin != '' THEN excluded.default_pin ELSE cards.default_pin END, "
                     + "card_locked = CASE WHEN COALESCE(cards.card_status,'ACTIVE') = 'REVOKED' THEN 1 ELSE excluded.card_locked END, "
                     + "card_status = CASE WHEN COALESCE(cards.card_status,'ACTIVE') = 'REVOKED' THEN 'REVOKED' "
                     + "  WHEN excluded.card_locked = 1 THEN 'PIN_LOCKED' ELSE 'ACTIVE' END, "
@@ -1315,23 +1389,22 @@ public class DatabaseManager {
             try (PreparedStatement ps = conn.prepareStatement(sql)) {
                 ps.setString(1, effectiveId);
                 ps.setString(2, fullName != null ? fullName.trim() : "");
-                ps.setString(3, dob != null ? dob.trim() : "");
+                ps.setString(3, sealField("dob", effectiveId, dob != null ? dob.trim() : ""));
                 ps.setString(4, className != null ? className.trim() : "");
                 ps.setString(5, department != null ? department.trim() : "");
-                ps.setString(6, effectivePin);
-                ps.setInt(7, cardLocked ? 1 : 0);
-                ps.setInt(8, Math.max(0, Math.min(100, trainingScore >= 0 ? trainingScore : 85)));
-                ps.setInt(9, Math.max(0, attendanceCount));
-                ps.setString(10, modulusHex != null ? modulusHex : "");
-                ps.setString(11, exponentHex != null ? exponentHex : "");
-                ps.setString(12, cipherHex != null ? cipherHex : "");
-                ps.setInt(13, 0); // money enters the wallet only through a paid top-up order
-                ps.setString(14, newSerial);
-                ps.setString(15, initialStatus);
-                ps.setLong(16, nowSec);
-                ps.setLong(17, expiresAt);
+                ps.setInt(6, cardLocked ? 1 : 0);
+                ps.setInt(7, Math.max(0, Math.min(100, trainingScore >= 0 ? trainingScore : 85)));
+                ps.setInt(8, Math.max(0, attendanceCount));
+                ps.setString(9, modulusHex != null ? modulusHex : "");
+                ps.setString(10, exponentHex != null ? exponentHex : "");
+                ps.setString(11, cipherHex != null ? cipherHex : "");
+                ps.setInt(12, 0); // money enters the wallet only through a paid top-up order
+                ps.setString(13, newSerial);
+                ps.setString(14, initialStatus);
+                ps.setLong(15, nowSec);
+                ps.setLong(16, expiresAt);
                 // A new card still on the factory PIN must change it at first login; edits keep the flag.
-                ps.setInt(18, "123456".equals(effectivePin) ? 1 : 0);
+                ps.setInt(17, defaultPin == null || defaultPin.isEmpty() || "123456".equals(defaultPin) ? 1 : 0);
                 ps.executeUpdate();
             }
 
@@ -1378,7 +1451,7 @@ public class DatabaseManager {
         String sql = "UPDATE cards SET avatar_webp_base64 = ?, updated_at = CURRENT_TIMESTAMP WHERE LOWER(student_id) = LOWER(?)";
         try (Connection conn = getConnection();
              PreparedStatement ps = conn.prepareStatement(sql)) {
-            ps.setString(1, avatarBase64);
+            ps.setString(1, sealField("avatar_webp_base64", studentId, avatarBase64));
             ps.setString(2, studentId.trim());
             return ps.executeUpdate() > 0;
         } catch (Exception e) {
@@ -1400,8 +1473,8 @@ public class DatabaseManager {
             ps.setString(1, studentId.trim());
             try (ResultSet rs = ps.executeQuery()) {
                 if (rs.next()) {
-                    String b64 = rs.getString("avatar_webp_base64");
-                    if (b64 != null && !b64.trim().isEmpty()) {
+                    String b64 = openField("avatar_webp_base64", studentId, rs.getString("avatar_webp_base64"));
+                    if (!b64.trim().isEmpty()) {
                         return b64.trim();
                     }
                 }
@@ -1566,7 +1639,7 @@ public class DatabaseManager {
             conn.setAutoCommit(false);
             int affected;
             String sql = "UPDATE cards SET card_serial = ?, card_status = 'ACTIVE', card_locked = 0, "
-                    + "revoke_reason = '', default_pin = '123456', must_change_pin = 1, "
+                    + "revoke_reason = '', must_change_pin = 1, "
                     + "issued_at = ?, expires_at = ?, "
                     + "public_key_modulus_hex = CASE WHEN ? != '' THEN ? ELSE public_key_modulus_hex END, "
                     + "public_key_exponent_hex = CASE WHEN ? != '' THEN ? ELSE public_key_exponent_hex END, "
@@ -2862,7 +2935,7 @@ public class DatabaseManager {
                      "SELECT COALESCE(email, '') FROM cards WHERE LOWER(student_id) = LOWER(?)")) {
             ps.setString(1, studentId.trim());
             try (ResultSet rs = ps.executeQuery()) {
-                return rs.next() ? rs.getString(1) : "";
+                return rs.next() ? openField("email", studentId, rs.getString(1)) : "";
             }
         } catch (Exception e) {
             return "";
@@ -2876,7 +2949,7 @@ public class DatabaseManager {
         try (Connection conn = getConnection();
              PreparedStatement ps = conn.prepareStatement(
                      "UPDATE cards SET email = ?, updated_at = CURRENT_TIMESTAMP WHERE LOWER(student_id) = LOWER(?)")) {
-            ps.setString(1, clean);
+            ps.setString(1, sealField("email", studentId, clean));
             ps.setString(2, studentId.trim());
             return ps.executeUpdate() > 0;
         } catch (Exception e) {
@@ -2961,28 +3034,6 @@ public class DatabaseManager {
         } catch (Exception e) {
             return null;
         }
-    }
-
-    public static synchronized String getCardDefaultPin(String studentId) {
-        if (studentId == null || studentId.trim().isEmpty()) {
-            return "123456";
-        }
-        String sql = "SELECT default_pin FROM cards WHERE LOWER(student_id) = LOWER(?)";
-        try (Connection conn = getConnection();
-             PreparedStatement ps = conn.prepareStatement(sql)) {
-            ps.setString(1, studentId.trim());
-            try (ResultSet rs = ps.executeQuery()) {
-                if (rs.next()) {
-                    String pin = rs.getString("default_pin");
-                    if (pin != null && !pin.trim().isEmpty()) {
-                        return pin.trim();
-                    }
-                }
-            }
-        } catch (Exception e) {
-            System.err.println("[SQLite DB] Error reading default PIN for " + studentId + ": " + e.getMessage());
-        }
-        return "123456";
     }
 
     /**
@@ -4374,13 +4425,14 @@ public class DatabaseManager {
         long expiresAt = nowSec + 4L * 365L * 86400L;
         String sql = "INSERT OR IGNORE INTO cards (student_id, full_name, dob, class_name, department, "
                 + "card_serial, card_status, issued_at, expires_at) "
-                + "VALUES (?, ?, '01/01/2003', 'CT7C', 'An toàn Thông tin', ?, 'ACTIVE', ?, ?)";
+                + "VALUES (?, ?, ?, 'CT7C', 'An toàn Thông tin', ?, 'ACTIVE', ?, ?)";
         try (PreparedStatement ps = conn.prepareStatement(sql)) {
             ps.setString(1, studentId.trim());
             ps.setString(2, "Sinh viên " + studentId.trim());
-            ps.setString(3, generateCardSerial(studentId.trim()));
-            ps.setLong(4, nowSec);
-            ps.setLong(5, expiresAt);
+            ps.setString(3, sealField("dob", studentId, "01/01/2003"));
+            ps.setString(4, generateCardSerial(studentId.trim()));
+            ps.setLong(5, nowSec);
+            ps.setLong(6, expiresAt);
             ps.executeUpdate();
         }
     }
@@ -4481,7 +4533,8 @@ public class DatabaseManager {
              PreparedStatement ps = conn.prepareStatement(sql)) {
             ps.setString(1, studentId);
             try (ResultSet rs = ps.executeQuery()) {
-                return rs.next() ? rs.getString(1) + "|" + rs.getString(2) + "|" + rs.getString(3) + "|"
+                return rs.next() ? rs.getString(1) + "|" + rs.getString(2) + "|"
+                        + openField("dob", rs.getString(1), rs.getString(3)) + "|"
                         + rs.getString(4) + "|" + rs.getString(5) : "";
             }
         } catch (Exception e) {
@@ -4506,7 +4559,8 @@ public class DatabaseManager {
                 String stored = rs.getString(6) != null ? rs.getString(6).replaceAll("[^0-9A-Fa-f]", "") : "";
                 if (stored.isEmpty() || !new BigInteger(stored, 16).equals(modulus)) continue;
                 if (!info.isEmpty()) return "";
-                info = rs.getString(1) + "|" + rs.getString(2) + "|" + rs.getString(3) + "|" + rs.getString(4)
+                info = rs.getString(1) + "|" + rs.getString(2) + "|"
+                        + openField("dob", rs.getString(1), rs.getString(3)) + "|" + rs.getString(4)
                         + "|" + rs.getString(5);
             }
         } catch (Exception e) {
@@ -4761,7 +4815,7 @@ public class DatabaseManager {
                 ins.setLong(5, nowSec);
                 ins.setLong(6, expiresAt);
                 ins.setInt(7, safeRotation);
-                ins.setString(8, secretHex.toString());
+                ins.setString(8, sealField("session_secret", code, secretHex.toString()));
                 ins.executeUpdate();
                 try (ResultSet gk = ins.getGeneratedKeys()) {
                     if (gk.next()) newId = gk.getInt(1);
@@ -4817,7 +4871,9 @@ public class DatabaseManager {
         s.openedAt = rs.getLong("opened_at");
         s.expiresAt = rs.getLong("expires_at");
         s.rotationSeconds = rs.getInt("rotation_seconds");
-        s.sessionSecret = rs.getString("session_secret");
+        s.sessionSecret = openField("session_secret", s.courseCode, rs.getString("session_secret"));
+        // A secret that does not open must not fall back to a known key: a random one refuses every code
+        if (s.sessionSecret.isEmpty()) s.sessionSecret = java.util.UUID.randomUUID().toString().replace("-", "");
         s.status = rs.getString("status");
         return s;
     }
