@@ -607,6 +607,7 @@ public class BridgeServer {
                 sendJson(exchange, 404, "{\"revoked\":false,\"message\":\"Không tìm thấy thẻ sinh viên " + escapeJson(studentId) + ".\"}");
                 return;
             }
+            endStudentSessions(studentId);
             if (studentId != null && !studentId.trim().isEmpty()) {
                 virtualCard.syncCardLockStateFromServer(studentId, true, true);
             }
@@ -5292,6 +5293,12 @@ public class BridgeServer {
         studentSessions.put(token, Map.entry(studentId.trim().toUpperCase(Locale.ROOT),
                 System.currentTimeMillis() + STUDENT_SESSION_TTL_MS));
         return token;
+    }
+
+    /** Signs the student out everywhere, for a card that was revoked. */
+    private static void endStudentSessions(String studentId) {
+        String sid = studentId.trim().toUpperCase(Locale.ROOT);
+        studentSessions.values().removeIf(session -> session.getKey().equals(sid));
     }
 
     /**

@@ -2168,6 +2168,26 @@ public class BridgeRegressionTest {
             assertEquals("REVOKED", DatabaseManager.getCardStatus(SID));
             exec("DELETE FROM admin_accounts WHERE username = 'puk_adm'");
         });
+        check("revoking a card ends the sessions its owner already has", () -> {
+            newCard("123456", false);
+            mount(SID, INFO);
+            String token = pukAdminToken();
+            String path = "/api/attendance/active-sessions";
+            String phone = "Bearer " + BridgeServer.newStudentSession(SID);
+            String second = "Bearer " + BridgeServer.newStudentSession(SID);
+            String other = "Bearer " + BridgeServer.newStudentSession("OTHER01");
+            // A refused revoke leaves the sessions alone
+            String revoke = "{\"studentId\":\" " + SID.toLowerCase(java.util.Locale.ROOT) + " \",\"reason\":\"Mất thẻ\"";
+            assertHas(http("POST", "/api/cards/revoke", revoke + ",\"adminPassword\":\"sai\"}", token), "403|");
+            assertHas(http("GET", path, null, phone), "200|");
+            // The id typed with other letter case and spaces still reaches every session of that student
+            assertHas(http("POST", "/api/cards/revoke", revoke + ",\"adminPassword\":\"Puk-Admin-1\"}", token), "200|", "\"revoked\":true");
+            assertHas(http("GET", path, null, phone), "401|", "UNAUTHORIZED");
+            assertHas(http("GET", path, null, second), "401|", "UNAUTHORIZED");
+            // Edge: another student stays signed in
+            assertHas(http("GET", path, null, other), "200|");
+            exec("DELETE FROM admin_accounts WHERE username = 'puk_adm'");
+        });
         check("old card endpoints that changed the DB without the chip are gone", () -> {
             newCard("123456", false);
             mount(SID, INFO);
