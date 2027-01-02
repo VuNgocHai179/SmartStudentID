@@ -3935,7 +3935,7 @@ public class BridgeRegressionTest {
         });
         check("a damaged certificate file stops the bridge instead of being replaced", () -> {
             File keystore = new File("tls-test/damaged.p12");
-            keystore.getParentFile().mkdirs();
+            BridgeTls.certificate(keystore);
             byte[] damaged = "not a keystore".getBytes(StandardCharsets.UTF_8);
             java.nio.file.Files.write(keystore.toPath(), damaged);
             try {
@@ -3944,6 +3944,65 @@ public class BridgeRegressionTest {
             } catch (java.io.IOException expected) {
             }
             assertTrue("kept", Arrays.equals(damaged, java.nio.file.Files.readAllBytes(keystore.toPath())));
+        });
+        check("the password of the HTTPS key file is random and only its sealed form is on the disk", () -> {
+            File keystore = new File("tls-test/sealed.p12");
+            File sealed = new File("tls-test/sealed.pass");
+            String cert = BridgeTls.certificate(keystore).toString();
+            assertTrue("the password that used to be in the code opens the key", !opensKey(keystore, "smartstudent-bridge"));
+            String written = new String(java.nio.file.Files.readAllBytes(sealed.toPath()), StandardCharsets.US_ASCII).trim();
+            assertTrue("the password is on the disk as it is", !opensKey(keystore, written));
+            assertEquals(cert, BridgeTls.certificate(keystore).toString());
+
+            BridgeTls.certificate(new File("tls-test/other.p12"));
+            java.nio.file.Files.copy(sealed.toPath(), new File("tls-test/mixed.pass").toPath());
+            java.nio.file.Files.copy(new File("tls-test/other.p12").toPath(), new File("tls-test/mixed.p12").toPath());
+            assertKeyRefused(new File("tls-test/mixed.p12"), "the password of one key opens another");
+
+            byte[] bytes = java.util.Base64.getDecoder().decode(written);
+            bytes[bytes.length - 20] ^= 1;
+            java.nio.file.Files.write(sealed.toPath(), java.util.Base64.getEncoder().encode(bytes));
+            assertKeyRefused(keystore, "opened with a changed password file");
+            assertTrue("deleted", sealed.delete());
+            assertKeyRefused(keystore, "opened without its password file");
+            assertTrue("a new password was made for an old key", !sealed.exists());
+        });
+        check("a backup of the HTTPS key gives another PC the same certificate, and never replaces a key", () -> {
+            File keystore = new File("tls-test/first-pc.p12");
+            File backup = new File("tls-test/backup.p12");
+            File restored = new File("tls-test/second-pc/bridge-tls.p12");
+            String cert = BridgeTls.certificate(keystore).toString();
+            BridgeTls.exportKey(keystore, backup, "backup password".toCharArray());
+            assertTrue("the backup does not open with its own password", opensKey(backup, "backup password"));
+            try {
+                BridgeTls.importKey(backup, "wrong password".toCharArray(), restored);
+                throw new AssertionError("imported with a wrong password");
+            } catch (java.io.IOException expected) {
+            }
+            assertTrue("a failed import left a file", !restored.exists());
+            BridgeTls.importKey(backup, "backup password".toCharArray(), restored);
+            assertEquals(cert, BridgeTls.certificate(restored).toString());
+            assertTrue("the restored key keeps the backup's password", !opensKey(restored, "backup password"));
+
+            // A key file from before the password left the code is imported onto itself
+            BridgeTls.importKey(backup, "backup password".toCharArray(), backup);
+            assertEquals(cert, BridgeTls.certificate(backup).toString());
+
+            File other = new File("tls-test/third-pc.p12");
+            String otherCert = BridgeTls.certificate(other).toString();
+            File copy = new File("tls-test/copy.p12");
+            BridgeTls.exportKey(keystore, copy, "backup password".toCharArray());
+            try {
+                BridgeTls.importKey(copy, "backup password".toCharArray(), other);
+                throw new AssertionError("an import replaced another key");
+            } catch (java.io.IOException expected) {
+            }
+            assertEquals(otherCert, BridgeTls.certificate(other).toString());
+            try {
+                BridgeTls.exportKey(other, copy, "backup password".toCharArray());
+                throw new AssertionError("an export replaced a file");
+            } catch (java.io.IOException expected) {
+            }
         });
 
         check("a phone's address is never looked up in DNS, while names still are", () -> {
@@ -4215,6 +4274,28 @@ public class BridgeRegressionTest {
     private static String resetConfirm(String resetId, String otp, String newPin) throws Exception {
         return http("POST", "/api/student/pin-reset/confirm", "{\"resetId\":\"" + resetId + "\",\"otp\":\"" + otp
                 + "\",\"newPin\":\"" + newPin + "\"}", null);
+    }
+
+    /** Whether this password opens the HTTPS key file. */
+    private static boolean opensKey(File keystore, String password) throws Exception {
+        try (java.io.InputStream in = new java.io.FileInputStream(keystore)) {
+            java.security.KeyStore.getInstance("PKCS12").load(in, password.toCharArray());
+            return true;
+        } catch (java.io.IOException e) {
+            return false;
+        }
+    }
+
+    /** The bridge must stop on this key file and leave it as it is: the installed apps know its certificate. */
+    private static void assertKeyRefused(File keystore, String message) throws Exception {
+        byte[] before = java.nio.file.Files.readAllBytes(keystore.toPath());
+        try {
+            BridgeTls.serverContext(keystore);
+        } catch (java.io.IOException expected) {
+            assertTrue("kept", Arrays.equals(before, java.nio.file.Files.readAllBytes(keystore.toPath())));
+            return;
+        }
+        throw new AssertionError(message);
     }
 
     private static void check(String name, Check body) throws Exception {
